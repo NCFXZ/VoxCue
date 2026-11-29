@@ -138,9 +138,10 @@ export const FloatingAnswer = memo(function FloatingAnswer({
           </Button>
         </div>
       )}
-      <InterviewReveal resizeKey={copyError ? 'error' : 'copied'}>{copied || copyError ? (
+      <span className="sr-only" role="status">{copied && !copyError ? t('已复制回答') : ''}</span>
+      <InterviewReveal>{copyError ? (
         <small className="floating-answer-copy-feedback" role="status">
-          {copyError ? t('复制失败，请选择文字后复制。') : t('已复制回答')}
+          {t('复制失败，请选择文字后复制。')}
         </small>
       ) : null}</InterviewReveal>
     </article>

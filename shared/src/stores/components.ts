@@ -56,9 +56,10 @@ export const useComponents = create<ComponentsStore>((set, get) => {
     },
   };
 });
-export function componentReady(id: ComponentId) {
+export function componentReady(id: ComponentId | undefined) {
   // Browser previews and older synthetic fixtures have no managed desktop components.
   return (
+    id === undefined ||
     typeof window === 'undefined' ||
     !window.desktop?.components ||
     useComponents
@@ -66,9 +67,10 @@ export function componentReady(id: ComponentId) {
       .state?.items.some((item) => item.id === id && item.phase === 'ready') === true
   );
 }
-export function useComponentReady(id: ComponentId) {
+export function useComponentReady(id: ComponentId | undefined) {
   const state = useComponents((value) => value.state);
   return (
+    id === undefined ||
     !window.desktop?.components ||
     state?.items.some((item) => item.id === id && item.phase === 'ready') === true
   );

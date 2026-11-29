@@ -217,7 +217,7 @@ const inspect = async (page, name) => {
       .map((e) => ({
         label: e.getAttribute('aria-label') || e.textContent.trim().slice(0, 30) || e.tagName,
         height: e.getBoundingClientRect().height,
-        expectedHeight: e.matches('.history-filters input[type="search"]') ? 44 : 36,
+        expectedHeight: 36,
       }));
     const misalignedIcons = [
       ...active.querySelectorAll(
@@ -353,12 +353,14 @@ const inspect = async (page, name) => {
   assert(geometry.dialogContained, `${name}: dialog outside viewport`);
   if (geometry.dialogHeader) {
     const header = geometry.dialogHeader;
+    // Settings derives its close inset from the category column. Other modals
+    // keep header buttons at that desktop 14px inset and the title at 24px.
     assert(
-      (header.settings
-        ? [header.closeLeft, header.closeTop]
-        : [header.titleLeft, header.closeRight, header.closeTop]
-      ).every((inset) => Math.abs(inset - 24) <= 1 / 64),
-      `${name}: modal header (or Settings sidebar close) must retain fixed 24px insets: ${JSON.stringify(header)}`,
+      header.settings
+        ? Math.abs(header.closeLeft - header.closeTop) <= 1 / 64
+        : Math.abs(header.titleLeft - 24) <= 1 / 64 &&
+            [header.closeRight, header.closeTop].every((inset) => Math.abs(inset - 14) <= 1 / 64),
+      `${name}: modal header (or Settings sidebar close) insets: ${JSON.stringify(header)}`,
     );
     assert(
       header.settings || Math.abs(header.centerOffset) <= 1 / 64,
@@ -784,7 +786,9 @@ try {
             rect.bottom <= viewport.bottom + 1),
           coveredBy,
           statusOverflow: node.scrollWidth > node.clientWidth + 1,
-          transcriptOverflow: scroll.scrollWidth > scroll.clientWidth + 1,
+          // The centred reading column may borrow the reserved right track, never more.
+          transcriptOverflow: scroll.scrollWidth > scroll.clientWidth + 1 +
+            (parseFloat(getComputedStyle(scroll).getPropertyValue('--scrollbar-inline-end')) || 0),
         };
       });
       assert.deepEqual(geometry, {

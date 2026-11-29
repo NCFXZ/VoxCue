@@ -18,7 +18,65 @@ export function SyncSettingsPanel() {
   const failures = syncItemsWithStatus(state.marks, 'error');
   return (
     <>
-      <CloudStorageSummary />
+      <CloudStorageSummary
+        action={
+          <div className="cloud-sync-actions">
+            <Button
+              variant="outline"
+              disabled={!state.ready || state.busy}
+              onClick={() => void state.refresh()}
+            >
+              <CloudSync size={16} />
+              {t('立即同步')}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!state.ready || state.busy}
+              onClick={() => void state.refreshStorage()}
+            >
+              <Refresh size={16} />
+              {t('刷新容量')}
+            </Button>
+          </div>
+        }
+        status={
+          <div className="cloud-sync-messages">
+            <InterviewReveal resizeKey={`${state.busy}:${state.error ?? ''}`}>
+              {state.busy || state.error ? (
+                <>
+                  {state.busy && <p className="settings-hint" role="status">{t('正在同步…')}</p>}
+                  {state.error && <p className="danger-text" role="alert">{t(state.error)}</p>}
+                </>
+              ) : null}
+            </InterviewReveal>
+          </div>
+        }
+      />
+      {/* Problems stay beside the sync status, above the per-kind switches. */}
+      {conflicts.length > 0 && (
+        <div className="settings-entry sync-problem-entry" data-settings-target="sync-conflicts">
+          <div>
+            <strong>{t('资料冲突')}</strong>
+            <p className="settings-hint">{t('有 {0} 条资料在本地与云端存在冲突。', [conflicts.length])}</p>
+          </div>
+          <Button variant="outline" aria-haspopup="dialog" onClick={() => setShow('conflict')}>
+            <CloudError size={16} />
+            {t('查看冲突')}
+          </Button>
+        </div>
+      )}
+      {failures.length > 0 && (
+        <div className="settings-entry sync-problem-entry">
+          <div>
+            <strong>{t('同步失败')}</strong>
+            <p className="settings-hint">{t('有 {0} 条资料未能同步。', [failures.length])}</p>
+          </div>
+          <Button variant="outline" aria-haspopup="dialog" onClick={() => setShow('error')}>
+            <CloudError size={16} />
+            {t('查看错误')}
+          </Button>
+        </div>
+      )}
       {(
         [
           ['profile', t('个人信息')],
@@ -45,58 +103,6 @@ export function SyncSettingsPanel() {
           )}
         </div>
       ))}
-      <div className="cloud-sync-actions">
-        <div className="cloud-sync-messages">
-          <InterviewReveal resizeKey={`${state.busy}:${state.error ?? ''}`}>
-            {state.busy || state.error ? (
-              <>
-                {state.busy && <p className="settings-hint" role="status">{t('正在同步…')}</p>}
-                {state.error && <p className="danger-text" role="alert">{t(state.error)}</p>}
-              </>
-            ) : null}
-          </InterviewReveal>
-        </div>
-        <Button
-          variant="outline"
-          disabled={!state.ready || state.busy}
-          onClick={() => void state.refresh()}
-        >
-          <CloudSync size={16} />
-          {t('立即同步')}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={!state.ready || state.busy}
-          onClick={() => void state.refreshStorage()}
-        >
-          <Refresh size={16} />
-          {t('刷新容量')}
-        </Button>
-      </div>
-      {conflicts.length > 0 && (
-        <div className="settings-entry sync-problem-entry" data-settings-target="sync-conflicts">
-          <div>
-            <strong>{t('资料冲突')}</strong>
-            <p className="settings-hint">{t('有 {0} 条资料在本地与云端存在冲突。', [conflicts.length])}</p>
-          </div>
-          <Button variant="outline" aria-haspopup="dialog" onClick={() => setShow('conflict')}>
-            <CloudError size={16} />
-            {t('查看冲突')}
-          </Button>
-        </div>
-      )}
-      {failures.length > 0 && (
-        <div className="settings-entry sync-problem-entry">
-          <div>
-            <strong>{t('同步失败')}</strong>
-            <p className="settings-hint">{t('有 {0} 条资料未能同步。', [failures.length])}</p>
-          </div>
-          <Button variant="outline" aria-haspopup="dialog" onClick={() => setShow('error')}>
-            <CloudError size={16} />
-            {t('查看错误')}
-          </Button>
-        </div>
-      )}
       {show && (
         <SyncProblemDialog key={owner + '/' + show} mode={show}
           problems={show === 'conflict' ? conflicts : failures} busy={state.busy} onClose={() => setShow(undefined)} />

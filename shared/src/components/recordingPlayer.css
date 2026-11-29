@@ -22,7 +22,7 @@
   --inset: 4px;
   --step: calc(var(--key) + var(--gap));
   --options-width: var(--key);
-  --motion: 340ms var(--panel-motion-emphasized-easing);
+  --motion: var(--panel-motion-duration) var(--panel-motion-emphasized-easing);
   position: absolute;
   overflow: hidden;
   bottom: 18px;
@@ -32,6 +32,7 @@
   width: 42px;
   height: 42px;
   border: 1px solid var(--border);
+  /* Half the 42px height: a capsule that can interpolate to the expanded radius. */
   border-radius: 21px;
   corner-shape: round;
   background: var(--surface);
@@ -97,7 +98,9 @@
   display: flex;
   gap: var(--gap);
   left: calc(var(--inset) + var(--step));
-  transition: left var(--motion), opacity 160ms ease, visibility 160ms;
+  transition: left var(--motion),
+    opacity var(--panel-motion-exit-duration) var(--panel-motion-easing),
+    visibility var(--panel-motion-exit-duration);
 }
 .record-player[data-expanded='true'] .record-player-options {
   left: calc(100% - var(--inset) - var(--options-width));
@@ -139,7 +142,8 @@
   display: grid;
   grid-template-rows: 1fr;
   min-height: 0;
-  overflow: clip;
+  /* The track borrows the dialog inset while the list still folds vertically. */
+  overflow: visible clip;
   transition:
     grid-template-rows var(--panel-motion-duration) var(--panel-motion-easing),
     opacity var(--panel-motion-duration) var(--panel-motion-easing),
@@ -157,6 +161,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-inline-start: 26px;
+  margin-left: calc(-1 * var(--scrollbar-inline-inset, 0px));
+  margin-right: calc(-1 * var(--scrollbar-inline-end, 0px));
 }
 .settings-entry.recording-preference {
   padding-bottom: 0;

@@ -229,10 +229,10 @@ try {
   };
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await openSettings();
-  const settings = page.getByRole('region', { name: '面试界面', exact: true });
+  const settings = page.getByRole('region', { name: '显示设置', exact: true });
   const previewProtection = settings.getByRole('img', { name: '截图保护已开启', exact: true });
   await previewProtection.waitFor();
-  if (process.platform === 'darwin') await assertSystemSymbol(previewProtection, 'EyeOff', 'eye.slash', 20);
+  if (process.platform === 'darwin') await assertSystemSymbol(previewProtection, 'EyeOff', 'eye.slash', 16);
   const background = settings.getByRole('region', { name: '预览背景，可上下滚动', exact: true });
   await background.scrollIntoViewIfNeeded();
   const hint = await background.evaluate(async (node) => {

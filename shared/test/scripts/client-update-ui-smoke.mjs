@@ -144,8 +144,6 @@ try {
     await feedback.getAttribute('href'),
     'https://github.com/NCFXZ/VoxCue',
   );
-  assert.equal(await feedback.locator('img').getAttribute('aria-hidden'), 'true');
-  await feedback.locator('img').evaluate((image) => image.decode());
   await captureRequested(page, 'feedback-about');
   assert.match(
     await feedback.evaluate((node) => getComputedStyle(node).textDecorationLine),
@@ -184,23 +182,79 @@ try {
       dispatchEvent(new StorageEvent('storage', { key: 'voxcue-language-v1' }));
     }, language);
     await page.getByRole('dialog', { name: english ? 'Settings' : '设置', exact: true }).waitFor();
-    const licenseRow = settings
-      .getByText(english ? 'Open-source license' : '开源协议', { exact: true })
+    const linksRow = settings
+      .getByText(english ? 'Links' : '相关链接', { exact: true })
       .locator('..');
-    await licenseRow.waitFor();
-    const row = await licenseRow.boundingBox();
-    const versionRow = settings.getByText('VoxCue', { exact: true }).locator('..');
+    await linksRow.waitFor();
+    const originalBounds = await win.evaluate(window => window.getBounds());
+    try {
+      for (const width of [1280, 880]) {
+        await win.evaluate((window, width) => window.setSize(width, 800), width);
+        const rows = await linksRow.evaluate(async row => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const measure = node => {
+            const box = node.getBoundingClientRect();
+            return { height: box.height, width: box.width, top: box.top, bottom: box.bottom };
+          };
+          return { viewportWidth: innerWidth, automatic: measure(row.previousElementSibling), links: measure(row) };
+        });
+        console.log('ABOUT_ROW_HEIGHT', JSON.stringify({ language, width, ...rows }));
+      }
+    } finally {
+      await win.evaluate((window, bounds) => window.setBounds(bounds), originalBounds);
+    }
+    const layout = await linksRow.evaluate((row) => {
+      const preference = row.previousElementSibling;
+      const links = row.querySelector('.updates-license-links');
+      const measure = () => ({
+        linksHeight: row.getBoundingClientRect().height,
+        preferenceHeight: preference.getBoundingClientRect().height,
+        lines: new Set([...links.children].map((link) => link.getBoundingClientRect().top)).size,
+      });
+      const normal = measure();
+      // Limit only the link group so the preference label keeps its original width.
+      const previous = links.style.maxInlineSize;
+      try {
+        links.style.maxInlineSize = 'min-content';
+        return { normal, wrapped: measure() };
+      } finally {
+        links.style.maxInlineSize = previous;
+      }
+    });
+    assert.equal(layout.normal.lines, 1, JSON.stringify(layout));
+    assert.ok(Math.abs(layout.normal.linksHeight - layout.normal.preferenceHeight) < 0.1, JSON.stringify(layout));
+    assert.ok(layout.wrapped.lines > 1 && layout.wrapped.linksHeight > layout.normal.linksHeight, JSON.stringify(layout));
+    assert.equal(layout.wrapped.preferenceHeight, layout.normal.preferenceHeight);
+    const row = await linksRow.boundingBox();
+    const versionRow = settings.getByText('VoxCue', { exact: true }).locator('../..');
     const version = await versionRow.boundingBox();
     const automatic = await settings.getByRole('switch').boundingBox();
-    assert.ok(row.y >= version.y + version.height - 1 && row.y + row.height <= automatic.y);
-    for (const [label, url, error, scope] of [
+    // Version and update action share the first row; links follow the update preference.
+    assert.ok(version.y + version.height <= automatic.y && row.y >= automatic.y + automatic.height);
+    const number = await versionRow.getByText(packageInfo.version, { exact: true }).boundingBox();
+    const update = await versionRow.getByRole('button').boundingBox();
+    assert.ok(number.x + number.width < update.x, 'The update action stays beside the current version');
+    for (const [label, url, error] of [
+      [
+        english ? 'Release notes' : '更新日志',
+        `https://voxcue.com.cn/${english ? 'en/' : ''}changelog/`,
+        english
+          ? 'Could not open the release notes. Please try again later.'
+          : '无法打开更新日志，请稍后重试。',
+      ],
+      [
+        english ? 'GitHub repository' : 'GitHub 仓库',
+        'https://github.com/NCFXZ/VoxCue',
+        english
+          ? 'Could not open the GitHub repository. Please try again later.'
+          : '无法打开 GitHub 仓库，请稍后重试。',
+      ],
       [
         'AGPL-3.0-only',
         'https://github.com/NCFXZ/VoxCue/blob/main/LICENSE',
         english
           ? 'Could not open the open-source license. Please try again later.'
           : '无法打开开源协议，请稍后重试。',
-        licenseRow,
       ],
       [
         english ? 'Third-party licenses' : '第三方许可',
@@ -208,28 +262,14 @@ try {
         english
           ? 'Could not open third-party licenses. Please try again later.'
           : '无法打开第三方许可，请稍后重试。',
-        licenseRow,
-      ],
-      [
-        english ? 'Release notes' : '更新日志',
-        `https://voxcue.com.cn/${english ? 'en/' : ''}changelog/`,
-        english
-          ? 'Could not open the release notes. Please try again later.'
-          : '无法打开更新日志，请稍后重试。',
-        versionRow,
       ],
     ]) {
-      const link = scope.getByRole('link', { name: label, exact: true });
+      const link = linksRow.getByRole('link', { name: label, exact: true });
       assert.equal(await link.getAttribute('href'), url);
       assert.equal(await link.getAttribute('title'), null);
       const box = await link.boundingBox();
-      const bounds = await scope.boundingBox();
+      const bounds = await linksRow.boundingBox();
       assert.ok(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1);
-      if (scope === versionRow) {
-        const number = await versionRow.getByText(packageInfo.version, { exact: true }).boundingBox();
-        assert.ok(number.x + number.width < box.x && number.y < box.y + box.height && box.y < number.y + number.height,
-          'Release notes stays beside the current version');
-      }
       await app.evaluate(() => {
         globalThis.feedbackFail = true;
       });

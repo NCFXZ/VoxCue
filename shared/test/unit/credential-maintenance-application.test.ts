@@ -1,4 +1,6 @@
 import { ApiCredentialStore, readApiKeyRecords } from '../../electron/backend/api/credentials';
+import { readSelfHostedServerRecords, SelfHostedServerStore } from '../../electron/backend/selfHosted/store';
+import { speechApiCredentialIds } from '../../electron/contracts/speechApi';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -76,6 +78,7 @@ function storedReaders() {
     readMigrationPasswords: (decrypt: (value: Buffer) => Promise<string>) =>
       readMigrationPasswordRecords(native.directory, decrypt),
     readApiKeys: (key: (value: Buffer) => Promise<string>) => readApiKeyRecords(native.directory, key),
+    readSelfHostedServers: (key: (value: Buffer) => Promise<string>) => readSelfHostedServerRecords(native.directory, key),
     accountOrigin: origin,
     validateTelemetryProofs: async (value: unknown) => {
       storedTelemetryProofs(value, origin, '00000000-0000-4000-8000-000000000001');
@@ -237,3 +240,28 @@ it('keeps historical keys when any account’s API key is unreadable or has a mi
   await key.remove('openai');
   expect(await readCredentialRecords(decrypt, ports)).toBe('unavailable');
 });
+
+it.each(['speech-key', 'model-server', 'speech-server'] as const)(
+  'requires the candidate key to read an inactive profile’s %s before historical cleanup', async kind => {
+    const { ports, decrypt } = storedReaders();
+    const profile = profileDirectory(native.directory, 'account:11111111-1111-4111-8111-111111111111');
+    const crypto = { encrypt: (text: string) => Buffer.from('synthetic:' + text), decrypt };
+    if (kind === 'speech-key') {
+      const store = new ApiCredentialStore(profile, crypto, { folder: 'speech-api-keys', providers: speechApiCredentialIds });
+      await store.save('aliyun-singapore', { key: 'synthetic-speech-key' });
+      await store.dispose();
+    } else {
+      const store = new SelfHostedServerStore(profile, crypto);
+      await store.save({ kind: kind === 'model-server' ? 'model' : 'speech', name: 'Synthetic server',
+        url: 'https://synthetic.example.test/v1', ...(kind === 'speech-server' ? { protocol: 'sentence' as const } : {}) }, '');
+      await store.dispose();
+    }
+    expect(await readCredentialRecords(decrypt, ports)).toBe('readable');
+    const f = fixture(retained);
+    f.decrypt.mockImplementation(async () => { throw Error('synthetic candidate cannot decrypt'); });
+    expect(await maintainCredentialRecords(f.maintain, candidate => readCredentialRecords(candidate, ports))).toBeUndefined();
+    expect(f.decrypt).toHaveBeenCalledOnce();
+    expect(f.cleanup).not.toHaveBeenCalled();
+    expect(await readCredentialRecords(decrypt, ports)).toBe('readable');
+  },
+);

@@ -143,24 +143,16 @@ const waitForHeldCheck = (before) => app.evaluate(async (_electron, before) => {
 }, before);
 let feedbackCapture = 0;
 const assertFeedbackAlignment = async (settings) => {
-  const metrics = await settings.locator('.updates-footer').evaluate((footer) => {
-    const first = footer.querySelector('.updates-notes > p');
-    const link = footer.querySelector('.updates-feedback');
-    const textBox = (element) => {
-      const node = [...element.childNodes].find(
-        (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim(),
-      );
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      return range.getClientRects()[0];
-    };
+  // The repository link shares one aligned row with the other about links.
+  const metrics = await settings.locator('.updates-license-links').evaluate((links) => {
+    const tops = [...links.querySelectorAll('a')].map((link) => link.getBoundingClientRect().top);
     return {
-      textTop: textBox(first).top,
-      linkTop: textBox(link).top,
-      overflow: footer.scrollWidth > footer.clientWidth + 1,
+      repository: [...links.querySelectorAll('a')].some((link) => link.textContent === 'GitHub 仓库'),
+      spread: Math.max(...tops) - Math.min(...tops),
+      overflow: links.scrollWidth > links.clientWidth + 1,
     };
   });
-  assert.ok(Math.abs(metrics.textTop - metrics.linkTop) < 1, JSON.stringify(metrics));
+  assert.ok(metrics.repository && metrics.spread < 1, JSON.stringify(metrics));
   assert.equal(metrics.overflow, false);
   await captureRequested(settings, 'updates-feedback-' + ++feedbackCapture);
 };

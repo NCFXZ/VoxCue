@@ -73,6 +73,9 @@ function fixture() {
     audioMs: 0,
     inferenceMs: 0,
     sources,
+    uploads: new Map(),
+    pendingUploads: new Map(),
+    lifetime: new AbortController(),
     recognizer,
     emit: (event: SpeechEvent) => events.push(event),
   });
@@ -175,12 +178,12 @@ it.each([20, 100])(
 
 it.each(['pause', 'stop'] as const)(
   'flush %s discards only unconfirmed audio without starting recognition',
-  (reason) => {
+  async (reason) => {
     const f = fixture();
     f.feed('system', 1, false);
     f.raw('system', new Float32Array(100).fill(1));
     f.sources.get('system')!.resampler.flush.mockReturnValue(new Float32Array(64).fill(1));
-    f.engine.flush(reason);
+    await f.engine.flush(reason);
     expect(f.streams).toEqual([]);
     expect(f.finals()).toEqual([]);
     expect(f.engine.processedThrough('system')).toBeUndefined();
@@ -189,12 +192,12 @@ it.each(['pause', 'stop'] as const)(
 
 it.each(['pause', 'stop'] as const)(
   'flush %s preserves the active partial frame and resampler tail before padding',
-  (reason) => {
+  async (reason) => {
     const f = fixture();
     f.feed('system', 2, true);
     f.raw('system', new Float32Array(100).fill(3));
     f.sources.get('system')!.resampler.flush.mockReturnValue(new Float32Array(64).fill(4));
-    f.engine.flush(reason);
+    await f.engine.flush(reason);
     expect(f.streams[0].chunks.map((chunk) => chunk.length)).toEqual([512, 164, 6400]);
     expect([...f.streams[0].chunks[1]]).toEqual([
       ...new Float32Array(100).fill(3),
@@ -206,7 +209,7 @@ it.each(['pause', 'stop'] as const)(
   },
 );
 
-it('retires one active source at a gap without moving its pre-roll or stream into the other source', () => {
+it('retires one active source at a gap without moving its pre-roll or stream into the other source', async () => {
   const f = fixture();
   f.feed('system', 2, true);
   f.feed('microphone', 4, true);
@@ -223,7 +226,7 @@ it('retires one active source at a gap without moving its pre-roll or stream int
   expect(f.streams[2].markers).toEqual(new Set([5]));
   f.engine.discard('microphone');
   expect(f.streams[1].inputFinished).not.toHaveBeenCalled();
-  f.engine.flush('stop');
+  await f.engine.flush('stop');
   expect(f.finals()).toMatchObject([
     { segment: { source: 'system', reason: 'discontinuity', text: 'question' } },
     { segment: { source: 'system', reason: 'stop', text: '5', startMs: 15000 } },
@@ -241,7 +244,7 @@ it('a gap or soft mute drops unconfirmed pre-roll without decoding or finalizing
   expect(f.events.some((event) => event.type === 'segment')).toBe(false);
 });
 
-it('preserves the 20-second active limit and starts a clean continuation stream', () => {
+it('preserves the 20-second active limit and starts a clean continuation stream', async () => {
   const f = fixture();
   f.feed('system', 2, true, 625);
   expect(f.finals()).toMatchObject([{ segment: { reason: 'limit', startMs: 1000, endMs: 21000 } }]);
@@ -249,7 +252,7 @@ it('preserves the 20-second active limit and starts a clean continuation stream'
   f.feed('system', 3, true);
   expect(f.streams).toHaveLength(2);
   expect(f.streams[1].markers).toEqual(new Set([3]));
-  f.engine.flush('stop');
+  await f.engine.flush('stop');
   expect(f.finals()).toMatchObject([
     { segment: { reason: 'limit', text: 'question' } },
     { segment: { reason: 'stop', text: '3', startMs: 21000, endMs: 21032 } },

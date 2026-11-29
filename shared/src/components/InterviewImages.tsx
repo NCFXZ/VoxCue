@@ -155,7 +155,7 @@ export function InterviewImages({
                   disabled={!original || !!savingId}
                   onClick={saveImage}
                 >
-                  <Download size={17} />
+                  <Download size={16} />
                 </Button>
               )
             }

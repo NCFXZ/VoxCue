@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import { checkPackagedRenderer } from './packaged-renderer-check.mjs';
-import { checkKnowledgeProcessClosure } from './knowledge-process-closure.mjs';
+import { checkWorkerModuleClosure } from './worker-module-closure.mjs';
 
 assert.equal(process.platform, 'win32');
 process.env.ELECTRON_BUILDER_CACHE = path.resolve('.cache/electron-builder');
@@ -88,7 +88,7 @@ async function run(args, consume) {
 await run(['t', '-bd', installer]);
 const listing = await run(['l', '-slt', installer]);
 const files = new Set([...listing.matchAll(/^Path = (.+)\r?$/gm)].map(([, name]) => name.trim().replaceAll('\\', '/')));
-checkKnowledgeProcessClosure((file) => files.has('resources/app.asar.unpacked/' + file));
+checkWorkerModuleClosure((file) => files.has('resources/app.asar.unpacked/' + file));
 // Builder's bundled 7za detects the embedded 7z stream directly inside NSIS.
 assert.match(listing, /^Type = 7z\r?$/m);
 assert.ok(Number(listing.match(/^Offset = (\d+)\r?$/m)?.[1]) > 0);

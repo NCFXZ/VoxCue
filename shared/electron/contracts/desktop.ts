@@ -15,6 +15,8 @@ import type { AnnouncementsResult } from './announcements';
 import type { ComponentCall, ComponentState } from './components';
 import type { AccountConnection, AccountService, AuthSession, SignOutResult } from './auth';
 import type { ApiConnections } from './apiConnections';
+import type { SelfHostedServers } from './selfHostedServers';
+import type { SpeechApiKeys } from './speechApi';
 import type { AccountUsage } from './accountUsage';
 import type { CloudAccountCall, CloudAccountResult } from './cloudAccount';
 import type { CloudSyncCall, CloudSyncResult } from './cloudSync';
@@ -82,6 +84,8 @@ export type WindowAction = 'minimize' | 'maximize' | 'close';
 // The complete renderer allowlist. No credentials, paths or arbitrary IPC access.
 export interface DesktopAPI {
   apiConnections: ApiConnections;
+  servers: SelfHostedServers;
+  speechKeys: SpeechApiKeys;
   shortcutSettings(call: ShortcutSettingsCall): Promise<ShortcutSettingsResult>;
   onShortcutSettings(callback: (state: ShortcutSettingsState) => void): () => void;
   remoteConnection(call: RemoteConnectionCall): Promise<RemoteConnectionResult>;
@@ -241,6 +245,18 @@ export interface DesktopInvokeMap {
   'api-keys:remove': Invocation<ApiConnections['remove']>;
   'api-keys:balance': Invocation<ApiConnections['balance']>;
   'api-keys:open': Invocation<ApiConnections['open']>;
+  'servers:list': Invocation<SelfHostedServers['list']>;
+  'servers:configure': Invocation<SelfHostedServers['configure']>;
+  'servers:draft': Invocation<SelfHostedServers['draft']>;
+  'servers:clear-token': Invocation<SelfHostedServers['clearToken']>;
+  'servers:remove': Invocation<SelfHostedServers['remove']>;
+  'servers:select': Invocation<SelfHostedServers['select']>;
+  'servers:status': Invocation<SelfHostedServers['status']>;
+  'speech-keys:list': Invocation<SpeechApiKeys['list']>;
+  'speech-keys:configure': Invocation<SpeechApiKeys['configure']>;
+  'speech-keys:remove': Invocation<SpeechApiKeys['remove']>;
+  'speech-keys:open': Invocation<SpeechApiKeys['open']>;
+  'speech-keys:usage': Invocation<SpeechApiKeys['usage']>;
   'auth:sign-in': Invocation<DesktopAPI['signInWithChatGPT']>;
   'auth:copilot-sign-in': Invocation<DesktopAPI['signInWithCopilot']>;
   'auth:cancel': Invocation<DesktopAPI['cancelSignIn']>;
@@ -278,6 +294,8 @@ export interface DesktopSendMap {
 export interface DesktopEventMap {
   'cloud:sync-available': [];
   'api-keys:tab': [requestId: string, backwards: boolean];
+  'api-keys:focus': [requestId: string];
+  'api-keys:submitted': [requestId: string];
   'shortcuts:settings': [state: ShortcutSettingsState];
   'remote:state': [state: RemoteConnectionState];
   'remote:command': [command: RemoteCommand];

@@ -7,7 +7,9 @@ import { verifySkillProposal } from '../chat/proposal';
 import { responseEvents } from '../chat/responses';
 import { ChatServiceError } from '../chat/errors';
 import { deepseekApi } from './catalogs';
-import { DeepSeekProfileStream, deepSeekProfileInstructions } from './deepseekProfile';
+import {
+  DeepSeekProfileStream, deepSeekProfileInstructions, type DeepSeekProfileResult,
+} from './deepseekProfile';
 import { DeepSeekWebResults } from './deepseekWeb';
 import type { ApiModel } from './types';
 
@@ -80,11 +82,17 @@ export async function receiveMessages(
     webSearch?: boolean;
     events?: ReturnType<typeof responseEvents>;
     /** Asks only for the intent and proposal of an answer whose structure was unreliable. */
-    requestStructure?: (answerText: string) => Promise<Response>;
+    requestStructure?: (answerText: string, signal: AbortSignal) => Promise<Response>;
+    /** Bound waiting for meaningful text/reasoning, not the follow-up's total duration. If it
+     * stays unresolved, keep the shown answer and report that the profile is unchanged. */
+    lenientStructure?: { idleTimeoutMs: number };
+    /** Service name used in stop messages. */
+    label?: string;
   } = {},
 ) {
+  const label = options.label ?? 'DeepSeek';
   const deepSeekWeb = options.webSearch ? new DeepSeekWebResults() : undefined;
-  const profile = request.profile ? new DeepSeekProfileStream() : undefined;
+  const profile = request.profile ? new DeepSeekProfileStream(false, label) : undefined;
   let activities: ChatActivity[] = [];
   let lastPhase: ChatActivity['phase'] | undefined;
   let sequence = 0;
@@ -118,6 +126,7 @@ export async function receiveMessages(
     receive: (delta: string) => void,
     reasoning: ChatActivity['phase'],
     web?: DeepSeekWebResults,
+    progress?: () => void,
   ) => {
     let text = '',
       responseId = '',
@@ -150,8 +159,11 @@ export async function receiveMessages(
         publishActivity(item);
       }))
         emit({ id: request.id, type: 'sources', sources: [...web.sources.values()] });
-      if (choice?.delta?.reasoning_content) activity(reasoning);
+      const thought = choice?.delta?.reasoning_content;
       const delta = choice?.delta?.content;
+      if ((typeof thought === 'string' && thought.trim()) || (typeof delta === 'string' && delta.trim()))
+        progress?.();
+      if (thought) activity(reasoning);
       if (typeof delta === 'string' && delta) {
         if (text.length + delta.length > 1000000) throw Error('回答过长，已停止接收。');
         text += delta;
@@ -180,9 +192,9 @@ export async function receiveMessages(
     if (stopReason === 'network_error')
       throw new ChatServiceError({ code: stopReason, message: '模型推理中断，已保留收到的内容，请稍后重试。' });
     if (profile && stopReason === 'length')
-      throw new ChatServiceError({ code: 'length', message: 'DeepSeek 的回答达到输出长度上限，请缩短请求后重试。' });
+      throw new ChatServiceError({ code: 'length', message: `${label} 的回答达到输出长度上限，请缩短请求后重试。` });
     if (profile && (stopReason === 'insufficient_system_resource' || stopReason === 'aborted'))
-      throw new ChatServiceError({ code: stopReason, message: 'DeepSeek 中断了生成，请稍后重试。' });
+      throw new ChatServiceError({ code: stopReason, message: `${label} 中断了生成，请稍后重试。` });
     if (!complete || stopReason !== 'stop')
       throw Error('回答未完整返回，已保留收到的内容，请重试。');
     return { text, usage };
@@ -197,7 +209,7 @@ export async function receiveMessages(
   }, 'thinking', deepSeekWeb);
   let usage = reply.usage;
   if (profile && !reply.text.trim())
-    throw new ProfileOutputError('DeepSeek 返回了空白回答，请重试。');
+    throw new ProfileOutputError(`${label} 返回了空白回答，请重试。`);
   if (!reply.text.trim())
     throw Error('回答未完整返回，已保留收到的内容，请重试。');
   previews?.flush();
@@ -206,6 +218,7 @@ export async function receiveMessages(
     activity('writing');
     emit({ id: request.id, type: 'delta', text: proposal.delta });
   }
+  let structureWarning: string | undefined;
   if (proposal?.issue && request.profile) {
     // Keep the shown answer and its search results; ask only for the missing structure.
     if (!options.requestStructure) throw new ChatServiceError({ message: proposal.issue });
@@ -213,17 +226,45 @@ export async function receiveMessages(
     // A partial proposal from the first reply is not reliable; the follow-up replaces it.
     if (previewShown) emit({ id: request.id, type: 'profile-preview', preview: {} });
     previews?.reset();
-    const structure = new DeepSeekProfileStream(true);
-    const followUp = await consume(responseEvents(await options.requestStructure(proposal.answerText), signal), delta => {
-      structure.append(delta);
-      previews?.update(structure);
-    }, 'organizing');
-    usage = addUsage(usage, followUp.usage);
-    previews?.flush();
-    const resolved = structure.finish(request.profile);
-    // Never retry the whole answer here: report the unresolved structure with the answer kept.
-    if (resolved.issue) throw new ChatServiceError({ message: resolved.issue });
-    proposal = { ...proposal, changes: resolved.changes, skillScope: resolved.skillScope, issue: undefined };
+    const lenient = options.lenientStructure;
+    const idle = new AbortController();
+    const limit = lenient ? AbortSignal.any([signal, idle.signal]) : signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const touch = () => {
+      if (!lenient) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => idle.abort(new DOMException('Structure response idle timeout', 'TimeoutError')),
+        lenient.idleTimeoutMs);
+    };
+    const structure = new DeepSeekProfileStream(true, label);
+    let resolved: DeepSeekProfileResult;
+    touch();
+    try {
+      const followUp = await consume(responseEvents(await options.requestStructure(proposal.answerText, limit), limit,
+        lenient?.idleTimeoutMs), delta => {
+        structure.append(delta);
+        previews?.update(structure);
+      }, 'organizing', undefined, touch);
+      limit.throwIfAborted();
+      usage = addUsage(usage, followUp.usage);
+      previews?.flush();
+      resolved = structure.finish(request.profile);
+    } catch (error) {
+      // Cancellation and account changes stay errors; a failed or late follow-up keeps the first reason.
+      if (!lenient || signal.aborted) throw error;
+      resolved = proposal;
+    } finally {
+      clearTimeout(timer);
+    }
+    // Never retry the whole answer here: the answer is kept and the structure stays unresolved.
+    if (resolved.issue) {
+      if (!lenient) throw new ChatServiceError({ message: resolved.issue });
+      previews?.reset();
+      // An unknown intent is reported, never passed off as a reliable "none".
+      structureWarning = /未修改|没有可保存/.test(resolved.issue) ? resolved.issue
+        : `${label} 返回的资料提案格式无效，个人信息未修改。`;
+      proposal = { ...proposal, changes: {}, skillScope: null, issue: undefined };
+    } else proposal = { ...proposal, changes: resolved.changes, skillScope: resolved.skillScope, issue: undefined };
   }
   const profileChanges = proposal && Object.keys(proposal.changes).length ? proposal.changes : undefined;
   const sources = deepSeekWeb?.sources ?? new Map<string, ChatSource>();
@@ -243,5 +284,6 @@ export async function receiveMessages(
     profileChanges,
     skillSourceIssues,
     warning,
+    profileWarning: structureWarning,
   };
 }

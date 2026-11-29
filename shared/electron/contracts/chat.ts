@@ -13,6 +13,8 @@ export interface ModelProvider {
   dataRecipient: string;
   modelName?: string;
   modelVendor?: string;
+  /** The saved self-hosted server that produced this answer. */
+  serverId?: string;
 }
 export const chatGPTProvider: ModelProvider = {
   id: 'chatgpt',
@@ -34,6 +36,15 @@ export interface ChatModel {
   defaultReasoningEffort?: ReasoningEffort;
 }
 export const CHAT_MODEL_CATALOG_TTL_MS = 300_000;
+/** Shared by model configuration, catalog parsing and chat request validation. */
+export function isChatModelId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 160 &&
+    !/[^\w./:-]/.test(value)
+  );
+}
 export const reasoningEfforts = [
   'none',
   'on',
@@ -136,6 +147,8 @@ export type ChatResult =
       googleSearchSuggestions?: string;
       localSources?: LocalChatSource[];
       warning?: string;
+      /** The answer completed, but its profile proposal was not reliable and was discarded. */
+      profileWarning?: string;
       rag?: {
         mode: 'local';
         hits: number;

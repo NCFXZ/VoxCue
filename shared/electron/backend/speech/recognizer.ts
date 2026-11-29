@@ -36,7 +36,7 @@ export class Recognizer implements RecognizerPort {
   private constructor(emit: (event: SpeechEvent) => void) {
     this.worker = new Worker(path.join(__dirname, 'recognizer-worker.js'));
     this.worker.on('message', (message) => {
-      if (message.event && !this.closing) emit(message.event);
+      if (message.event && (message.event.type === 'usage' || !this.closing)) emit(message.event);
       const pending = this.pending.get(message.id);
       if (!pending) return;
       clearTimeout(pending.timer);
@@ -116,7 +116,7 @@ export class Recognizer implements RecognizerPort {
     return this.progress[source];
   }
   canSwitch(source: AudioSource) {
-    return this.idle[source] === true || this.progress[source] === undefined;
+    return this.idle[source] ?? this.progress[source] === undefined;
   }
   close(): Promise<void> {
     return (this.closing ??= (async () => {

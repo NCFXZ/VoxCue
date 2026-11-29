@@ -91,6 +91,24 @@ it('recovers final speech, completed answers and recording-only interviews after
   expect(await recoverInterviewDrafts()).toBe(true);
   expect((await historyRepository.list()).find(row => row.id === recordingId)).toMatchObject({ status: 'interrupted' });
 });
+it('removing an empty remote partial does not overwrite later durable transcripts when their writer disappears', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  const f = await fixture();
+  const id = useInterview.getState().sessionId!;
+  const say = (id: string, text: string, final: boolean) => f.emit({ type: 'segment', segment: {
+    id, text, source: 'system', final, startMs: 0, endMs: 100,
+  } });
+  say('retracted', '临时旧字', false);
+  say('kept', '已确认的另一句', true);
+  say('retracted', '', true);
+  say('next', '后续完整句', true);
+  expect(useInterview.getState().transcripts.map(row => row.text)).toEqual(['已确认的另一句', '后续完整句']);
+  useInterview.setState({ sessionId: null });
+  await navigator.locks.request('voxcue-interview-drafts' + id, () => {});
+  expect(await recoverInterviewDrafts()).toBe(true);
+  expect((await historyRepository.get(id))?.transcripts.map(row => row.text)).toEqual(['已确认的另一句', '后续完整句']);
+});
 it('retains a complete archive on storage failure and clears the draft only after a successful retry', async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);

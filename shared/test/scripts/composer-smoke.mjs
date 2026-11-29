@@ -723,6 +723,9 @@ try {
         dateTime: time.dateTime,
         text: time.textContent,
         height: c.height,
+        width: c.width,
+        copyText: copy.textContent,
+        copyLabel: copy.getAttribute('aria-label'),
         fontSize: getComputedStyle(copy).fontSize,
         rightGap: node.classList.contains('user')
           ? c.right - node.querySelector('.user-bubble').getBoundingClientRect().right
@@ -732,7 +735,10 @@ try {
     assert.ok(metadata.ordered && metadata.aligned);
     assert.match(metadata.text, /^\d{2}:\d{2}$/);
     assert.ok(Number.isFinite(Date.parse(metadata.dateTime)));
-    assert.equal(Math.round(metadata.height * 64) / 64, 28);
+    assert.equal(Math.round(metadata.height * 64) / 64, 26);
+    assert.equal(Math.round(metadata.width * 64) / 64, 26);
+    assert.equal(metadata.copyText, '');
+    assert.equal(metadata.copyLabel, '复制');
     assert.equal(metadata.fontSize, '12px');
     if (metadata.rightGap !== null) assert.ok(Math.abs(metadata.rightGap) <= 1 / 64);
   }

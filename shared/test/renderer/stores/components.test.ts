@@ -81,6 +81,23 @@ it('删除Qwen后立即持久化回退Paraformer/CPU，保留音源、设备和�
   });
 });
 
+it.each(['server', 'api'] as const)('missing local components do not block or replace selected %s recognition', async speechModel => {
+  const s = await setup(snapshot(1, 'pending', 'needed', 'pending'));
+  const configuration = s.useInterviewSettings.getState().configuration;
+  s.useInterviewSettings.getState().update({ ...configuration,
+    options: { ...configuration.options, speechModel,
+      ...(speechModel === 'server' ? { speechServer: '11111111-1111-4111-8111-111111111111' }
+        : { speechProvider: 'openai' as const, speechApiModel: 'gpt-live-transcribe' }) } });
+  s.event(snapshot(2, 'pending', 'needed', 'pending'));
+  const { componentReady } = await import('../../../../shared/src/stores/components');
+  const { speechComponent } = await import('../../../../shared/electron/contracts/speechSettings');
+  expect(s.useInterviewSettings.getState().configuration.options.speechModel).toBe(speechModel);
+  expect(componentReady(speechComponent(s.useInterviewSettings.getState().configuration.options))).toBe(true);
+  expect(componentReady('speech')).toBe(false);
+  expect(componentReady('qwen')).toBe(false);
+  s.disconnect();
+});
+
 it('启动检查完成前不把初始pending误认成模型已删除，确认缺失后再回退', async () => {
   const s = await setup(snapshot(1, 'pending', 'checking'));
   expect(s.saved().speechModel).toBe('qwen');
@@ -129,4 +146,28 @@ it('没有可用替代模型、删除失败或过期状态不改写选择，重�
   s.event(snapshot(9, 'ready'));
   expect(s.saved().speechModel).toBe('paraformer');
   s.disconnect();
+});
+
+it.each([
+  { speechModel: 'server' as const, speechServer: '11111111-1111-4111-8111-111111111111' },
+  { speechModel: 'api' as const, speechProvider: 'aliyun' as const, speechApiRegion: 'singapore' as const, speechApiModel: 'fun-asr-realtime' },
+])('本机组件下载、取消、恢复和删除均保留远程选择 $speechModel', async remote => {
+  const s = await setup();
+  try {
+    const configuration = s.useInterviewSettings.getState().configuration;
+    s.useInterviewSettings.getState().update({ ...configuration, options: { ...configuration.options, ...remote } });
+    const saved = s.saved();
+    const selected = s.useInterviewSettings.getState().configuration;
+    for (const [call, state] of [
+      [{ op: 'download', id: 'qwen' }, snapshot(2, 'downloading', 'downloading', 'pending')],
+      [{ op: 'cancel' }, snapshot(3, 'pending', 'cancelled', 'pending')],
+      [{ op: 'download', id: 'qwen' }, snapshot(4, 'ready', 'ready', 'pending')],
+      [{ op: 'remove', id: 'qwen' }, snapshot(5, 'pending', 'needed', 'pending')],
+    ] as const) {
+      s.api.components.mockResolvedValueOnce(state);
+      expect(await s.useComponents.getState().run(call)).toBe(true);
+      expect(s.useInterviewSettings.getState().configuration).toEqual(selected);
+      expect(s.saved()).toEqual(saved);
+    }
+  } finally { s.disconnect(); }
 });

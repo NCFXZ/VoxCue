@@ -1,10 +1,18 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { KnowledgeCoordinator } from './application/knowledge';
 import { SelectedChatService } from './application/providers';
 import { RagChatService } from './application/rag';
 import { ProfileApiConnections } from './application/apiConnections';
 import { ApiCredentialStore } from './backend/api/credentials';
 import { createApiChatService, readApiBalance } from './backend/api/service';
+import { ProfileSelfHostedServers } from './application/selfHostedServers';
+import { SelfHostedServerStore } from './backend/selfHosted/store';
+import { createServerChatService, probeServer, verifyServerModels } from './backend/selfHosted/service';
+import { verifyRemoteSpeech } from './backend/speech/remote';
+import { ProfileSpeechApiKeys } from './application/speechApiKeys';
+import { speechApiCredentialIds } from './contracts/speechApi';
+import { SpeechUsageLedger } from './backend/speech/usage';
 import { isApiProvider } from './contracts/apiConnections';
 import type { AIService } from './contracts/auth';
 import type { CredentialEncryption } from './backend/auth/storage';
@@ -61,6 +69,18 @@ export function createAccountProfile(
     chat: (provider, credential) => createApiChatService(provider, credential, ledger),
     balance: readApiBalance,
   });
+  const servers = new ProfileSelfHostedServers(new SelfHostedServerStore(root, ports.credentialEncryption), {
+    chat: (access) => createServerChatService(access, ledger),
+    models: (access, signal) => verifyServerModels(access, signal),
+    probe: (access, signal) => probeServer(access, signal),
+    verifySpeech: (access, signal) => verifyRemoteSpeech(access, signal),
+  });
+  const speechKeys = new ProfileSpeechApiKeys(
+    new ApiCredentialStore(root, ports.credentialEncryption, { folder: 'speech-api-keys', providers: speechApiCredentialIds }),
+    { verify: (access, signal) => verifyRemoteSpeech(access, signal) },
+  );
+  const speechUsage = new SpeechUsageLedger(path.join(root, 'speech-usage'));
+  const speechUsageSession = randomUUID();
   const chatGPT = new ChatGPTService({
     access: () => auth.access(),
     ledger,
@@ -100,6 +120,10 @@ export function createAccountProfile(
       if (!selection.connected) throw Error('请先连接 AI 服务。');
       return api.chat(selection.service);
     }
+    if (selection.service === 'self-hosted') {
+      if (!selection.connected) throw Error('请先连接 AI 服务。');
+      return servers.chat();
+    }
     return selection.service === 'copilot' ? copilot : chatGPT;
   });
   const knowledge = new KnowledgeHost(path.join(root, 'knowledge-v1'), ports.ragModel,
@@ -113,6 +137,7 @@ export function createAccountProfile(
   const images = new InterviewImageStore(path.join(root, 'interview-images-v1'));
   const invalidateModels = () => {
     api.invalidateModels();
+    servers.invalidateModels();
     chatGPT.invalidateModels();
     copilot.invalidateModels();
   };
@@ -124,6 +149,10 @@ export function createAccountProfile(
     selection,
     accounts,
     api,
+    servers,
+    speechKeys,
+    speechUsage,
+    speechUsageSession,
     accountUsage(service: 'chatgpt' | 'copilot') {
       return service === 'copilot' ? copilot.accountUsage() : chatGPT.accountUsage();
     },
@@ -133,6 +162,7 @@ export function createAccountProfile(
     },
     session(service: AIService, verify = false) {
       if (isApiProvider(service)) return api.session(service);
+      if (service === 'self-hosted') return servers.session();
       if (service === 'copilot') return verify ? copilotAuth.verifiedSession() : copilotAuth.session();
       return auth.session();
     },
@@ -158,6 +188,9 @@ export function createAccountProfile(
       } finally {
         await waitForProfileCleanup([
           api.dispose(),
+          servers.dispose(),
+          speechKeys.dispose(),
+          speechUsage.dispose(),
           selectionDone,
           accountsDone,
           knowledge.close(),

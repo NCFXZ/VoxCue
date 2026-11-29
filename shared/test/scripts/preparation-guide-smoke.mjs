@@ -325,7 +325,7 @@ try {
     (win, next) => win.webContents.send('components:event', next),
     { ...state, revision: ++revision },
   );
-  const missingNotice = page.getByRole('complementary', { name: '本地组件提示', exact: true });
+  const missingNotice = page.getByRole('complementary', { name: '语音组件提示', exact: true });
   for (const hasQwen of [true, false]) {
     await publishCatalog({
       ...catalog, phase: 'needed',
@@ -334,10 +334,9 @@ try {
     });
     await missingNotice.waitFor();
     await guide.getByRole('button', { name: '开始面试', exact: true }).click();
-    await settings.locator('[data-settings-target="speech"][data-location-highlight]').waitFor();
-    const highlighted = await settings.locator('[data-settings-target][data-location-highlight]')
-      .evaluateAll((rows) => rows.map((row) => row.dataset.settingsTarget).sort());
-    assert.deepEqual(highlighted, hasQwen ? ['qwen', 'speech'] : ['speech']);
+    assert.equal(await settings.getByRole('button', { name: '语音服务', exact: true }).getAttribute('aria-current'), 'page');
+    await settings.locator('.component-row[data-component-id="speech"]').waitFor();
+    assert.equal(await settings.locator('.component-row[data-component-id="qwen"]').count(), hasQwen ? 1 : 0);
     await closeSettings.click();
     await publishCatalog(catalog);
     await missingNotice.waitFor({ state: 'hidden' });

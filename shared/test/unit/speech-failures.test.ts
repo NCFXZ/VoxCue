@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SpeechStatus } from '../../../shared/electron/contracts/speech';
+import { defaultSpeechApiModel } from '../../electron/contracts/speechApi';
 const runtime = vi.hoisted(() => ({ mode: 'ready', workers: [] as any[] }));
 vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events');
@@ -270,6 +271,33 @@ it('尾段处理超时后状态为 error 并退休旧 Worker，恢复时重新�
   runtime.mode = 'ready';
   expect(await service.call(begin)).toMatchObject({ state: 'running' });
   expect(runtime.workers).toHaveLength(2);
+});
+it.each(['pause', 'stop'] as const)('远程语音 %s 接受超过五秒的正常尾句，仍有明确收尾上限', async action => {
+  const service = controller();
+  await service.call({ ...begin, options: { ...begin.options, speechModel: 'server', speechServer: 'synthetic-server' },
+    server: { protocol: 'sentence', url: 'http://127.0.0.1:1', token: '', name: 'Synthetic' } });
+  runtime.mode = 'stall-flushing';
+  const worker = runtime.workers[0];
+  const messages = vi.spyOn(worker, 'postMessage');
+  let completed = false;
+  const stopping = service.call({ op: action }).then(result => { completed = true; return result; });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(completed).toBe(false);
+  expect((await service.call({ op: 'status' })).state).not.toBe('error');
+  const flush = messages.mock.calls.map(([message]) => message as any).find(message => message.op === 'flush');
+  worker.emit('message', { flushed: flush.id });
+  expect((await stopping).state).toBe(action === 'pause' ? 'paused' : 'idle');
+  messages.mockRestore();
+});
+it('远程服务超过三十秒结果预算仍未收尾时报告超时并释放 Worker', async () => {
+  const service = controller();
+  await service.call({ ...begin, options: { ...begin.options, speechModel: 'api', speechProvider: 'openai', speechApiModel: defaultSpeechApiModel('openai') },
+    server: { protocol: 'sentence', url: 'http://127.0.0.1:1', token: '', name: 'Synthetic' } });
+  runtime.mode = 'stall-flushing';
+  const stopped = expect(service.call({ op: 'stop' })).rejects.toThrow('尾段处理超时');
+  await vi.advanceTimersByTimeAsync(35001);
+  await stopped;
+  expect((await service.call({ op: 'status' })).state).toBe('error');
 });
 it('采集启动期间同步报错不能再广播 running，失败后可重新开始', async () => {
   const states: string[] = [];

@@ -37,7 +37,7 @@ const verifyPreviewSend = async (scope, size) => {
     parseFloat(geometry.radius) * (geometry.radius.endsWith('%') ? size / 100 : 1) >= size / 2,
     'Preview send controls must retain circular edges: ' + JSON.stringify(geometry),
   );
-  assert.equal(layoutUnit(geometry.icon), 18);
+  assert.equal(layoutUnit(geometry.icon), 16);
   await verifyComposerControlAlignment(scope.locator('.floating-composer'), 'preview ' + size);
 };
 
@@ -249,6 +249,14 @@ try {
     assert.equal(menuCorners.outerRadius, idle.radius);
     assert.equal(menuCorners.padding, '6px');
     const item = menu.locator('[role="menuitemradio"]').first();
+    const hoverColor = await item.evaluate((node) => {
+      const reference = document.createElement('span');
+      reference.hidden = true;
+      reference.style.backgroundColor = 'color-mix(in srgb, var(--foreground) 13%, transparent)';
+      node.append(reference);
+      try { return getComputedStyle(reference).backgroundColor; }
+      finally { reference.remove(); }
+    });
     for (const accent of ['#16835d', '#8764b8']) {
       await app.evaluate(({ BrowserWindow }, color) => {
         for (const window of BrowserWindow.getAllWindows())
@@ -258,14 +266,14 @@ try {
       await page.mouse.move(0, 0);
       await item.hover();
       await page
-        .waitForFunction((accent) => {
+        .waitForFunction(({ accent, hoverColor }) => {
           const node = document.querySelector('[role="menuitemradio"][data-highlighted]');
           return (
             node &&
             document.documentElement.style.getPropertyValue('--system-accent') === accent &&
-            getComputedStyle(node).backgroundColor === 'rgba(128, 128, 128, 0.2)'
+            getComputedStyle(node).backgroundColor === hoverColor
           );
-        }, accent)
+        }, { accent, hoverColor })
         .catch(async (error) => {
           console.error(
             await item.evaluate((node) => ({
@@ -465,7 +473,7 @@ try {
         radius: getComputedStyle(node).borderRadius,
         opacity: getComputedStyle(node).opacity,
       })),
-      { height: 44, radius: '999px', opacity: '1' },
+      { height: 36, radius: '999px', opacity: '1' },
     );
     await captureRequested(page, 'search-empty-focused-' + (dark ? 'dark' : 'light'));
     await search.fill('项目');

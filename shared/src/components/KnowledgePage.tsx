@@ -174,7 +174,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
                   setEditing('rename');
                 }}
               >
-                <Edit size={17} />
+                <Edit size={16} />
               </Button>
             </>
           }

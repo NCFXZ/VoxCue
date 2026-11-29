@@ -1,4 +1,5 @@
 @import '../lib/messageMotion.css';
+@import '../lib/scrollbarGutters.css';
 
 :root {
   --mobile-viewport: 100dvh;
@@ -105,7 +106,8 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:f
   flex: 0 0 auto;
   min-height: 0;
   border-bottom: 1px solid var(--line);
-  padding: 0 max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px));
+  /* 14px matches the answer list's top padding below the divider. */
+  padding: 0 max(12px, env(safe-area-inset-right, 0px)) 14px max(12px, env(safe-area-inset-left, 0px));
   background: var(--surface);
 }
 .mobile-transcripts > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
@@ -114,7 +116,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:f
 .mobile-transcripts > header button { border: 0; border-radius: 999px; padding-inline: 10px; color: var(--muted); background: transparent; font-size: 12px; }
 .mobile-transcripts.is-hidden { padding-bottom: 0; }
 .mobile-transcripts.is-expanded { flex-basis: 34%; max-height: 40%; }
-.mobile-transcript-scroll { display: flex; flex-direction: column; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; overscroll-behavior: contain; }
+.mobile-transcript-scroll { display: flex; flex-direction: column; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .mobile-transcript-scroll .mobile-omitted-transcripts { margin-bottom: 15px; }
 .mobile-transcript-row + .mobile-transcript-row { margin-top: 7px; }
 .mobile-transcript-row { display: flex; flex-direction: column; align-items: flex-start; max-width: 92%; font-size: 13px; }
@@ -197,10 +199,71 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:f
 .mobile-settings::backdrop { background: #111a2366; }
 .mobile-settings > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .mobile-settings h2 { margin: 0; font-size: 18px; }
+.mobile-answer-scroll,
+.mobile-composer,
+.mobile-welcome,
+.mobile-settings {
+  scrollbar-width: thin;
+}
+.mobile-composer textarea,
+.mobile-composer .mobile-error {
+  scrollbar-width: thin;
+}
+@supports selector(::-webkit-scrollbar) {
+  /* Two nested tracks must fit the composer's original 12px side inset. */
+  .mobile-answer-scroll,
+  .mobile-composer,
+  .mobile-welcome,
+  .mobile-settings,
+  .mobile-composer textarea,
+  .mobile-composer .mobile-error {
+    scrollbar-width: auto;
+  }
+  .mobile-answer-scroll::-webkit-scrollbar,
+  .mobile-composer::-webkit-scrollbar,
+  .mobile-welcome::-webkit-scrollbar,
+  .mobile-settings::-webkit-scrollbar,
+  .mobile-composer textarea::-webkit-scrollbar,
+  .mobile-composer .mobile-error::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+}
+/* The borderless editor uses its own 2px inset before borrowing the form's 10px. */
+.mobile-composer textarea {
+  width: calc(100% + max(0px, calc(var(--scrollbar-inline-inset, 0px) - 2px)) + max(0px, calc(var(--scrollbar-inline-end, 0px) - 2px)));
+  margin-left: min(0px, calc(2px - var(--scrollbar-inline-inset, 0px)));
+  margin-right: min(0px, calc(2px - var(--scrollbar-inline-end, 0px)));
+  padding-left: max(0px, calc(2px - var(--scrollbar-inline-inset, 0px)));
+  padding-right: max(0px, calc(2px - var(--scrollbar-inline-end, 0px)));
+}
+.mobile-composer .mobile-error {
+  margin-left: calc(-1 * var(--scrollbar-inline-inset, 0px));
+  margin-right: calc(-1 * var(--scrollbar-inline-end, 0px));
+}
+.mobile-composer > .interview-reveal:has(.mobile-error) > .interview-reveal-clip {
+  /* Keep the vertical reveal clip, allowing the track into the composer's inset. */
+  overflow: visible clip;
+}
+.mobile-composer > .interview-reveal:has(.mobile-error) > .interview-reveal-clip > .reveal-content {
+  /* Height keyframes clip both axes; keep the borrowed track visible while resizing. */
+  overflow-x: visible !important;
+}
+.mobile-answer-scroll,
+.mobile-composer {
+  padding-left: max(0px, calc(max(12px, env(safe-area-inset-left, 0px)) - var(--scrollbar-inline-inset, 0px)));
+  padding-right: max(0px, calc(max(12px, env(safe-area-inset-right, 0px)) - var(--scrollbar-inline-end, 0px)));
+}
+.mobile-welcome,
+.mobile-settings {
+  padding-left: max(0px, calc(18px - var(--scrollbar-inline-inset, 0px)));
+  padding-right: max(0px, calc(18px - var(--scrollbar-inline-end, 0px)));
+}
 .mobile-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .mobile-setting-row select { width: 60%; min-width: 0; border: 1px solid var(--line); border-radius: 999px; padding: 8px 12px; color: var(--text); background: var(--canvas); font-size: 16px; }
-.mobile-disconnect { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 8px; }
-.mobile-disconnect p { color: var(--muted); font-size: 12px; }
+/* 16px on both sides of the divider: the hint drops its default top margin. */
+.mobile-disconnect { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+.mobile-disconnect p { margin-top: 0; color: var(--muted); font-size: 12px; }
 .mobile-danger { color: var(--error); width: 100%; }
 @media (max-height: 520px) {
   .mobile-topbar { padding-block: 4px; }

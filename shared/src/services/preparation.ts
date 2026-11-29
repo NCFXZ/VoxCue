@@ -33,6 +33,8 @@ export interface ChatMessage {
   status?: 'streaming' | 'completed' | 'stopped' | 'failed';
   error?: string;
   errorCode?: string;
+  /** Belongs to this completed answer, including after navigation or reload. */
+  profileWarning?: string;
 }
 export interface PreparationChatService {
   streamReply(

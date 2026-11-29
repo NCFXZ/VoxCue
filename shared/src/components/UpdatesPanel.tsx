@@ -3,7 +3,6 @@ import { useHeightTransition } from './ui/useHeightTransition';
 import { t, uiLocale } from '../i18n';
 import { useUpdates } from '../stores/updates';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import githubLogo from '../assets/github.svg?inline';
 import { openChatLink } from '../services/chat';
 import { Button } from './ui/button';
 import { Download, Loader, Update } from './icons';
@@ -13,12 +12,14 @@ import { storeUpdateMessage } from '../../electron/contracts/updates';
 import { version } from '../../package.json';
 import { releaseNotesUrl } from '../services/updates';
 
-export function UpdatesPanel({ showVersion = true }: { showVersion?: boolean } = {}) {
+export function UpdatesPanel() {
   const updates = useUpdates();
   const [linkError, setLinkError] = useState<string | null>(null);
   const repositoryUrl = 'https://github.com/NCFXZ/VoxCue';
   const changelogUrl = releaseNotesUrl(uiLocale());
-  const licenseLinks = [
+  const links = [
+    { label: '更新日志', url: changelogUrl, error: '无法打开更新日志，请稍后重试。' },
+    { label: 'GitHub 仓库', url: repositoryUrl, error: '无法打开 GitHub 仓库，请稍后重试。' },
     {
       label: 'AGPL-3.0-only',
       url: `${repositoryUrl}/blob/main/LICENSE`,
@@ -101,59 +102,23 @@ export function UpdatesPanel({ showVersion = true }: { showVersion?: boolean } =
                   : state.autoDownload
                     ? '启动后自动检查并下载新版本。'
                     : '启动后自动检查新版本，由你选择下载。';
-  const notes = useRef<HTMLDivElement>(null);
-  useHeightTransition(state?.phase === 'downloading' ? 'downloading' : label, () => [notes.current]);
+  const summary = useRef<HTMLDivElement>(null);
+  useHeightTransition(state?.phase === 'downloading' ? 'downloading' : label, () => [summary.current]);
   return (
     <>
-      {showVersion && (
-        <div className="settings-entry">
+      <div className="settings-entry">
+        <div ref={summary}>
           <strong>VoxCue</strong>
-          <div className="settings-value">
+          <p className="settings-hint">
             <span>{version}</span>
-            <span aria-hidden="true">·</span>
-            <a className="updates-license-link" href={changelogUrl}
-              onClick={(event) => openLink(event, changelogUrl, '无法打开更新日志，请稍后重试。')}>
-              {t('更新日志')}
-            </a>
-          </div>
+            {label && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span role="status" aria-live="polite">{t(label)}</span>
+              </>
+            )}
+          </p>
         </div>
-      )}
-      <div className="settings-entry">
-        <strong>{t('开源协议')}</strong>
-        <div className="updates-license-links">
-          {licenseLinks.map(({ label, url, error }) => (
-            <a
-              key={url}
-              className="updates-license-link"
-              href={url}
-              onClick={(event) => openLink(event, url, error)}
-            >
-              {t(label)}
-            </a>
-          ))}
-        </div>
-      </div>
-      <div className="settings-entry">
-        <div>
-          <strong id="auto-download-label">{t('自动下载更新')}</strong>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          className="settings-switch"
-
-          aria-labelledby="auto-download-label"
-          aria-checked={state?.autoDownload ?? false}
-          disabled={!state || state.phase === 'installing' || storeManaged}
-          onClick={() =>
-            state && void updates.run({ op: 'set-auto-download', enabled: !state.autoDownload })
-          }
-        >
-          <span />
-        </button>
-      </div>
-      <div className="settings-entry">
-        <strong>{t('软件更新')}</strong>
         <ActionTransition>
           {state?.phase === 'downloading' ? (
             <DownloadButton
@@ -219,21 +184,43 @@ export function UpdatesPanel({ showVersion = true }: { showVersion?: boolean } =
           )}
         </ActionTransition>
       </div>
-      <div className="updates-footer settings-hint">
-        <div ref={notes} className="updates-notes">
-          {label && <p role="status" aria-live="polite">{t(label)}</p>}
-          <p>{t('更新会保留本机聊天、附件、个人资料和面试记录。')}</p>
+      <div className="settings-entry">
+        <div>
+          <strong id="auto-download-label">{t('自动下载更新')}</strong>
         </div>
-        <a
-          className="updates-feedback"
-          href={repositoryUrl}
-          onClick={(event) =>
-            openLink(event, repositoryUrl, '无法打开 GitHub 仓库，请稍后重试。')
+        <button
+          type="button"
+          role="switch"
+          className="settings-switch"
+          aria-labelledby="auto-download-label"
+          aria-checked={state?.autoDownload ?? false}
+          disabled={!state || state.phase === 'installing' || storeManaged}
+          onClick={() =>
+            state && void updates.run({ op: 'set-auto-download', enabled: !state.autoDownload })
           }
         >
-          <img className="service-brand-icon" src={githubLogo} alt="" aria-hidden="true" />
-          {t('GitHub 仓库')}
-        </a>
+          <span />
+        </button>
+      </div>
+      <div className="settings-entry">
+        <strong>{t('相关链接')}</strong>
+        <div className="updates-license-links">
+          {links.map(({ label, url, error }) => (
+            <a
+              key={url}
+              className="updates-license-link"
+              href={url}
+              onClick={(event) => openLink(event, url, error)}
+            >
+              {t(label)}
+            </a>
+          ))}
+        </div>
+      </div>
+      <div className="updates-footer settings-hint">
+        <div className="updates-notes">
+          <p>{t('更新会保留本机聊天、附件、个人资料和面试记录。')}</p>
+        </div>
       </div>
       <InterviewReveal>
         {linkError ? (

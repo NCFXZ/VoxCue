@@ -6,10 +6,11 @@ const firstContent = {
   '面试设置': '.interview-input-mode > :is(h3, [role="radiogroup"])',
   'VoxCue 账号': '.cloud-account-panel > .settings-entry:first-child > :is(div, button)',
   'AI 服务': '.ai-services-panel > p:first-child',
+  '语音服务': '.ai-services-panel > p:first-child',
   '本地组件': '.components-panel',
   '通用': '.settings-entry:first-child > :is(strong, .settings-choice)',
   '快捷键': '.shortcut-setting-row:first-child > :is(div, button)',
-  '关于与更新': '.settings-entry:first-child > :is(strong, .settings-value)',
+  '关于与更新': '.settings-entry:first-child > :is(div, button)',
 };
 
 export async function assertSettingsHeadingGaps(page, names = Object.keys(firstContent)) {

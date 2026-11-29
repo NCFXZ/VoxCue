@@ -28,6 +28,35 @@ function createHost(qwen?: string) {
   hosts.push(host);
   return host;
 }
+it('a cancelled startup waiting for process retirement cannot fork after the old process exits', async () => {
+  const previous = createChild();
+  native.fork.mockReturnValueOnce(previous);
+  const host = createHost();
+  await host.call({ op: 'status' });
+  host.stop();
+  const operation = new AbortController();
+  const cancelled = expect(host.call({ op: 'start', options: { sources: ['system'] } }, operation.signal))
+    .rejects.toThrow();
+  operation.abort();
+  await cancelled;
+  previous.emit('exit', 0);
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  expect(native.fork).toHaveBeenCalledOnce();
+});
+it('cancellation while the host initializes prevents dispatching the capture start', async () => {
+  const child = createChild();
+  child.postMessage.mockImplementation(() => {});
+  native.fork.mockReturnValueOnce(child);
+  const host = createHost();
+  const operation = new AbortController();
+  const cancelled = expect(host.call({ op: 'start', options: { sources: ['system'] } }, operation.signal)).rejects.toThrow();
+  operation.abort();
+  await cancelled;
+  const init = child.postMessage.mock.calls[0][0];
+  child.emit('message', { id: init.id, value: undefined });
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  expect(child.postMessage.mock.calls.some(([message]) => message.call?.op === 'start')).toBe(false);
+});
 it('采集中进程消失后，替代进程的正常退出只向本场面试报告一次未收尾', async () => {
   const previous = createChild(), next = createChild();
   const original = next.postMessage.getMockImplementation()!;

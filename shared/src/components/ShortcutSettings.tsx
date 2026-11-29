@@ -301,7 +301,7 @@ export function ShortcutSettings() {
             void call({ op: 'reset' });
           }}
         >
-          <Refresh size={15} />
+          <Refresh size={16} />
           {t('恢复默认设置')}
         </Button>
       </div>

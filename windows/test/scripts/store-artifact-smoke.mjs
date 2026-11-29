@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import { checkPackagedRenderer } from './packaged-renderer-check.mjs';
-import { checkKnowledgeProcessClosure } from './knowledge-process-closure.mjs';
+import { checkWorkerModuleClosure } from './worker-module-closure.mjs';
 import { sileroModel, sileroLicense, validSileroAsset } from '../../../shared/scripts/silero-assets.mjs';
 
 assert.equal(process.platform, 'win32');
@@ -57,7 +57,7 @@ assert.equal(new Set(paths).size, paths.length, 'Duplicate APPX entries');
 for (const name of paths)
   assert.ok(!/^(?:\/|[A-Za-z]:)|(?:^|\/)\.\.(?:\/|$)/.test(name), 'Unsafe APPX entry: ' + name);
 const entries = new Set(paths);
-checkKnowledgeProcessClosure((file) => entries.has('app/resources/app.asar.unpacked/' + file));
+checkWorkerModuleClosure((file) => entries.has('app/resources/app.asar.unpacked/' + file));
 async function entry(name, limit) {
   assert.ok(entries.has(name), 'Missing APPX entry: ' + name);
   return seven(['e', '-so', '-bd', artifact, name], limit);

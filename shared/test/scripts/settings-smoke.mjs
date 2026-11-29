@@ -489,7 +489,7 @@ try {
       .getByRole('navigation', { name: '设置分类' })
       .getByRole('button')
       .allTextContents(),
-    ['VoxCue 账号', 'AI 服务', '本地组件', '面试设置', '通用', '快捷键', '关于与更新'],
+    ['VoxCue 账号', '通用', '面试设置', '快捷键', 'AI 服务', '语音服务', '本地组件', '关于与更新'],
   );
   await assertSettingsHeadingGaps(page);
   await category('VoxCue 账号').click();

@@ -100,7 +100,7 @@ it('仅转录锁定输入方式且保留独立资料快照，不能借开始或�
     op: 'start',
     options: confirmed.options,
     inputState: { inputMode: 'transcription', microphoneMuted: false },
-  });
+  }, expect.any(AbortSignal));
   const count = port.call.mock.calls.length;
   for (const sources of [[], ['system'], ['microphone', 'system']])
     expect(() => coordinator.reconnect({ sources } as any)).toThrow();
@@ -145,7 +145,7 @@ it('仅转录暂停保留已确认单麦，重连不变输入方式，失败和�
     op: 'start',
     options: confirmed.options,
     inputState: { inputMode: 'transcription', microphoneMuted: false },
-  });
+  }, expect.any(AbortSignal));
   const next = { ...confirmed.options, microphone: 'new-mic' };
   port.call
     .mockResolvedValueOnce({ state: 'idle', model: 'test' })
@@ -239,7 +239,7 @@ it.each(['qwen', 'device'] as const)(
     port.stop.mockClear();
     const pending = coordinator.reconnect(options);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
-    expect(port.call).toHaveBeenLastCalledWith({ op: 'switch-recognizer', options });
+    expect(port.call).toHaveBeenLastCalledWith({ op: 'switch-recognizer', options }, expect.any(AbortSignal));
     expect(port.stop).not.toHaveBeenCalled();
     expect(coordinator.configuration!.options).toEqual(configuration.options);
     coordinator.updateModel({ modelId: 'next', effort: 'auto' }, [
@@ -382,7 +382,7 @@ it('音频恢复只改变本场设备，强制退休故障宿主并保留模型�
     op: 'start',
     options,
     inputState: { inputMode: 'remote', microphoneMuted: true },
-  });
+  }, expect.any(AbortSignal));
   await expect(coordinator.interview({ op: 'start', options: before.options })).rejects.toThrow(
     '已锁定',
   );

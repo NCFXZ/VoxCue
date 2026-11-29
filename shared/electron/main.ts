@@ -1,4 +1,5 @@
 import { readApiKeyRecords, removeRetiredApiKeyRecords } from './backend/api/credentials';
+import { readSelfHostedServerRecords } from './backend/selfHosted/store';
 import { createAccountProfile, waitForProfileCleanup } from './accountProfile';
 import { hasChromiumAppStorage, LegacyProfileClaim, LegacyProfileMigrationError, legacyProfileAssignmentFile } from './backend/legacyProfileClaim';
 import { eraseLegacyProfileFiles, hasLegacyProfileFiles, migrateLegacyProfileFiles } from './backend/legacyProfileFiles';
@@ -69,6 +70,7 @@ import { SelectedChatService } from './application/providers';
 import { registerChatIpc } from './ipc/chat';
 import { registerApiConnectionIpc } from './ipc/apiConnections';
 import { apiProviders, isApiProvider } from './contracts/apiConnections';
+import { speechApiProviders } from './contracts/speechApi';
 import { registerInterviewIpc } from './ipc/interview';
 import { InterviewContext } from './application/interviewContext';
 import { checkTranscriptionAccess } from './application/transcriptionAccess';
@@ -1753,6 +1755,7 @@ app.whenReady().then(async () => {
           readCredentialRecords(decrypt, {
             readMigrationPasswords: (key) => readMigrationPasswordRecords(app.getPath('userData'), key),
             readApiKeys: key => readApiKeyRecords(userData, key),
+            readSelfHostedServers: key => readSelfHostedServerRecords(userData, key),
             readTlsIdentity: localTls?.checkRecords,
             readErasureReceipts: key => erasures.checkRecords(key),
             erasingAccount,
@@ -2010,7 +2013,7 @@ app.whenReady().then(async () => {
     const [service] = args;
     if (
       args.length > 1 ||
-      (service !== undefined && service !== 'chatgpt' && service !== 'copilot' && !isApiProvider(service) &&
+      (service !== undefined && service !== 'chatgpt' && service !== 'copilot' && service !== 'self-hosted' && !isApiProvider(service) &&
         service !== 'demo' && service !== 'startup')
     )
       throw Error('Invalid session request');
@@ -2025,7 +2028,7 @@ app.whenReady().then(async () => {
     if (service === 'demo') return null;
     if (event.sender !== mainWindow?.webContents || !activeProfile || signingIn || disconnecting) return null;
     const profile = currentProfile();
-    if (isApiProvider(service)) {
+    if (isApiProvider(service) || service === 'self-hosted') {
       await requireAIWindow(event);
       return signIn(service).catch(connectionNotice);
     }
@@ -2076,14 +2079,16 @@ app.whenReady().then(async () => {
     if (signingIn || disconnecting || auth.isPending() || copilotAuth.isPending())
       throw Error('已有登录操作正在进行。');
     if (isApiProvider(service) && profile.api.busy(service)) throw Error('API 密钥操作正在进行。');
+    if (service === 'self-hosted' && profile.servers.busy()) throw Error('服务器操作正在进行。');
     signingIn = true;
     selection.changing();
     invalidateModels();
     try {
       demoSession = false;
       const session = isApiProvider(service) ? await profile.api.session(service)
+        : service === 'self-hosted' ? await profile.servers.session()
         : await profile.session(service, true) ?? await (service === 'copilot' ? copilotAuth : auth).signIn();
-      if (!session) throw Error('请先配置该服务的 API 密钥。');
+      if (!session) throw Error(service === 'self-hosted' ? '请先添加并启用自建服务器。' : '请先配置该服务的 API 密钥。');
       if (activeProfile !== profile) throw Error('登录已取消。');
       if (service === 'chatgpt' || service === 'copilot') await profile.accounts.set(service, true, session.user);
       if (mainWindow && !mainCloseApproved) {
@@ -2178,7 +2183,7 @@ app.whenReady().then(async () => {
         interviewWindow?.close();
         await selection.set(target, false);
       }
-      const result = !logout || isApiProvider(target) ? { warning: null }
+      const result = !logout || isApiProvider(target) || target === 'self-hosted' ? { warning: null }
         : await (target === 'copilot' ? copilotAuth : auth).signOut();
       if (logout && (target === 'chatgpt' || target === 'copilot')) await accounts.set(target, false);
       if (result.warning && mainWindow)
@@ -2221,12 +2226,45 @@ app.whenReady().then(async () => {
           throw Error('请在当前回答或面试结束后更换密钥。');
       }
     },
-    prompt(provider, signal, field, tab) {
+    prompt(provider, signal, field, tab, focused) {
       if (!mainWindow || environment.userData || !desktopPlatform.promptApiKey)
         throw Error('当前环境不支持安全输入 API 密钥。');
-      return desktopPlatform.promptApiKey(mainWindow, nativeText(apiProviders[provider].name), uiLanguage, signal, field, tab);
+      return desktopPlatform.promptApiKey(mainWindow, nativeText(apiProviders[provider].name), uiLanguage, signal, field, tab, focused);
+    },
+    servers: () => currentProfile().servers,
+    checkServerChange(target, remove) {
+      if (credentialEncryption?.unavailableReason) throw Error(credentialEncryption.unavailableReason);
+      if (signingIn || disconnecting || preparingProfile || entryBusy) throw Error('账号操作正在进行，请稍候。');
+      const { selection, servers } = currentProfile();
+      const id = typeof target === 'string' ? target : target.id;
+      if (typeof target !== 'string' && target.kind === 'speech' || !id) {
+        if (id && interviewActive()) throw Error('请在面试结束后更改语音服务器。');
+        return;
+      }
+      const inUse = selection.connected && selection.service === 'self-hosted';
+      if (inUse && servers.selectedId === id && remove) throw Error('请先禁用此服务器再移除。');
+      if (inUse && (typeof target === 'string' || servers.selectedId === id) && (interviewActive() || chatIpc?.isBusy()))
+        throw Error('请在当前回答或面试结束后更改服务器。');
+    },
+    speechKeys: () => currentProfile().speechKeys,
+    speechUsage: (provider, region) => currentProfile().speechUsage.get(provider, region),
+    checkSpeechKeyChange() {
+      if (credentialEncryption?.unavailableReason) throw Error(credentialEncryption.unavailableReason);
+      if (signingIn || disconnecting || preparingProfile || entryBusy) throw Error('账号操作正在进行，请稍候。');
+      if (interviewActive()) throw Error('请在面试结束后更改语音 API 密钥。');
+    },
+    promptSpeechKey(provider, signal, field, tab, focused) {
+      if (!mainWindow || environment.userData || !desktopPlatform.promptApiKey)
+        throw Error('当前环境不支持安全输入 API 密钥。');
+      return desktopPlatform.promptApiKey(mainWindow, nativeText(speechApiProviders[provider].name), uiLanguage, signal, field, tab, focused);
+    },
+    promptToken(signal, field, tab, focused) {
+      if (!mainWindow || environment.userData || !desktopPlatform.promptApiKey)
+        throw Error('当前环境不支持安全输入访问令牌。');
+      return desktopPlatform.promptApiKey(mainWindow, nativeText('访问令牌'), uiLanguage, signal, field, tab, focused);
     },
     control(command) {
+      if (command.action === 'blur' && process.platform !== 'win32') return;
       if (mainWindow && !environment.userData) desktopPlatform.controlApiKey?.(mainWindow, command);
     },
     open: (url) => shell.openExternal(url),
@@ -2626,6 +2664,14 @@ app.whenReady().then(async () => {
     speechModelRoot,
     audioHelper,
     (event) => {
+      if (event.type === 'usage') {
+        const profile = activeProfile;
+        if (profile && event.usage.session === profile.speechUsageSession &&
+          profile.owner === expectedOwner() && !leavingAccount && !erasingAccount)
+          void profile.speechUsage.add(event.usage.provider, event.usage.region, event.usage.id,
+            event.usage.audioMs).catch(() => {});
+        return;
+      }
       if (
         (speechSessions?.target === 'dictation' ||
           (speechSessions?.target === 'audio-test' &&
@@ -2664,7 +2710,28 @@ app.whenReady().then(async () => {
     resources.qwenModels,
     resources.qwenRuntime,
   );
-  speechSessions = new SpeechCoordinator(speech);
+  const speechHost = speech;
+  speechSessions = new SpeechCoordinator({
+    // The selected speech server's token is read here and kept out of renderer-facing calls.
+    async call(call, signal) {
+      signal?.throwIfAborted();
+      if (call.op === 'start' || call.op === 'switch-recognizer') {
+        const profile = currentProfile();
+        const { speechModel, speechServer, speechProvider, speechApiModel, speechApiRegion } = call.options;
+        if (speechModel === 'server') call = { ...call, server: await profile.servers.speech(speechServer!) };
+        if (speechModel === 'api') {
+          const server = await profile.speechKeys.access(speechProvider!, speechApiModel!, speechApiRegion);
+          call = { ...call, server: { ...server, usage: { session: profile.speechUsageSession,
+            provider: speechProvider!, ...(speechApiRegion ? { region: speechApiRegion } : {}) } } };
+        }
+        signal?.throwIfAborted();
+        if (activeProfile !== profile || profile.owner !== expectedOwner() || leavingAccount || erasingAccount)
+          throw Error('账号已变化，请重新操作。');
+      }
+      return speechHost.call(call, signal);
+    },
+    stop: () => speechHost.stop(),
+  });
   enableRecordingPlayback = registerRecordings({
     requireMain,
     requireInterview,
@@ -2762,7 +2829,8 @@ app.whenReady().then(async () => {
       const status = await attempt.run(
         () => speechHardware.require(validated.options),
         () => {
-          components.require(speechComponent(validated.options));
+          const component = speechComponent(validated.options);
+          if (component) components.require(component);
           return speechSessions!.reconnect(options);
         },
       );
@@ -2905,7 +2973,8 @@ app.whenReady().then(async () => {
       if (configuration.options.speechModel === 'qwen' && !resources.qwenModels)
         throw Error('当前平台不支持多语言语音识别。');
       await speechHardware.require(configuration.options);
-      components.require(speechComponent(configuration.options));
+      const component = speechComponent(configuration.options);
+      if (component) components.require(component);
       await profile.coordinator.assertInterviewReady(configuration.knowledgeBaseId);
       assertOpeningOwner();
       if (configuration.knowledgeBaseId) components.require('rag');
@@ -2916,7 +2985,7 @@ app.whenReady().then(async () => {
         validateInterviewModel(configuration, await chat.models(false, openingAbort.signal));
       }
       if (configuration.mode === 'local') {
-        if (configuration.options.speechModel !== 'qwen' && !speechModelInstalled(speechModelRoot))
+        if (component === 'speech' && !speechModelInstalled(speechModelRoot))
           throw Error('本地语音模型未安装，请先下载模型后再开始面试。');
         assertOpeningOwner();
         stage = 'permission';

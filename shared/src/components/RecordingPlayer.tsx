@@ -120,7 +120,7 @@ export function RecordingExport({
               disabled={busy}
               onClick={() => setListExpanded((open) => !open)}
             >
-              <ChevronRight size={15} />
+              <ChevronRight size={16} />
             </Button>
           </div>
           <div
@@ -426,7 +426,7 @@ export function RecordingPlayer({
         else audio.current?.pause();
       }}
     >
-      {playing ? <Pause size={19} /> : <Play size={19} />}
+      {playing ? <Pause size={16} /> : <Play size={16} />}
     </Button>
   );
   const open = expanded || menu || (!collapsed && (hovered || focused));
@@ -523,17 +523,17 @@ export function RecordingPlayer({
             playButton.current?.focus({ preventScroll: true });
             onLocate(clip, clip.startedAt + offset * 1000);
           }}>
-          <Locate size={18} />
+          <Locate size={16} />
         </Button>
         <div className="record-player-transport">
           <Button variant="ghost" size="icon" className="record-player-back record-extra"
             disabled={!expanded} aria-label={t('后退十秒')} onClick={() => seek(position - 10)}>
-            <BackTen size={20} />
+            <BackTen size={16} />
           </Button>
           {button}
           <Button variant="ghost" size="icon" className="record-player-forward record-extra"
             disabled={!expanded} aria-label={t('前进十秒')} onClick={() => seek(position + 10)}>
-            <ForwardTen size={20} />
+            <ForwardTen size={16} />
           </Button>
         </div>
         <div className="record-player-options" inert={!open}>
@@ -550,7 +550,7 @@ export function RecordingPlayer({
               expand(!expanded);
             }}
           >
-            {expanded ? <Minimize size={17} /> : <Expand size={17} />}
+            {expanded ? <Minimize size={16} /> : <Expand size={16} />}
           </Button>
           {choices}
         </div>

@@ -141,6 +141,17 @@ const questions = new QuestionBuffer();
 const answerScreenshots = new Map<string, string[]>();
 let screenshotEpoch = 0;
 const submittedInterim = new Set<string>();
+const transcriptPositions = new Map<string, number>();
+function transcriptPosition(id: string) {
+  let position = transcriptPositions.get(id);
+  if (position === undefined) transcriptPositions.set(id, position = transcriptPositions.size);
+  return position;
+}
+function questionDraft(transcripts: Transcript[], source: AudioSource) {
+  const interim = transcripts.filter(row => row.source === source && !row.final && !submittedInterim.has(row.id))
+    .map(row => row.text).join(' ');
+  return [questions.text(source), interim].filter(Boolean).join(' ');
+}
 let inputDraftSource = '';
 const id = () => String(++sequence);
 const stop = () => {
@@ -439,7 +450,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       if (!result.ok) throw Error(result.error.message);
       const selection = { modelId: result.modelId, effort: result.effort ?? 'auto' };
       const service = models?.find((model) => model.id === selection.modelId)?.provider?.id;
-      if (service === 'chatgpt' || service === 'copilot' || isApiProvider(service))
+      if (service === 'chatgpt' || service === 'copilot' || service === 'self-hosted' || isApiProvider(service))
         rememberServiceModel('interview', service, selection);
       set(selection);
       return true;
@@ -786,6 +797,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
             },
           }));
         if (event.type === 'gap') {
+          if (event.segmentId) submittedInterim.add(event.segmentId);
+          for (const row of get().transcripts)
+            if (row.source === event.source && !row.final && (!event.segmentId || row.id === event.segmentId))
+              submittedInterim.add(row.id);
           set((s) => ({
             speechWarnings: { ...s.speechWarnings, [event.source]: event.message },
             audioLevels: { ...s.audioLevels, [event.source]: undefined },
@@ -794,7 +809,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
             automaticQuestion.cancel();
             automaticQuestionReady = false;
             questions.clear();
-            set({ pendingQuestion: '', draftQuestion: '' });
+            set({ pendingQuestion: '', draftQuestion: questionDraft(get().transcripts, event.source) });
           }
         }
         if (event.type === 'speech-start' && event.source === questionSource(get().inputMode)) {
@@ -849,7 +864,21 @@ export const useInterview = create<InterviewState>((set, get) => ({
             submittedInterim.add(segment.id);
           const index = get().transcripts.findIndex((t) => t.id === segment.id);
           const existing = get().transcripts[index];
-          if (existing?.final) return;
+          if (existing?.final || (!existing && submittedInterim.has(segment.id))) return;
+          if (segment.final && !segment.text.trim()) {
+            // An empty final retracts an unconfirmed partial. Keep its id retired
+            // so a late partial cannot recreate it or enter a later question.
+            submittedInterim.add(segment.id);
+            const transcripts = get().transcripts.filter(row => row.id !== segment.id);
+            set({ transcripts });
+            if (segment.source === questionSource(get().inputMode)) {
+              automaticQuestion.cancel();
+              automaticQuestionReady = false;
+              set({ draftQuestion: questionDraft(transcripts, segment.source) });
+            }
+            return;
+          }
+          const position = transcriptPosition(segment.id);
           const row = {
             ...segment,
             time: new Date(segment.startMs).toLocaleTimeString('zh-CN', { hour12: false }),
@@ -859,7 +888,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
               ? s.transcripts.map((t) => (t.id === row.id ? row : t))
               : [...s.transcripts, row],
           }));
-          if (row.final) void durableDraft?.put(index < 0 ? get().transcripts.length - 1 : index, { transcript: row });
+          if (row.final) void durableDraft?.put(position, { transcript: row });
           // Only the confirmed question input can enter the draft and automatic-answer gate.
           if (segment.source !== questionSource(get().inputMode)) return;
           if (get().reconnecting) return;
@@ -898,19 +927,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
                   void get().submitTranscript(undefined, false, true);
               }
             }
-            const interim = get()
-              .transcripts.filter(
-                (t) =>
-                  t.source === questionSource(get().inputMode) &&
-                  !t.final &&
-                  !submittedInterim.has(t.id),
-              )
-              .map((t) => t.text)
-              .join(' ');
             set({
-              draftQuestion: [questions.text(questionSource(get().inputMode)), interim]
-                .filter(Boolean)
-                .join(' '),
+              draftQuestion: questionDraft(get().transcripts, questionSource(get().inputMode)),
             });
           } catch (error) {
             set({ error: (error as Error).message });
@@ -1386,6 +1404,7 @@ export function useInterviewPanelState() {
 
 const stopInterviewCheckpoint = useInterview.subscribe((state, previous) => {
   if (state.sessionId !== previous.sessionId) {
+    transcriptPositions.clear();
     void durableDraft?.close(false).catch(() => {});
     durableDraft = undefined;
     if (state.mode === 'local' && state.sessionId && state.startedAt !== null) {

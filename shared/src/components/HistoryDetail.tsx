@@ -347,7 +347,7 @@ export function HistoryDetail({
           <InterviewImages images={answer.images} lazyPreviews />
           {ids.length > 0 && (
             <button className="record-answer-link" onClick={() => locate(ids[0])}>
-              <ArrowUpRight size={13} />
+              <ArrowUpRight size={16} />
               {t('定位到原问题')}
             </button>
           )}
@@ -503,7 +503,7 @@ export function HistoryDetail({
                       setRenaming(true);
                     }}
                   >
-                    <Edit size={17} />
+                    <Edit size={16} />
                   </Button>
                   <SyncBadge itemKey={'record:' + record.id} label={record.title} />
                 </div>
@@ -518,7 +518,7 @@ export function HistoryDetail({
             <InterviewReveal resizeKey={record.titleError || record.titleStatus || ''}>
               {record.titleStatus === 'pending' ? (
                 <p className="record-title-status" role="status">
-                  <Loader size={13} />
+                  <Loader size={14} />
                   <span>{t('正在生成标题…')}</span>
                 </p>
               ) : record.titleStatus === 'failed' ? (
@@ -605,7 +605,7 @@ export function HistoryDetail({
                           openAnswer(answer.id);
                         }}
                       >
-                        <Sparkles size={13} />
+                        <Sparkles size={16} />
                         {t('AI 回答')}
                         {linked.length > 1 ? ` ${linked.indexOf(answer) + 1}` : ''}
                       </button>

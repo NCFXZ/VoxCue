@@ -1,4 +1,6 @@
 import type { SpeechCall } from '../../contracts/speech';
+import { isServerId } from '../../contracts/selfHostedServers';
+import { normalizeSpeechApiModel, isSpeechApiProvider, resolveSpeechApiRegion, type SpeechApiRegion } from '../../contracts/speechApi';
 export function validateSpeech(value: unknown): SpeechCall {
   if (!value || typeof value !== 'object') throw Error('Invalid speech request');
   const v = value as any;
@@ -21,9 +23,23 @@ export function validateSpeech(value: unknown): SpeechCall {
       throw Error('Invalid audio device');
   if (
     v.options.speechModel !== undefined &&
-    !['paraformer', 'qwen'].includes(v.options.speechModel)
+    !['paraformer', 'qwen', 'server', 'api'].includes(v.options.speechModel)
   )
     throw Error('Invalid speech model');
+  if ((v.options.speechModel === 'server') !== (v.options.speechServer !== undefined) ||
+    (v.options.speechServer !== undefined && !isServerId(v.options.speechServer)))
+    throw Error('Invalid speech server');
+  const api = v.options.speechModel === 'api';
+  let region: SpeechApiRegion | undefined;
+  try {
+    if (isSpeechApiProvider(v.options.speechProvider)) region = resolveSpeechApiRegion(v.options.speechProvider, v.options.speechApiRegion);
+    else if (v.options.speechApiRegion !== undefined) throw Error();
+  } catch { throw Error('Invalid speech API region'); }
+  const apiModel = isSpeechApiProvider(v.options.speechProvider)
+    ? normalizeSpeechApiModel(v.options.speechProvider, v.options.speechApiModel, region) : undefined;
+  if (api !== (v.options.speechProvider !== undefined) || api !== (v.options.speechApiModel !== undefined) ||
+    (api && !apiModel))
+    throw Error('Invalid speech API');
   if (
     v.options.inferenceDevice !== undefined &&
     !['cpu', 'cuda', 'metal'].includes(v.options.inferenceDevice)
@@ -31,7 +47,7 @@ export function validateSpeech(value: unknown): SpeechCall {
     throw Error('Invalid speech inference device');
   if (
     Object.keys(v.options).some(
-      (key) => !['sources', 'microphone', 'system', 'speechModel', 'inferenceDevice'].includes(key),
+      (key) => !['sources', 'microphone', 'system', 'speechModel', 'inferenceDevice', 'speechServer', 'speechProvider', 'speechApiModel', 'speechApiRegion'].includes(key),
     )
   )
     throw Error('Invalid speech option');
@@ -43,6 +59,9 @@ export function validateSpeech(value: unknown): SpeechCall {
       ...(v.options.system ? { system: v.options.system } : {}),
       ...(v.options.speechModel ? { speechModel: v.options.speechModel } : {}),
       ...(v.options.inferenceDevice ? { inferenceDevice: v.options.inferenceDevice } : {}),
+      ...(v.options.speechServer ? { speechServer: v.options.speechServer } : {}),
+      ...(api ? { speechProvider: v.options.speechProvider, speechApiModel: apiModel! } : {}),
+      ...(region ? { speechApiRegion: region } : {}),
     },
   };
 }

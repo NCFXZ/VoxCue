@@ -21,6 +21,7 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
   [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte opacity, uint flags);
   [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", EntryPoint = "SetFocus")] static extern IntPtr FocusWindow(IntPtr hwnd);
   [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -35,7 +36,8 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
   readonly Stream output = Console.OpenStandardOutput();
   readonly System.Windows.Forms.Timer monitor = new System.Windows.Forms.Timer { Interval = 250 };
   readonly int[] points = new int[5];
-  bool dark, ready, complete;
+  bool dark, ready, complete, initialFocus = true;
+  Color? fieldBackground, fieldForeground;
   uint dpi;
   Font textFont;
 
@@ -55,6 +57,9 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     input = new TextBox { PasswordChar = PasswordBullet, MaxLength = 4096, AutoSize = false,
       BorderStyle = BorderStyle.None, ImeMode = ImeMode.Disable, AccessibleName = label };
     Controls.Add(input);
+    input.GotFocus += delegate {
+      try { Line("focus"); } catch (IOException) { Finish(false); }
+    };
     MouseDown += delegate { input.Focus(); };
     Visible = false;
     if (GetParent(Handle) != parent) throw new InvalidOperationException("Owner HWND mismatch");
@@ -121,10 +126,10 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > client.Right + 1 ||
         y + h > client.Bottom + 1) { Hide(); return; }
     var background = SystemInformation.HighContrast ? SystemColors.Window :
-      (dark ? Color.FromArgb(28, 32, 35) : Color.White);
+      (fieldBackground ?? (dark ? Color.FromArgb(28, 32, 35) : Color.White));
     BackColor = input.BackColor = background;
     input.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText :
-      (dark ? Color.FromArgb(231, 235, 237) : Color.FromArgb(37, 41, 43));
+      (fieldForeground ?? (dark ? Color.FromArgb(231, 235, 237) : Color.FromArgb(37, 41, 43)));
     float pixels = Math.Max(8, (float)(points[4] * scale));
     if (textFont == null || Math.Abs(textFont.Size - pixels) > 0.01) {
       var old = textFont;
@@ -148,7 +153,7 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     if (showing && (!RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)
         || !SetLayeredWindowAttributes(Handle, 0, 255, 2))) throw new InvalidOperationException("Cannot present native input");
     // An offscreen layout while the dialog is opening has not presented an editor yet.
-    if (!ready && GetForegroundWindow() == parent) input.Focus();
+    if (!ready && initialFocus && GetForegroundWindow() == parent) input.Focus();
     ready = true;
   }
 
@@ -158,14 +163,29 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     if (message == "submit") { Finish(true); return; }
     if (message == "reveal" || message == "mask") { Mask(message == "mask"); return; }
     if (message == "focus") { FocusInput(); return; }
+    if (message == "blur") { if (input.ContainsFocus) FocusWindow(IntPtr.Zero); return; }
     var parts = message.Split(' ');
-    if (parts.Length != 7 || parts[0] != "layout" || (parts[6] != "0" && parts[6] != "1"))
+    if (parts[parts.Length - 1] == "passive") {
+      if (!ready) initialFocus = false;
+      Array.Resize(ref parts, parts.Length - 1);
+    }
+    if ((parts.Length != 7 && parts.Length != 9) || parts[0] != "layout" || (parts[6] != "0" && parts[6] != "1"))
       { Finish(false); return; }
     for (int i = 0; i < points.Length; i++) {
       if (!int.TryParse(parts[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
           out points[i]) || Math.Abs((long)points[i]) > 100000000) { Finish(false); return; }
     }
     dark = parts[6] == "1";
+    fieldBackground = fieldForeground = null;
+    if (parts.Length == 9) {
+      int background, foreground;
+      if (parts[7].Length != 6 || parts[8].Length != 6 ||
+          !int.TryParse(parts[7], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out background) ||
+          !int.TryParse(parts[8], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out foreground))
+        { Finish(false); return; }
+      fieldBackground = Color.FromArgb((background >> 16) & 255, (background >> 8) & 255, background & 255);
+      fieldForeground = Color.FromArgb((foreground >> 16) & 255, (foreground >> 8) & 255, foreground & 255);
+    }
     Position();
   }
 

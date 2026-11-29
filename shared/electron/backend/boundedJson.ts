@@ -1,11 +1,11 @@
 import { abortable } from './cancellable';
 
 /** Bound response allocation even when Content-Length is missing or dishonest. */
-export async function boundedJson(
+export async function boundedText(
   response: Response,
   maximum = 16384,
   signal?: AbortSignal,
-): Promise<unknown> {
+): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) throw Error('Missing response');
   const parts: Uint8Array[] = [];
@@ -20,10 +20,14 @@ export async function boundedJson(
       if (size > maximum) throw Error('Oversized response');
       parts.push(part.value);
     }
-    return JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
+    return Buffer.concat(parts).toString('utf8');
   } finally {
     // A broken transport's cleanup must not hold a bounded response open.
     void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+export async function boundedJson(response: Response, maximum = 16384, signal?: AbortSignal): Promise<unknown> {
+  return JSON.parse(await boundedText(response, maximum, signal)) as unknown;
 }

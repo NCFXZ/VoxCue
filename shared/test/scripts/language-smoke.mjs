@@ -147,6 +147,7 @@ try {
     'General',
     'VoxCue account',
     'AI services',
+    'Speech services',
     'Local components',
     'Interview settings',
     'Shortcuts',
@@ -158,6 +159,12 @@ try {
       .click();
     await page.getByRole('heading', { name, exact: true }).waitFor();
     await audit(name);
+    if (name === 'Speech services') {
+      for (const method of ['API key', 'Self-hosted', 'On-device model']) {
+        await page.getByRole('radio', { name: method, exact: true }).click();
+        await audit(name + ' ' + method);
+      }
+    }
     if (name === 'Shortcuts' && process.platform === 'darwin') {
       const binding = page.getByRole('button', {
         name: 'Change shortcut: Turn on or off the microphone',
@@ -201,7 +208,7 @@ try {
     window.setSize(600, 600);
   });
   await page.waitForFunction(() => innerWidth <= 620);
-  for (const name of ['General', 'AI services', 'Interview settings', 'Shortcuts', 'About & updates']) {
+  for (const name of ['General', 'AI services', 'Speech services', 'Interview settings', 'Shortcuts', 'About & updates']) {
     await page
       .getByRole('navigation', { name: 'Settings categories' })
       .getByRole('button', { name, exact: true })

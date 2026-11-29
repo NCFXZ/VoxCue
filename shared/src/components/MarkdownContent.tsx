@@ -98,7 +98,7 @@ function CodeBlock({ children, node }: { children?: ReactNode } & ExtraProps) {
             }
           }}
         >
-          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? <Check size={14} /> : <Copy size={14} />}
           {error ? t('复制失败') : copied ? t('已复制') : t('复制代码')}
         </Button>
       </header>

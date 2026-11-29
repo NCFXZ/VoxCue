@@ -10,6 +10,7 @@ import type {
   SpeechEvent,
 } from '../contracts/speech';
 import { validateSpeech } from '../backend/speech/validation';
+import { abortable } from '../backend/cancellable';
 import { reasoningEfforts, type ChatModel } from '../contracts/chat';
 import { validProfile } from '../contracts/profile';
 import { sameAudioCapture, speechModelLabels, speechSelection, inputSources } from '../contracts/speechSettings';
@@ -117,7 +118,7 @@ export function validateInterviewModel(configuration: InterviewConfiguration, mo
 }
 
 interface SpeechPort {
-  call(call: SpeechServiceCall): Promise<SpeechStatus>;
+  call(call: SpeechServiceCall, signal?: AbortSignal): Promise<SpeechStatus>;
   stop(): void;
 }
 const idle = (): SpeechStatus => ({
@@ -139,6 +140,7 @@ export class SpeechCoordinator {
   private captured = false;
   private interviewLoss: Pick<SpeechStatus, 'transcriptTailIncomplete' | 'recordingError'> = {};
   private startingInterview?: SpeechOptions;
+  private audioOperation?: AbortController;
   private reconnectAttempt = 0;
   private testId?: string;
   private testTimer?: ReturnType<typeof setTimeout>;
@@ -271,11 +273,27 @@ export class SpeechCoordinator {
     this.startingInterview = options;
     const session = this.confirmed;
     try {
-      const status = await this.port.call({ op: 'start', options, inputState });
+      const status = await this.selectRecognizer({ op: 'start', options, inputState });
       if (session === this.confirmed && status.state === 'running') this.captured = true;
       return status;
     } finally {
       this.startingInterview = undefined;
+    }
+  }
+  private cancelAudioOperation() {
+    this.audioOperation?.abort();
+    this.audioOperation = undefined;
+  }
+  private async selectRecognizer(call: Extract<SpeechServiceCall, { op: 'start' | 'switch-recognizer' }>) {
+    const operation = new AbortController();
+    this.audioOperation = operation;
+    try {
+      return await abortable(this.port.call(call, operation.signal), operation.signal);
+    } catch (error) {
+      if (operation.signal.aborted) return idle();
+      throw error;
+    } finally {
+      if (this.audioOperation === operation) this.audioOperation = undefined;
     }
   }
   async controlSwitch(id: number, action: 'now' | 'cancel') {
@@ -288,6 +306,7 @@ export class SpeechCoordinator {
     if (call?.op === 'start')
       requireInterviewSources(call.options, this.confirmed?.inputMode, true);
     const attempt = ++this.reconnectAttempt;
+    this.cancelAudioOperation();
     // A first Qwen load holds the serial start operation. Release its host
     // before queuing the user's lighter replacement; capture has not started.
     const interruptLoad = !this.running && this.startingInterview?.speechModel === 'qwen' &&
@@ -318,7 +337,7 @@ export class SpeechCoordinator {
       ) {
         // Return the promise in a container so pause/end never queue behind model loading.
         return {
-          change: this.port.call({ op: 'switch-recognizer', options }),
+          change: this.selectRecognizer({ op: 'switch-recognizer', options }),
           configuration,
           options,
         };
@@ -370,6 +389,7 @@ export class SpeechCoordinator {
     const call = validateSpeech(value);
     if (call.op === 'start' || call.op === 'pause' || call.op === 'stop') this.cancelInput();
     if (call.op === 'pause' || call.op === 'stop') {
+      this.cancelAudioOperation();
       ++this.reconnectAttempt;
       this.running = false;
     }
@@ -434,6 +454,7 @@ export class SpeechCoordinator {
     if (options?.op === 'start') {
       delete options.options.speechModel;
       delete options.options.inferenceDevice;
+      delete options.options.speechServer;
       if (call.op !== 'preview') Object.assign(options.options, fallback);
     }
     const intent = call.op === 'status' ? this.dictationIntent : ++this.dictationIntent;
@@ -514,6 +535,7 @@ export class SpeechCoordinator {
   }
   releaseInterview(close = false) {
     this.cancelInput();
+    this.cancelAudioOperation();
     ++this.reconnectAttempt;
     this.running = false;
     if (close) {

@@ -152,7 +152,7 @@ export function Modal({
           aria-label={t(closeLabel)}
           onClick={onClose}
         >
-          <X size={17} />
+          <X size={16} />
         </Button>
       </div>
     </header>

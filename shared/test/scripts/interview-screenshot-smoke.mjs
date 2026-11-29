@@ -239,11 +239,18 @@ try {
       });
       const first = children[0].getBoundingClientRect();
       const last = children.at(-1).getBoundingClientRect();
-      return { left: first.left - box.left, right: box.right - last.right, height: box.height };
+      return {
+        left: first.left - box.left, right: box.right - last.right, height: box.height,
+        icon: button.querySelector('svg').getBoundingClientRect().width,
+      };
     });
     assert.equal(Math.round(geometry.height * 64) / 64, 26);
     assert.ok(geometry.left >= 5 && geometry.right >= 5, JSON.stringify(geometry));
-    assert.ok(geometry.left <= 16 && geometry.right <= 16, 'Keep screenshot padding compact: ' + JSON.stringify(geometry));
+    assert.equal(Math.round(geometry.icon * 64) / 64, 16);
+    // Keep the original combined width budget: two 16px insets + an 18px icon.
+    // The approved 16px icon leaves 1px more per side in the unchanged button.
+    assert.ok(2 * Math.max(geometry.left, geometry.right) + geometry.icon <= 50,
+      'Keep screenshot padding and icon within the original compact width: ' + JSON.stringify(geometry));
     assert.ok(Math.abs(geometry.left - geometry.right) < 1, 'Screenshot content is centered');
   };
   const shortcut = 'Control+Shift+s';

@@ -229,10 +229,12 @@ export function boundaryViolations(graph) {
         file.startsWith('src/mobile/') &&
         target.startsWith('src/') &&
         !target.startsWith('src/mobile/') &&
-        !['src/components/useFollowScroll.ts', 'src/services/math.ts', 'src/lib/useStreamingMarkdown.ts'].includes(target) &&
+        !['src/components/useFollowScroll.ts', 'src/services/math.ts', 'src/lib/useStreamingMarkdown.ts', 'src/lib/scrollbarGeometry.ts'].includes(target) &&
         !(file === 'src/mobile/App.tsx' && ['src/lib/messageMotion.ts', 'src/components/ui/content-reveal.tsx'].includes(target))
       )
         fail('手机页面只可复用独立的滚动、公式、Markdown 刷新和动效工具');
+      if (file === 'src/lib/scrollbarGeometry.ts')
+        fail('滚动条几何工具仅使用浏览器 API，不依赖应用或平台模块');
       if (file === 'src/components/ui/content-reveal.tsx' &&
           !['react', 'src/components/ui/useHeightTransition.ts', 'src/components/ui/content-reveal.css'].includes(target))
         fail('桌面和手机共用的展开动效仅依赖 React、尺寸过渡和自身样式');

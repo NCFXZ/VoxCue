@@ -1,5 +1,7 @@
-import { chatGPTProvider, reasoningEfforts, type ChatModel, type ReasoningEffort } from '../../contracts/chat';
+import { chatGPTProvider, isChatModelId as modelId, reasoningEfforts, type ChatModel, type ReasoningEffort } from '../../contracts/chat';
 import { ChatServiceError } from './errors';
+
+export { modelId };
 
 export type OpenAIAccess = { token: string; account: string } & (
   | { kind: 'codex'; chatgptAccountId: string; runtimeVersion: string }
@@ -18,15 +20,6 @@ export function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-export function modelId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 160 &&
-    !/[^\w./:-]/.test(value)
-  );
 }
 
 export function modelLabel(value: unknown): value is string {

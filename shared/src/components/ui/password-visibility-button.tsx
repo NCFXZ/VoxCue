@@ -19,7 +19,7 @@ export const PasswordVisibilityButton = forwardRef<HTMLButtonElement, Props>(
         aria-label={label}
         aria-pressed={visible}
       >
-        <Icon size={18} />
+        <Icon size={16} />
       </button>
     );
   },

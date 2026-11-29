@@ -66,7 +66,7 @@ export function storedMessage(value: unknown) {
   )
     return false;
   if (
-    !['reasoningSummary', 'error', 'errorCode'].every((key) => optionalString(value[key])) ||
+    !['reasoningSummary', 'error', 'errorCode', 'profileWarning'].every((key) => optionalString(value[key])) ||
     !['applied', 'dismissed'].every((key) => optionalBoolean(value[key])) ||
     !['startedAt', 'durationMs', 'googleSearchGroundedAt'].every((key) => optionalNumber(value[key])) ||
     (value.status !== undefined &&
@@ -307,6 +307,7 @@ function chatEncoder() {
     messages: conversation.messages.filter(message => !expiredGoogleSearchHistory(message))
       .map(({ profileGeneration: _transient, googleSearchSuggestions: _suggestions, options, ...message }) => ({
       ...message,
+      profileWarning: completedProfileWarning(message),
       ...(message.googleSearchGroundedAt !== undefined ? {
         sources: undefined, activity: undefined, activities: undefined, reasoningSummary: undefined,
         changes: message.changes?.skills ? {
@@ -320,6 +321,8 @@ function chatEncoder() {
   });
   return { files, pack, packConversation };
 }
+const completedProfileWarning = (message: ChatMessage) =>
+  message.role === 'assistant' && message.status === 'completed' ? message.profileWarning : undefined;
 
 function expiredGoogleSearchHistory(message: Pick<ChatMessage, 'googleSearchGroundedAt'>) {
   return message.googleSearchGroundedAt !== undefined &&
@@ -464,6 +467,7 @@ export const localChats = {
           attachments: restore(c.attachments),
           messages: c.messages.filter(message => !expiredGoogleSearchHistory(message)).map((m) => ({
             ...m,
+            profileWarning: completedProfileWarning(m),
             ...(m.status === 'streaming'
               ? { status: 'stopped' as const, activity: undefined }
               : {}),

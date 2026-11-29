@@ -1,11 +1,14 @@
 import { parentPort } from 'node:worker_threads';
 import { SpeechEngine } from './engine';
 import { QwenEngine } from './qwen';
+import { loadEndpointModel } from './models';
 let engine: SpeechEngine | QwenEngine;
 let messages = Promise.resolve();
 parentPort!.on('message', (m) => {
   // A retired Qwen process may be stuck in an audio request. Closing its input
   // pipe interrupts that request without waiting behind it in the audio queue.
+  // Pending sentence uploads must not hold the queue that delivers this close.
+  if (m.op === 'close' && engine instanceof SpeechEngine) engine.close();
   if (m.op === 'close' && engine instanceof QwenEngine) {
     void engine.close().then(
       () => parentPort!.postMessage({ id: m.id }),
@@ -28,7 +31,10 @@ parentPort!.on('message', (m) => {
           engine = loaded.engine;
           value = { chunkMs: loaded.chunkMs, alignmentDevice: loaded.alignmentDevice };
         } else {
-          engine = new SpeechEngine(m.directory, (event) => parentPort!.postMessage({ event }));
+          const remote = m.speechModel === 'server' || m.speechModel === 'api';
+          const vadModel = remote ? await loadEndpointModel(m.legacyModels) : undefined;
+          engine = new SpeechEngine(m.directory, (event) => parentPort!.postMessage({ event }),
+            remote ? m.server : undefined, vadModel);
           value = {};
         }
       } else if (m.op !== 'close') {
@@ -57,5 +63,5 @@ parentPort!.on('message', (m) => {
   });
 });
 parentPort!.on('close', () => {
-  if (engine instanceof QwenEngine) void engine.close();
+  void engine?.close();
 });

@@ -22,8 +22,13 @@ export interface ApiKeyField {
   width: number;
   height: number;
   dark: boolean;
+  /** Resolved opaque sRGB colors of the surrounding field. */
+  background?: string;
+  foreground?: string;
+  /** Initial presentation only; later layout changes never move focus. Defaults to true. */
+  focus?: boolean;
 }
 export type ApiKeyPromptCommand =
   | { action: 'layout'; field: ApiKeyField }
   | { action: 'visibility'; visible: boolean }
-  | { action: 'submit' | 'cancel' | 'focus' };
+  | { action: 'submit' | 'cancel' | 'focus' | 'blur' };

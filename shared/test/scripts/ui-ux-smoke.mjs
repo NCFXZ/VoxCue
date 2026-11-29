@@ -614,7 +614,8 @@ try {
     });
   });
   await floating.getByRole('button', { name: '复制面试回答', exact: true }).last().click();
-  await floating.getByText('已复制回答', { exact: true }).waitFor();
+  await floating.locator('.sr-only[role="status"]').filter({ hasText: '已复制回答' }).waitFor({ state: 'attached' });
+  assert.equal(await floating.locator('.floating-answer-copy-feedback').count(), 0);
   assert(
     (await floating
       .locator('.floating-answer-meta')

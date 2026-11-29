@@ -21,6 +21,19 @@ import { Check, X, Edit, ChevronRight, Save, Refresh, ArrowUpRight } from './ico
 import { ProfileValue } from './ProfileProposal';
 import { PlainTextContent } from './PlainTextContent';
 
+const interviewLanguages = [
+  '简体中文',
+  '繁體中文',
+  'English',
+  '日本語',
+  '한국어',
+  'Deutsch',
+  'Français',
+  'Español',
+  'Português',
+  'Русский',
+];
+
 const basicInfo = (info: PersonalInfo) => ({
   name: info.name,
   language: info.language || '简体中文',
@@ -133,9 +146,8 @@ export function PersonalInfoPanel({
     !!state.selectedKnowledgeBaseId &&
     !bases.some((item) => item.id === state.selectedKnowledgeBaseId);
   const languages = [
-    '简体中文',
-    'English',
-    ...(!['简体中文', 'English'].includes(basic.language) ? [basic.language] : []),
+    ...interviewLanguages,
+    ...(!interviewLanguages.includes(basic.language) ? [basic.language] : []),
   ];
   const completed = [
     state.info.background,
@@ -276,7 +288,7 @@ export function PersonalInfoPanel({
                 aria-label={t('{0}：{1}', [t(item.label), t(item.ready ? '已添加' : '未添加')])}
               >
                 {item.ready ? (
-                  <Check size={13} />
+                  <Check size={14} />
                 ) : (
                   <span className="profile-empty-circle" aria-hidden="true" />
                 )}
@@ -316,7 +328,7 @@ export function PersonalInfoPanel({
                 <ChoiceMenu
                   label={t('面试语言')}
                   value={basic.language}
-                  options={languages.map((value) => ({ value, label: t(value) }))}
+                  options={languages.map((value) => ({ value, label: value }))}
                   onChange={(language) => setBasic({ ...basic, language })}
                 />
               </div>
@@ -362,6 +374,7 @@ export function PersonalInfoPanel({
                   <Edit size={14} />
                 </Button>
                 <ConfirmDeleteButton
+                  iconSize={14}
                   target={t(profileLabels[field])}
                   active={open && !editor}
                   revision={state.info[field]}
@@ -453,6 +466,7 @@ export function PersonalInfoPanel({
                       <Edit size={14} />
                     </Button>
                     <ConfirmDeleteButton
+                      iconSize={14}
                       target={t('技能：') + item.title}
                       active={open && !editor}
                       revision={JSON.stringify(item)}

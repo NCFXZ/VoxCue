@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { InterviewReveal } from './InterviewReveal';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useComponents } from '../stores/components';
 import { Button } from './ui/button';
 import { DownloadButton } from './DownloadButton';
@@ -9,27 +9,34 @@ import { Download, Refresh, Loader } from './icons';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import {
   componentPresentation as modelInfo,
+  type ComponentId,
   type ComponentState,
 } from '../../electron/contracts/components';
 
 const size = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 const skeletonGroups = [
-  ['语音识别组件', ['speech', 'qwen']],
-  ['知识库检索组件', ['rag']],
+  ['speech', '语音识别组件', ['speech', 'qwen']],
+  ['knowledge', '知识库检索组件', ['rag']],
 ] as const;
-export function ComponentsPanel() {
+type ComponentGroup = (typeof skeletonGroups)[number][0];
+const allGroups: readonly ComponentGroup[] = ['speech', 'knowledge'];
+export function ComponentsPanel({ groups = allGroups }: { groups?: readonly ComponentGroup[] }) {
   const { state, error, run } = useComponents();
   const settled = useRef(new Map<string, 'ready' | 'pending'>());
+  const [requestedDownload, setRequestedDownload] = useState<ComponentId>();
   if (!window.desktop?.components) return null;
   const loading = !state && !error;
-  const busy = ['downloading', 'verifying', 'removing'].includes(state?.phase ?? '');
+  const busy = !!requestedDownload || ['downloading', 'verifying', 'removing'].includes(state?.phase ?? '');
   const items = state?.items ?? [];
   for (const item of items)
     if (item.phase === 'ready' || item.phase === 'pending')
       settled.current.set(item.id, item.phase);
-  const speechModels = items.filter((item) => item.id === 'speech' || item.id === 'qwen');
-  const knowledgeModels = items.filter((item) => item.id === 'rag');
+  const speechModels = groups.includes('speech')
+    ? items.filter((item) => item.id === 'speech' || item.id === 'qwen')
+    : [];
+  const knowledgeModels = groups.includes('knowledge') ? items.filter((item) => item.id === 'rag') : [];
   const renderItem = (item: ComponentState['items'][number], label = modelInfo[item.id].label) => {
+    const preparing = requestedDownload === item.id && (item.phase === 'pending' || item.phase === 'checking');
     // Revalidation can visit every cache before one selected download starts.
     // Keep the last settled action while the status text reports the check.
     const action =
@@ -41,7 +48,9 @@ export function ComponentsPanel() {
           <span className="component-model-name">{t(label)}</span>
           <span>{t(modelInfo[item.id].description)}</span>
           <span role="status">
-            {item.phase === 'ready'
+            {preparing
+              ? t('正在检查本地组件…')
+              : item.phase === 'ready'
               ? size(item.bytes)
               : item.phase === 'checking'
                 ? t('正在校验本地文件…')
@@ -71,19 +80,26 @@ export function ComponentsPanel() {
               <Loader size={16} />
               {t('删除中…')}
             </Button>
-          ) : item.phase === 'downloading' || item.phase === 'verifying' ? (
+          ) : preparing || item.phase === 'downloading' || item.phase === 'verifying' ? (
             <DownloadButton
               label={t(label)}
               cancelDelayMs={500}
               progress={item.phase === 'downloading' ? (item.received / item.bytes) * 100 : null}
-              status={item.phase === 'verifying' ? t('校验中') : undefined}
+              status={preparing ? t('检查中…') : item.phase === 'verifying' ? t('校验中') : undefined}
               onCancel={() => void run({ op: 'cancel' })}
             />
           ) : (
             <Button
               variant="outline"
               disabled={blocked}
-              onClick={() => void run({ op: 'download', id: item.id })}
+              onClick={async () => {
+                setRequestedDownload(item.id);
+                try {
+                  await run({ op: 'download', id: item.id });
+                } finally {
+                  setRequestedDownload(undefined);
+                }
+              }}
             >
               <Download size={16} />
               {t('下载')}
@@ -101,7 +117,7 @@ export function ComponentsPanel() {
             {t('正在检查本地组件…')}
           </p>
           <div aria-hidden="true">
-            {skeletonGroups.map(([label, models]) => (
+            {skeletonGroups.filter(([group]) => groups.includes(group)).map(([, label, models]) => (
               <section className="component-group" key={label}>
                 <h3>{t(label)}</h3>
                 {models.map((model) => (

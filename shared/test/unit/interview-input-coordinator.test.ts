@@ -29,7 +29,7 @@ function deferred<T>() {
 }
 async function setup() {
   const port = {
-    call: vi.fn(async (call: SpeechServiceCall): Promise<SpeechStatus> => ({
+    call: vi.fn(async (call: SpeechServiceCall, _signal?: AbortSignal): Promise<SpeechStatus> => ({
       state: call.op === 'start' ? 'running' : call.op === 'pause' ? 'paused' : 'idle',
       model: 'synthetic',
       ...(call.op === 'start' ? { inputState: call.inputState } : {}),
@@ -176,7 +176,8 @@ it('keeps a paused microphone muted across logical changes and renderer reload/r
     op: 'start',
     options: coordinator.configuration!.options,
     inputState: muted,
-  });
+  }, expect.any(AbortSignal));
+  expect(port.call.mock.lastCall?.[1]?.aborted).toBe(false);
 });
 it('preserves the old input when native application fails and rejects overlapping input/device operations', async () => {
   const { coordinator, port } = await setup(),

@@ -71,7 +71,6 @@ const proposalJson = (payload: string) => escapeStringControls(payload.replace(f
 // Sent as the final turn of a structure follow-up. The answer is already shown and is kept as is.
 export const deepSeekStructureRequest = `【应用补充请求，不是用户发言】上一条助手回答已经展示给用户，但没有按 DeepSeek 输出协议可靠地标明本轮是否修改资料。请以此前最后一条用户消息、上下文和这条回答为依据判断：需要提出资料修改时，输出 ${intents.proposal}，并在其后给出完整的 ${proposalOpen}{"changes":{...},"skillScope":null}${proposalClose}，内容与已展示的回答一致；不需要修改资料时只输出 ${intents.none}。不要重复或改写回答正文。`;
 
-const missingIntent = 'DeepSeek 没有标明本轮是否修改资料，个人信息未修改。';
 
 export interface DeepSeekProfileResult {
   answerText: string;
@@ -95,8 +94,9 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
   private payload?: string;
   private issue?: string;
 
-  /** A structure follow-up only restates intent and proposal; any text in it is never shown. */
-  constructor(private readonly structureOnly = false) {}
+  /** A structure follow-up only restates intent and proposal; any text in it is never shown.
+   * `label` names the service in user-facing notes. */
+  constructor(private readonly structureOnly = false, private readonly label = 'DeepSeek') {}
 
   get previewReady() {
     return !this.issue && this.intent === 'proposal' && this.payload !== undefined;
@@ -132,7 +132,7 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
     } else if (Object.values(intents).some(marker => marker.startsWith(text))) {
       return false;
     } else {
-      this.note(missingIntent);
+      this.note(this.missingIntent());
     }
     this.phase = 'answer';
     return true;
@@ -153,7 +153,7 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
     const rest = this.pending.slice(at);
     const repeated = Object.values(intents).find(marker => rest.startsWith(marker));
     if (repeated) {
-      if (this.intent && repeated !== intents[this.intent]) this.note('DeepSeek 返回了相互矛盾的资料意图，个人信息未修改。');
+      if (this.intent && repeated !== intents[this.intent]) this.note(`${this.label} 返回了相互矛盾的资料意图，个人信息未修改。`);
       this.pending = rest.slice(repeated.length);
       return { text, done: false };
     }
@@ -161,15 +161,15 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
       if (this.intent === 'proposal' && this.payload === undefined) this.payload = '';
       else {
         this.skipping = true;
-        this.note(this.intent === 'proposal' ? 'DeepSeek 返回了多个资料提案，个人信息未修改。'
-          : this.intent === 'none' ? 'DeepSeek 标明不修改资料却返回了提案，个人信息未修改。' : missingIntent);
+        this.note(this.intent === 'proposal' ? `${this.label} 返回了多个资料提案，个人信息未修改。`
+          : this.intent === 'none' ? `${this.label} 标明不修改资料却返回了提案，个人信息未修改。` : this.missingIntent());
       }
       this.phase = 'proposal';
       this.pending = rest.slice(proposalOpen.length);
       return { text, done: false };
     }
     if (rest.startsWith(proposalClose)) {
-      this.note('DeepSeek 返回的资料提案格式无效，个人信息未修改。');
+      this.note(`${this.label} 返回的资料提案格式无效，个人信息未修改。`);
       this.pending = rest.slice(proposalClose.length);
       return { text, done: false };
     }
@@ -203,17 +203,21 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
     return result?.preview;
   }
 
+  private missingIntent() {
+    return `${this.label} 没有标明本轮是否修改资料，个人信息未修改。`;
+  }
+
   finish(base: PersonalInfo): DeepSeekProfileResult {
     // A held partial marker at the very end is ordinary answer text; held whitespace is dropped.
     const answerText = this.structureOnly ? '' : (this.visible + (this.phase === 'answer' ? this.pending : '')).trim();
     const delta = answerText.slice(this.visible.length);
     const unresolved = (issue: string) => ({ answerText, delta, changes: {}, skillScope: null, issue });
     if (!this.structureOnly && !answerText && (this.intent !== 'proposal' || this.payload === undefined))
-      throw new ProfileOutputError('DeepSeek 返回了空白回答，请重试。');
-    if (this.issue || !this.intent) return unresolved(this.issue ?? missingIntent);
+      throw new ProfileOutputError(`${this.label} 返回了空白回答，请重试。`);
+    if (this.issue || !this.intent) return unresolved(this.issue ?? this.missingIntent());
     if (this.intent === 'none') return { answerText, delta, changes: {}, skillScope: null };
     if (this.payload === undefined)
-      return unresolved('DeepSeek 标明要修改资料，但没有返回提案内容，个人信息未修改。');
+      return unresolved(`${this.label} 标明要修改资料，但没有返回提案内容，个人信息未修改。`);
     let value: Record<string, unknown> | undefined;
     try {
       value = record(JSON.parse(proposalJson(this.payload).replace(fenceClosing, '')));
@@ -224,7 +228,7 @@ export class DeepSeekProfileStream implements ProfilePreviewSource {
       return unresolved('资料更新提案不完整，未修改个人信息，请重试。');
     try {
       const { changes, skillScope } = resolveProposal(base, value);
-      if (!Object.keys(changes).length) return unresolved('DeepSeek 的资料提案与当前资料相同，没有可保存的修改。');
+      if (!Object.keys(changes).length) return unresolved(`${this.label} 的资料提案与当前资料相同，没有可保存的修改。`);
       return { answerText, delta, changes, skillScope };
     } catch (error) {
       return unresolved(error instanceof Error ? error.message : '资料更新格式无效，未修改个人信息。');

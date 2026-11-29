@@ -1,4 +1,5 @@
 import { prepareVisualSnapshot } from './visual-snapshot';
+import { syncScrollbarGutter } from '../../lib/scrollbarGeometry';
 
 function playMotion(content: HTMLElement, frames: Keyframe[], onRemove?: () => void) {
   const preference = matchMedia('(prefers-reduced-motion: reduce)');
@@ -93,6 +94,10 @@ function pinReveal(content: HTMLElement) {
 }
 
 export function animateDropdownEnter(content: HTMLElement) {
+  const scroll = content.querySelector<HTMLElement>(':scope > .dropdown-scroll');
+  if (scroll && !content.matches('.reasoning-effort-popup')) syncScrollbarGutter(scroll);
+  if (content.matches('.audio-recovery'))
+    content.querySelectorAll<HTMLElement>('p').forEach(node => syncScrollbarGutter(node));
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const initial = pinReveal(content);
   if (!initial) return;

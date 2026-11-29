@@ -48,9 +48,11 @@ sealed class ApiKeyFieldProbe {
     throw new Exception("Timed out: " + action);
   }
   static string Reply(Process child) {
-    var reading = child.StandardOutput.ReadLineAsync();
-    Wait(() => reading.IsCompleted, "native reply");
-    return reading.Result;
+    for (;;) {
+      var reading = child.StandardOutput.ReadLineAsync();
+      Wait(() => reading.IsCompleted, "native reply");
+      if (reading.Result != "focus") return reading.Result;
+    }
   }
   static IntPtr Edit(IntPtr owner, Process child) {
     IntPtr edit = IntPtr.Zero;

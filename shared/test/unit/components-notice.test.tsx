@@ -34,32 +34,59 @@ function state(speech: boolean, qwen: boolean, rag = true): ComponentState {
     ],
   };
 }
-it('缺失组件副标题包含组件名和下载入口，中英文标点正确', () => {
+it('renders separate speech and knowledge requirements with their available choices', () => {
   current.state = state(false, false, false);
   current.state.items[1].optional = false;
-  expect(renderToStaticMarkup(<ComponentsNotice />)).toContain(
-    '语音识别、知识库检索组件未下载，请在设置中下载或查看进度',
-  );
+  const html = renderToStaticMarkup(<ComponentsNotice />);
+  expect(html.match(/<aside\b/g)).toHaveLength(2);
+  expect(html).toContain('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。');
+  expect(html).toContain('知识库检索组件未下载，请在设置中下载或查看进度');
+  expect(html).not.toContain('语音识别、知识库检索');
   for (const only of ['speech', 'qwen'] as const) {
     const html = renderToStaticMarkup(<ComponentsNotice only={only} />);
     expect(html).toContain('语音识别尚未就绪');
-    expect(html).toContain('语音识别组件未下载，请在设置中下载或查看进度');
+    expect(html).toContain('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。');
     expect(html).not.toContain('轻量语音识别');
     expect(html).not.toContain('多语言语音识别');
   }
   useGeneralSettings.setState({ language: 'en' });
   expect(renderToStaticMarkup(<ComponentsNotice />)).toContain(
-    'Not downloaded: Speech recognition, Knowledge retrieval. Download components or check progress in Settings.',
+    'Speech recognition components are not downloaded. Download a local component, or configure a speech API or self-hosted server.',
   );
   for (const only of ['speech', 'qwen'] as const) {
     const html = renderToStaticMarkup(<ComponentsNotice only={only} />);
     expect(html).toContain('Speech recognition is not ready');
     expect(html).toContain(
-      'Not downloaded: Speech recognition. Download components or check progress in Settings.',
+      'Speech recognition components are not downloaded. Download a local component, or configure a speech API or self-hosted server.',
     );
     expect(html).not.toContain('Lightweight speech recognition');
     expect(html).not.toContain('Multilingual speech recognition');
   }
+});
+it.each(['api', 'server'] as const)('does not require local speech components for selected %s recognition', speechModel => {
+  current.state = state(false, false, false);
+  const html = renderToStaticMarkup(<ComponentsNotice speechOptions={{ sources: ['system'], speechModel }} />);
+  expect(html.match(/<aside\b/g)).toHaveLength(1);
+  expect(html).toContain('知识库组件提示');
+  expect(html).not.toContain('语音组件提示');
+  expect(html).not.toContain('语音识别组件未下载');
+  current.state = state(false, false, true);
+  expect(renderToStaticMarkup(<ComponentsNotice speechOptions={{ sources: ['system'], speechModel }} />)).toBe('');
+});
+it('routes the two requirements independently and keeps performance settings separate', () => {
+  current.state = state(false, false, false);
+  const onSettings = vi.fn(), onSpeechSettings = vi.fn(), onPerformanceSettings = vi.fn();
+  const notices = ComponentsNotice({ onSettings, onSpeechSettings, onPerformanceSettings }).props.children;
+  notices[0].props.onSettings();
+  expect(onSpeechSettings).toHaveBeenCalledOnce();
+  expect(onSettings).not.toHaveBeenCalled();
+  notices[1].props.onSettings();
+  expect(onSettings).toHaveBeenCalledExactlyOnceWith({ required: ['rag'] });
+  current.state = state(false, true);
+  const performance = ComponentsNotice({ only: 'speech', onSettings, onSpeechSettings, onPerformanceSettings,
+    speechOptions: { sources: ['system'], speechModel: 'qwen', inferenceDevice: 'cpu' } });
+  performance.props.children[0].props.onSettings();
+  expect(onPerformanceSettings).toHaveBeenCalledOnce();
 });
 it('chooses only missing, listed speech alternatives and preserves explicit targets', () => {
   const missing = state(false, false, false);

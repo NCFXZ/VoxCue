@@ -48,6 +48,7 @@ export class RecognitionRouter {
   private slot() {
     const slot: Slot = { abort: new AbortController(), priming: false, events: [] };
     const emit = (event: SpeechEvent) => {
+      if (event.type === 'usage') return this.emit(event);
       if (this.closed) return;
       if (this.current === slot) this.emit(event);
       else if (slot.priming && slot.events.length < 256) slot.events.push(event);

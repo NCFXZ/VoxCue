@@ -2,17 +2,14 @@ import { InterviewReveal } from './InterviewReveal';
 import { useInterviewAudioPreview } from './InterviewAudioPreview';
 import { t, uiLocale } from '../i18n';
 import { apiProviders, isApiProvider, type ApiBalance, type ApiProvider } from '../../electron/contracts/apiConnections';
-import { hasReadySpeechModel, type ComponentId } from '../../electron/contracts/components';
 import { useTextareaSize } from './useTextareaSize';
 import { playSentMessageEnter } from '../lib/messageMotion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { componentReady, useComponentReady, useComponents } from '../stores/components';
+import { componentReady, useComponentReady } from '../stores/components';
 import type { OpenComponentSettings } from '../services/componentSettingsTargets';
 import { userError } from '../services/errors';
 import {
   speechComponent,
-  speechModelLabels,
-  speechSelection,
 } from '../../electron/contracts/speechSettings';
 import { ComponentsNotice } from './ComponentsNotice';
 import { LocalImportNotice } from './LocalImportNotice';
@@ -66,15 +63,17 @@ import { apiConnections } from '../services/apiConnections';
 import { accountUsageSummaryParts } from '../services/accountUsageSummary';
 import { AccountUsageSummary, InterviewApiBillingRow } from './AccountUsageSummary';
 import { useModelProvider } from './useModelProvider';
+import { useInterviewServiceSummary } from './useInterviewServiceSummary';
 import './preparation-notices.css';
 import './chatMessages.css';
-const inferenceDeviceLabels = { cpu: 'CPU', cuda: 'CUDA', metal: 'Metal' } as const;
 export function PreparationPage({
   visible,
   onImportSettings,
   onComponentSettings,
   onSpeechSettings,
+  onSpeechServiceSettings,
   onAISettings,
+  onServerSettings,
   onDraftChange,
   onAnnouncementAction,
 }: {
@@ -82,7 +81,9 @@ export function PreparationPage({
   onImportSettings?(): void;
   onComponentSettings?: OpenComponentSettings;
   onSpeechSettings?(): void;
+  onSpeechServiceSettings?(): void;
   onAISettings?(locateProviders: boolean): void;
+  onServerSettings?(serverId: string): void;
   onDraftChange?(dirty: boolean): void;
   onAnnouncementAction?(target: Exclude<AnnouncementTarget, 'personal-info'>): void;
 }) {
@@ -257,7 +258,8 @@ export function PreparationPage({
     `${confirmInterview}:${interviewConfiguration.inputMode ?? 'remote'}:${checkingAccess}`,
     () => [audioSummary.current, accessChecks.current],
   );
-  const interviewSpeech = speechSelection(interviewConfiguration.options);
+  const selfHostedModel = connection.live && connection.service === 'self-hosted';
+  const serviceSummary = useInterviewServiceSummary(confirmInterview, selfHostedModel, interviewConfiguration.options);
   const interviewModel = connection.models.find((model) => model.id === interviewConfiguration.modelId);
   const interviewProvider = useModelProvider(interviewConfiguration.modelId);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -385,15 +387,12 @@ export function PreparationPage({
     if (!(await readyForAI('interview'))) return;
     const current = usePreparation.getState();
     const selectedSpeech = speechComponent(useInterviewSettings.getState().configuration.options);
-    const missing: ComponentId[] = [];
-    if (!componentReady(selectedSpeech)) missing.push(selectedSpeech);
-    if (current.selectedKnowledgeBaseId && !componentReady('rag')) missing.push('rag');
-    if (missing.length) {
-      const catalog = useComponents.getState().state;
-      onComponentSettings?.({
-        required: missing,
-        anySpeech: !catalog || catalog.phase === 'checking' || !hasReadySpeechModel(catalog),
-      });
+    if (!componentReady(selectedSpeech)) {
+      onSpeechServiceSettings?.();
+      return;
+    }
+    if (current.selectedKnowledgeBaseId && !componentReady('rag')) {
+      onComponentSettings?.({ required: ['rag'] });
       return;
     }
     setInterviewError(null);
@@ -584,7 +583,7 @@ export function PreparationPage({
             }
             onClick={beginInterview}
           >
-            <Play size={15} />
+            <Play size={16} />
             {t('开始面试')}
           </Button>
         </div>
@@ -647,7 +646,7 @@ export function PreparationPage({
                     }
                   }}
                 >
-                  <Play size={15} />
+                  <Play size={16} />
                   {openingInterview ? t('正在打开…') : t('确认开始')}
                 </Button>
               </div>
@@ -679,10 +678,12 @@ export function PreparationPage({
                     balances={balanceResult?.provider === connection.service ? balanceResult.balances : undefined} />
                 ) : (
                   <div>
-                    <dt>{connection.live && usageSummary ? usageSummary.title : t('AI 服务用量')}</dt>
-                    <dd className={lowUsage ? 'account-usage-low' : undefined}>
+                    <dt>{!selfHostedModel && connection.live && usageSummary ? usageSummary.title : t('AI 服务用量')}</dt>
+                    <dd className={!selfHostedModel && lowUsage ? 'account-usage-low' : undefined}>
                       {!connection.live ? (
                         t('未连接 AI 服务')
+                      ) : selfHostedModel ? (
+                        serviceSummary.modelServerName
                       ) : connection.loadingUsage ? (
                         t('正在读取…')
                       ) : (
@@ -747,15 +748,15 @@ export function PreparationPage({
                   <dt>{t('语音模型')}</dt>
                   <dd>
                     <span className="interview-start-summary-value">
-                      {t(speechModelLabels[interviewSpeech.speechModel])}
+                      {serviceSummary.speech.label}
                     </span>
-                    <span
+                    {serviceSummary.speech.device && <span
                       className="interview-start-summary-meta"
                       role="group"
                       aria-label={t('推理设备')}
                     >
-                      {t(inferenceDeviceLabels[interviewSpeech.inferenceDevice])}
-                    </span>
+                      {serviceSummary.speech.device}
+                    </span>}
                   </dd>
                 </div>
               </dl>
@@ -909,10 +910,15 @@ export function PreparationPage({
             </HomeNoticeSlot>
             <HomeNoticeSlot>
               <ComponentsNotice
+                only="speech"
                 onSettings={onComponentSettings}
+                onSpeechSettings={onSpeechServiceSettings}
                 onPerformanceSettings={onSpeechSettings}
                 speechOptions={interviewSettings.configuration.options}
               />
+            </HomeNoticeSlot>
+            <HomeNoticeSlot>
+              <ComponentsNotice only="rag" onSettings={onComponentSettings} />
             </HomeNoticeSlot>
           </div>
           {state.messages.length ? (
@@ -941,6 +947,7 @@ export function PreparationPage({
                         : undefined
                     }
                     onRetry={state.retry}
+                    onServerSettings={onServerSettings}
                   />
                 ))}
               </div>
@@ -1038,7 +1045,7 @@ export function PreparationPage({
                                 state.stop();
                               }}
                             >
-                              <Square size={18} />
+                              <Square size={16} />
                             </Button>
                           ) : (
                             <Button
@@ -1054,7 +1061,7 @@ export function PreparationPage({
                               }
                               aria-label={t('发送消息')}
                             >
-                              <ArrowUp size={20} />
+                              <ArrowUp size={16} />
                             </Button>
                           )}
                         </div>

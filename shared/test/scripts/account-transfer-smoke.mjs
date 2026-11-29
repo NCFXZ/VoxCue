@@ -289,6 +289,8 @@ async function closeErrorWithHeaderButton(modal) {
   const page = modal.page();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const probe = await modal.evaluateHandle(dialog => {
+    // A translated DOMRect can contain noise below Chromium's 1/64px layout unit.
+    const layoutUnit = value => Math.round(value * 64) / 64;
     function measure(surface) {
       return ['.danger-text', '.dialog-subtitle'].map(selector => {
         const el = surface.querySelector(selector);
@@ -297,8 +299,8 @@ async function closeErrorWithHeaderButton(modal) {
         const text = document.createRange();
         text.selectNodeContents(el);
         return { font: style.fontSize, lineHeight: style.lineHeight,
-          width: el.getBoundingClientRect().width,
-          lines: [...text.getClientRects()].map(rect => [rect.width, rect.height]) };
+          width: layoutUnit(el.getBoundingClientRect().width),
+          lines: [...text.getClientRects()].map(rect => [layoutUnit(rect.width), layoutUnit(rect.height)]) };
       });
     }
     const before = measure(dialog), frames = [];

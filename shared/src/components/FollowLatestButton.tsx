@@ -34,7 +34,7 @@ export function FollowLatestButton({
           </span>
         ) : (
           <span className="follow-latest-arrow">
-            <ArrowUp size={18} />
+            <ArrowUp size={16} />
           </span>
         )}
       </Button>

@@ -6,6 +6,181 @@ import { testRoot, electron } from './test-workspace.mjs';
 import { closeUiApp } from './install-ui-account.mjs';
 import { opening, longMarkdown } from '../fixtures/long-markdown.mjs';
 
+const scrollbarCheck=process.argv.includes('--scrollbars');
+async function checkMobileGutters(page,selector) {
+  if(!scrollbarCheck)return;
+  const panes=page.locator(selector);
+  await panes.first().waitFor();
+  const results=await panes.evaluateAll(async nodes=>{
+    const results=[];
+    for(const node of nodes) {
+      const original={overflow:node.style.overflowY,gutter:node.style.getPropertyValue('scrollbar-gutter'),
+        priority:node.style.getPropertyPriority('scrollbar-gutter')};
+      const targets=[...node.querySelectorAll('.mobile-welcome-card,form,.mobile-answer-turn,.mobile-answer-bubble,.mobile-question-bubble,.mobile-setting-row,header')].slice(0,24);
+      const read=()=>{
+        const style=getComputedStyle(node);
+        return {track:parseFloat(style.getPropertyValue('--scrollbar-inline-size'))||0,
+          physicalTrack:node.offsetWidth-node.clientWidth-parseFloat(style.borderLeftWidth)-parseFloat(style.borderRightWidth),
+          clientWidth:node.clientWidth,offsetWidth:node.offsetWidth,padding:[style.paddingLeft,style.paddingRight],
+          policy:style.scrollbarGutter,width:style.scrollbarWidth,
+          webkitWidth:parseFloat(getComputedStyle(node,'::-webkit-scrollbar').width)||0,
+          boxes:targets.map(target=>{const box=target.getBoundingClientRect();return {left:box.left,right:box.right,width:box.width,height:box.height};})};
+      };
+      const settle=async empty=>{
+        let previous='',stable=0;
+        const deadline=performance.now()+1500;
+        do {
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          const value=read(),state=JSON.stringify(value);
+          stable=state===previous && (!empty || value.track===0)?stable+1:0;previous=state;
+          if(stable>=3)return value;
+        } while(performance.now()<deadline);
+        throw Error('Mobile gutter metrics did not settle');
+      };
+      try {
+        node.style.overflowY='hidden';
+        const current=await settle(false);
+        node.style.setProperty('scrollbar-gutter','auto','important');
+        const legacy=await settle(true);
+        results.push({label:node.className,current,legacy});
+      } finally {
+        node.style.overflowY=original.overflow;
+        if(original.gutter)node.style.setProperty('scrollbar-gutter',original.gutter,original.priority);
+        else node.style.removeProperty('scrollbar-gutter');
+        await settle(false);
+      }
+    }
+    return results;
+  });
+  for(const {label,current,legacy} of results) {
+    assert.ok(current.policy.startsWith('stable'),label+': reserves its track');
+    const perEdge=current.track/(current.policy.includes('both-edges')?2:1);
+    if(current.webkitWidth)assert.ok(current.webkitWidth<=6.01 && perEdge<=6.01,label+': WebKit uses the explicit compact 6px track');
+    else {
+      assert.equal(current.width,'thin',label+': standard browsers retain the thin fallback');
+      // Each original side has at least 12px padding to consume its native track.
+      if(process.platform==='win32')assert.ok(perEdge>0 && perEdge<=12.01,label+': tracks fit within the original padding, '+JSON.stringify(current));
+    }
+    assert.ok(current.boxes.length,label+': measures real cards/forms/content');
+    for(let index=0;index<current.boxes.length;index++)for(const key of ['left','right','width','height'])
+      assert.ok(Math.abs(current.boxes[index][key]-legacy.boxes[index][key])<=0.5,
+        label+': '+key+' matches the original padding with its new gutter disabled, '+JSON.stringify({current,legacy}));
+  }
+}
+
+async function checkMobileTextGutters(page,app,input,setLanguage) {
+  if(!scrollbarCheck)return;
+  const viewport=page.viewportSize(),draft=await input.inputValue();
+  try {
+    await page.setViewportSize({width:320,height:740});
+    await setLanguage('zh','关闭');
+    await app.evaluate(()=>{
+      globalThis.mobileUi.failAsk='synthetic-scrollbar-failure';
+      globalThis.mobileUi.failAskRequests=0;
+    });
+    await input.fill('合成输入内容。\n'.repeat(50));
+    await page.locator('.mobile-composer .mobile-primary').click();
+    const failure=page.locator('.mobile-composer .reveal-content .mobile-error');
+    await failure.waitFor();
+    assert.equal(await app.evaluate(()=>globalThis.mobileUi.failAskRequests),1,'The real LAN ask response produces the error');
+    assert.equal(await failure.innerText(),'操作失败，请重试。');
+    const result=await failure.evaluate(async error=>{
+      const composer=error.closest('.mobile-composer'),field=composer.querySelector('textarea');
+      const clip=error.closest('.interview-reveal-clip'),content=error.closest('.reveal-content');
+      const nodes=[composer,field,error],properties=['overflow-y','scrollbar-gutter','max-height'];
+      const saved=nodes.map(node=>properties.map(name=>({name,value:node.style.getPropertyValue(name),priority:node.style.getPropertyPriority(name)})));
+      const restore=()=>nodes.forEach((node,index)=>saved[index].forEach(({name,value,priority})=>{
+        if(value)node.style.setProperty(name,value,priority);else node.style.removeProperty(name);
+      }));
+      let animation;
+      const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+      const pixels=value=>parseFloat(value)||0;
+      const read=()=>{
+        const geometry=node=>{
+          const style=getComputedStyle(node),box=node.getBoundingClientRect();
+          const left=pixels(style.getPropertyValue('--scrollbar-inline-inset'));
+          const end=pixels(style.getPropertyValue('--scrollbar-inline-end'));
+          const borders=pixels(style.borderLeftWidth)+pixels(style.borderRightWidth);
+          return {left:box.left,right:box.right,width:box.width,track:left+end,end,
+            textLeft:box.left+pixels(style.borderLeftWidth)+left+pixels(style.paddingLeft),
+            textWidth:box.width-borders-left-end-pixels(style.paddingLeft)-pixels(style.paddingRight),
+            overflow:node.scrollHeight>node.clientHeight,scrollWidth:node.scrollWidth,clientWidth:node.clientWidth,
+            horizontalTrack:node.offsetHeight-node.clientHeight-pixels(style.borderTopWidth)-pixels(style.borderBottomWidth)};
+        };
+        const range=document.createRange();range.selectNodeContents(error);
+        return {nodes:nodes.map(geometry),lines:[...range.getClientRects()].map(box=>({left:box.left,right:box.right,width:box.width})),
+          controls:[composer.querySelector('form'),...composer.querySelectorAll('button')].map(node=>{
+            const box=node.getBoundingClientRect();return {left:box.left,right:box.right,width:box.width};
+          }),clip:[getComputedStyle(clip).overflowX,getComputedStyle(clip).overflowY],
+          content:[getComputedStyle(content).overflowX,getComputedStyle(content).overflowY]};
+      };
+      const settle=async empty=>{
+        let previous='',stable=0;
+        const deadline=performance.now()+1500;
+        do {
+          await frame();
+          const value=read(),state=JSON.stringify(value);
+          stable=state===previous && (!empty || value.nodes.every(node=>node.track===0))?stable+1:0;
+          previous=state;if(stable>=3)return value;
+        }while(performance.now()<deadline);
+        throw Error('Nested Mobile text metrics did not settle');
+      };
+      try {
+        await Promise.allSettled(composer.getAnimations({subtree:true}).filter(value=>
+          Number.isFinite(value.effect?.getComputedTiming().endTime)).map(value=>value.finished));
+        composer.style.maxHeight='140px';
+        // The real command error is deliberately translated to a short fixed message.
+        // A sub-line viewport still exercises its actual vertical scrollbar.
+        error.style.maxHeight='12px';
+        nodes.forEach(node=>node.scrollTop=0);
+        const current=await settle(false);
+        for(const node of nodes){
+          node.style.overflowY='hidden';
+          node.style.setProperty('scrollbar-gutter','auto','important');
+        }
+        const legacy=await settle(true);
+        restore();
+        composer.style.maxHeight='140px';error.style.maxHeight='12px';
+        nodes.forEach(node=>node.scrollTop=0);
+        const restored=await settle(false);
+        const height=content.getBoundingClientRect().height;
+        animation=content.animate([
+          {height:height+'px',minHeight:0,overflow:'clip'},
+          {height:height+24+'px',minHeight:0,overflow:'clip'},
+        ],{duration:240,fill:'both'});
+        void animation.finished.catch(()=>{});
+        animation.pause();animation.currentTime=120;
+        await frame();const resizing=read();
+        return {current,legacy,restored,resizing};
+      }finally{
+        animation?.cancel();
+        restore();
+      }
+    });
+    const same=(actual,expected,label)=>assert.ok(Math.abs(actual-expected)<=0.5,label+': '+JSON.stringify({actual,expected,result}));
+    for(const state of [result.current,result.restored,result.resizing]){
+      assert.ok(state.nodes[0].overflow && state.nodes[2].overflow,'Composer and real error both overflow');
+      assert.ok(state.nodes[0].track>0 && state.nodes[2].track>0,'Both nested scrollports physically reserve tracks: '+JSON.stringify(result));
+      assert.ok(state.nodes[2].right<=state.nodes[0].right-state.nodes[0].end+0.5,'The error track stays inside the outer track');
+      for(const node of state.nodes){
+        assert.ok(node.horizontalTrack<=0.5,'Text compensation introduces no horizontal track');
+        assert.ok(node.scrollWidth<=node.clientWidth+1,'Text compensation introduces no horizontal scrolling');
+      }
+      for(const index of [1,2])for(const key of ['textLeft','textWidth'])same(state.nodes[index][key],result.legacy.nodes[index][key],'Original usable text '+key);
+      state.controls.forEach((box,index)=>{for(const key of ['left','right','width'])same(box[key],result.legacy.controls[index][key],'Original form/control '+key);});
+      assert.equal(state.lines.length,result.legacy.lines.length,'Error line wrapping stays unchanged');
+      state.lines.forEach((box,index)=>{for(const key of ['left','right','width'])same(box[key],result.legacy.lines[index][key],'Original error text '+key);});
+    }
+    assert.deepEqual(result.resizing.clip,['visible','clip'],'The real reveal clip keeps its borrowed X track visible');
+    assert.deepEqual(result.resizing.content,['visible','clip'],'Height resize keyframes keep X visible and clip Y');
+  }finally{
+    await app.evaluate(()=>{delete globalThis.mobileUi.failAsk;delete globalThis.mobileUi.failAskRequests;});
+    await input.fill(draft);
+    await setLanguage('en','Close');
+    if(viewport)await page.setViewportSize(viewport);
+  }
+}
+
 // An owned browser host loads the actual built page over the production LAN
 // service. Only this fixture's origin is reachable; no desktop account or audio
 // implementation is loaded. Store/coordinator integration is covered separately.
@@ -37,6 +212,10 @@ const service=new RemoteConnectionService({
     const delay=globalThis.mobileUi.delayedCommand;
     if(delay?.action===command.action)await delay.done;
     const result={requestId:command.requestId,ok:true};
+    if(command.action==='ask' && globalThis.mobileUi.failAsk){
+      globalThis.mobileUi.failAskRequests=(globalThis.mobileUi.failAskRequests||0)+1;
+      return {...result,ok:false,error:globalThis.mobileUi.failAsk};
+    }
     if(command.action==='set-draft'){
       if(command.expectedRevision!==snapshot.inputDraft.revision)return {...result,ok:false,error:'draft-conflict'};
       snapshot.inputDraft={text:command.text,revision:snapshot.inputDraft.revision+1,manual:true};
@@ -84,6 +263,7 @@ try {
   page.on('console', (message) => {
     if (/Content Security Policy|Refused to/.test(message.text())) errors.push(message.text());
   });
+  await checkMobileGutters(page,'.mobile-welcome');
   await page.getByRole('button', { name: /连接电脑|Connect computer/, exact: true }).click();
   await page.locator('.mobile-pairing-code').waitFor();
   const waiting = page.locator('.mobile-waiting[role="status"]');
@@ -102,6 +282,7 @@ try {
   assert.equal(code, desktopCode);
   const input = page.locator('textarea');
   await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Computer draft');
+  await checkMobileGutters(page,'.mobile-answer-scroll,.mobile-composer');
   assert.equal(await page.locator('.mobile-markdown math').count(), 2);
   assert.equal(await page.locator('.katex-error').count(), 0);
   if (process.platform === 'darwin') {
@@ -114,6 +295,7 @@ try {
   }
   const setLanguage = async (language, close) => {
     await page.getByRole('button', { name: /更多|More/, exact: true }).click();
+    await checkMobileGutters(page,'.mobile-settings');
     await page.locator('select').first().selectOption(language);
     await page.getByRole('button', { name: close, exact: true }).click();
   };
@@ -238,7 +420,9 @@ try {
     assert.ok(geometry.controls.every((control) => control.width >= 44 && control.height >= 44 && control.left >= 0 && control.right <= width));
     assert.equal(geometry.controls[1].width, geometry.controls[1].height);
     assert.equal(geometry.controls[2].width, geometry.controls[2].height);
+    await checkMobileGutters(page,'.mobile-answer-scroll,.mobile-composer');
   }
+  await checkMobileTextGutters(page,app,input,setLanguage);
   await app.evaluate(() => {
     const { service, snapshot } = globalThis.mobileUi;
     service.active.terminate();

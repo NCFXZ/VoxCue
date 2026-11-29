@@ -457,6 +457,9 @@ export async function verifyContinuousCorners(page, name) {
         wrongMenus.push(menu.className + ': outer popup must clip its inner scrolling surface');
       const scroll = menu.querySelector(':scope > .dropdown-scroll');
       const modelList = scroll?.querySelector('.reasoning-model-list');
+      // Ordinary menus borrow their reserved track from the frame padding, so items keep
+      // the 6px frame inset while the scroll layer extends by exactly that track.
+      const borrowsTrack = !menu.classList.contains('reasoning-effort-popup');
       if (!scroll) wrongMenus.push(menu.className + ': popup has no owned inner scrolling surface');
       else {
         const scrollBox = scroll.getBoundingClientRect(),
@@ -469,9 +472,18 @@ export async function verifyContinuousCorners(page, name) {
         };
         for (const edge of ['left', 'right', 'top', 'bottom']) {
           const frameContainsScrollbar = modelList && (edge === 'left' || edge === 'right');
+          const borrowed =
+            borrowsTrack && (edge === 'left' || edge === 'right')
+              ? parseFloat(
+                  scrollStyle.getPropertyValue(
+                    edge === 'left' ? '--scrollbar-inline-inset' : '--scrollbar-inline-end',
+                  ),
+                ) || 0
+              : 0;
           const expectedInset =
             (frameContainsScrollbar ? 0 : parseFloat(menuStyle.getPropertyValue('padding-' + edge))) +
-            parseFloat(menuStyle.getPropertyValue('border-' + edge + '-width'));
+            parseFloat(menuStyle.getPropertyValue('border-' + edge + '-width')) -
+            borrowed;
           if (Math.abs(insets[edge] - expectedInset) > 0.6)
             wrongMenus.push(menu.className + ': inner scroll surface is not contained at ' + edge);
         }
@@ -526,8 +538,9 @@ export async function verifyContinuousCorners(page, name) {
           wrongMenus.push(item.className + ': menu highlight must have circular capsule end caps');
         const gutters = { left: 0, right: 0 };
         for (let host = item.parentElement; host; host = host.parentElement) {
-          // The model list places its gutter inside the existing popup padding.
-          if (host === modelList) continue;
+          // The model list places its gutter inside the existing popup padding, and an
+          // ordinary menu's scroll layer borrows its track from the frame padding.
+          if (host === modelList || (host === scroll && borrowsTrack)) continue;
           const hostStyle = getComputedStyle(host);
           if (['auto', 'scroll'].includes(hostStyle.overflowY)) {
             const innerWidth = host.getBoundingClientRect().width / scale -

@@ -16,10 +16,14 @@
   );
   --web-control-fill: color-mix(in srgb, var(--foreground) 7%, transparent);
   --web-control-hover: color-mix(in srgb, var(--foreground) 13%, transparent);
+  /* Controls drawn over screenshots stay dark in both themes. */
+  --image-control-fill: #343a3e;
+  --image-control-hover: #4b5359;
+  --image-control-shadow: 0 2px 5px rgb(0 0 0 / 45%);
 }
 :root.web-materials.dark {
   --web-material-opacity: calc((0.6 + var(--frosted-opacity-dark, 0.64) * 0.4) * 100%);
-  --interview-chrome-surface: color-mix(in srgb, var(--surface) 90%, white);
+  --interview-chrome-surface: color-mix(in srgb, var(--surface) 90%, var(--foreground));
 }
 /* Both management lists scroll behind their fixed toolbar. Keep its material
    out of the scrollbar gutter and start the thumb below the measured header. */
@@ -42,7 +46,7 @@
 }
 .web-materials .dropdown-content .dropdown-item[data-highlighted]:not([data-disabled]) {
   color: var(--foreground);
-  background: rgba(128, 128, 128, 0.2);
+  background: var(--web-control-hover);
 }
 .web-materials .account-quota-progress > span {
   background: var(--system-accent);
@@ -107,22 +111,22 @@
   corner-shape: round;
 }
 .web-materials .send-button.ui-button {
-  color: #fff;
+  color: var(--on-fill);
   background: var(--system-accent);
 }
 .web-materials .send-button.ui-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--system-accent) 85%, white);
+  background: color-mix(in srgb, var(--system-accent) 85%, var(--on-fill));
 }
 :root.web-materials .floating-screenshot-preview .ui-button {
-  background: #343a3e;
-  color: #fff;
-  border: 1px solid rgb(255 255 255 / 0.22);
-  box-shadow: 0 2px 5px rgb(0 0 0 / 0.45);
+  background: var(--image-control-fill);
+  color: var(--on-fill);
+  border: 1px solid color-mix(in srgb, var(--on-fill) 22%, transparent);
+  box-shadow: var(--image-control-shadow);
 }
 :root.web-materials
   .floating-screenshot-preview
   .ui-button:is(:hover, :focus-visible):not(:disabled) {
-  background: #4b5359;
+  background: var(--image-control-hover);
 }
 .web-materials :is(.chat-copy, [data-reveal-on-hover]).ui-button {
   background: transparent;
@@ -194,7 +198,7 @@
 }
 .web-materials .dark .interview-preview-shell,
 .web-materials.dark .interview-preview-shell {
-  --interview-chrome-surface: color-mix(in srgb, var(--surface) 90%, white);
+  --interview-chrome-surface: color-mix(in srgb, var(--surface) 90%, var(--foreground));
 }
 :root.web-materials :is(.floating-shell, .interview-preview-shell) {
   --interview-bubble-opacity: var(--interview-bubble-light);
@@ -439,7 +443,7 @@
   opacity: 0.42;
 }
 .web-materials .app-dialog::backdrop {
-  background: rgb(0 0 0 / 0.4);
+  background: var(--backdrop);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

@@ -936,7 +936,7 @@ try {
       assert.deepEqual(geometry, {
         retryHeight: 36,
         retryFont: '14px',
-        copyHeight: 28,
+        copyHeight: 26,
         aligned: true,
         separated: true,
       });

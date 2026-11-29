@@ -2,6 +2,7 @@ import { utilityProcess, type UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
 import type { SpeechServiceCall, SpeechEvent, SpeechStatus } from '../../contracts/speech';
 import { speechModelLabels } from '../../contracts/speechSettings';
+import { abortable } from '../cancellable';
 export class SpeechHost {
   private child?: UtilityProcess;
   private ready?: Promise<any>;
@@ -53,8 +54,9 @@ export class SpeechHost {
       }
     });
   }
-  private start(): Promise<any> {
-    if (this.retiring) return this.waitForRetirement().then(() => this.start());
+  private start(signal?: AbortSignal): Promise<any> {
+    signal?.throwIfAborted();
+    if (this.retiring) return this.waitForRetirement().then(() => this.start(signal));
     if (this.ready) return this.ready;
     const child = utilityProcess.fork(
       this.processFile!.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'),
@@ -68,6 +70,7 @@ export class SpeechHost {
     let model: string = speechModelLabels.paraformer;
     let capturing = false;
     child.on('message', (m) => {
+      if (m.event?.type === 'usage') { this.emit(m.event); return; }
       if (this.child !== child) return;
       if (m.event?.type === 'status') {
         const status = m.event.status;
@@ -115,11 +118,17 @@ export class SpeechHost {
     });
     return this.ready;
   }
-  async call(call: SpeechServiceCall): Promise<SpeechStatus> {
+  async call(call: SpeechServiceCall, signal?: AbortSignal): Promise<SpeechStatus> {
     if (!this.helper || !this.processFile) throw Error('当前系统尚未支持本地音频采集。');
-    await this.start();
+    signal?.throwIfAborted();
+    const ready = this.start(signal);
+    await (signal ? abortable(ready, signal) : ready);
+    signal?.throwIfAborted();
     if (call.op === 'recording' && call.directory) this.recordingChild = this.child;
-    if (call.op !== 'stop') return this.send({ call });
+    if (call.op !== 'stop') {
+      const response = this.send({ call });
+      return signal ? abortable(response, signal) : response;
+    }
     try {
       const result: SpeechStatus = await this.send({ call });
       return this.lostCaptureTail ? { ...result, transcriptTailIncomplete: true } : result;

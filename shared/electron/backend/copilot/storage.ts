@@ -113,7 +113,7 @@ export function createServiceSelection(root = app.getPath('userData')) {
     }
     if (stored.version === 2 && typeof stored.connected === 'boolean') {
       const { service, connected } = stored;
-      if (service === 'chatgpt' || service === 'copilot' || isApiProvider(service)) {
+      if (service === 'chatgpt' || service === 'copilot' || service === 'self-hosted' || isApiProvider(service)) {
         value = { service, connected };
         return;
       }

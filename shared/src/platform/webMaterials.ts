@@ -1,4 +1,5 @@
 import { headerCoverage } from './chromeGeometry';
+import { measureScrollbarGutter, syncScrollbarGutter } from '../lib/scrollbarGeometry';
 import './webMaterials.css';
 
 // One material and control implementation for every desktop platform.
@@ -7,6 +8,11 @@ export function installWebMaterials() {
   let frame = 0;
   const measured = new Set<Element>();
   const scrollbarWidths = new WeakMap<Element, number>();
+  const gutterScopes = '.management-scroll, .personal-panel-scroll, .record-answer-scroll, .settings-content-body, ' +
+    '.settings-sidebar, .chat-scroll, .floating-scroll, .floating-notices, .record-transcript-scroll, ' +
+    '.dropdown-content:not(.reasoning-effort-popup) > .dropdown-scroll, .field-label textarea, ' +
+    '.interview-answer-failure-reason, .audio-recovery > .interview-notice-body, ' +
+    '.audio-recovery p, .record-export-segments';
   const setProperty = (element: HTMLElement, name: string, value: string) => {
     if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
   };
@@ -22,6 +28,13 @@ export function installWebMaterials() {
     if (root.style.getPropertyValue('--web-header-opacity') !== value)
       root.style.setProperty('--web-header-opacity', value);
     const current = new Set<Element>();
+    for (const scroll of document.querySelectorAll<HTMLElement>(gutterScopes)) {
+      current.add(scroll);
+      if (!measured.has(scroll)) {
+        syncScrollbarGutter(scroll);
+        resize.observe(scroll);
+      }
+    }
     if (
       workspace instanceof HTMLElement &&
       toolbar instanceof HTMLElement &&
@@ -103,14 +116,10 @@ export function installWebMaterials() {
   const resize = new ResizeObserver(entries => {
     for (const entry of entries) {
       const scroll = entry.target;
-      if (!scroll.matches('.management-scroll, .personal-panel-scroll, .record-answer-scroll, .settings-content-body')) continue;
-      // offsetWidth and clientWidth round separately to whole CSS pixels. The
-      // occupied gutter is a whole number of device pixels, including at 175% DPI.
-      const style = getComputedStyle(scroll);
-      const edges = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) +
-        parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
-      const gutter = entry.borderBoxSize[0].inlineSize - entry.contentBoxSize[0].inlineSize - edges;
-      scrollbarWidths.set(scroll, Math.max(0, Math.round(gutter * devicePixelRatio)) / devicePixelRatio);
+      if (!(scroll instanceof HTMLElement) || !scroll.matches(gutterScopes)) continue;
+      const gutter = measureScrollbarGutter(scroll, entry);
+      scrollbarWidths.set(scroll, gutter);
+      syncScrollbarGutter(scroll, gutter);
     }
     schedule();
   });

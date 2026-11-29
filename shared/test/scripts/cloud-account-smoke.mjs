@@ -784,7 +784,7 @@ try {
           .getByRole('navigation', { name: '设置分类' })
           .locator('button')
           .allTextContents(),
-        ['VoxCue 账号', 'AI 服务', '本地组件', '面试设置', '通用', '快捷键', '关于与更新'],
+        ['VoxCue 账号', '通用', '面试设置', '快捷键', 'AI 服务', '语音服务', '本地组件', '关于与更新'],
       );
       await settings.getByRole('button', { name: 'AI 服务', exact: true }).click();
       await settings.getByRole('heading', { name: 'AI 服务', exact: true }).waitFor();
@@ -822,47 +822,33 @@ try {
           hasText: '本机资料已绑定其他 VoxCue 账号，请切回原账号后同步。',
         })
         .evaluate(async (message) => {
-          const actions = message.closest('.cloud-sync-actions');
-          if (!actions) return null;
-          // The warning wraps to its full height as soon as it mounts. Its grid
-          // track can still be opening while the buttons follow the visible height.
+          // Sync status sits under the storage heading that holds both sync actions.
+          const summary = message.closest('.cloud-storage-summary');
           const messages = message.closest('.cloud-sync-messages');
-          const visible = messages.getBoundingClientRect();
-          const buttons = [...actions.querySelectorAll(':scope > button')];
-          const openingCenters = buttons.map(button => {
-            const rect = button.getBoundingClientRect();
-            return rect.top + rect.height / 2 - visible.top - visible.height / 2;
-          });
+          if (!summary || !messages) return null;
           await Promise.allSettled(messages.getAnimations({ subtree: true }).map(a => a.finished));
-          const text = message.getBoundingClientRect(),
-            row = actions.getBoundingClientRect(),
+          const heading = summary.querySelector('.cloud-storage-heading').getBoundingClientRect(),
+            bar = summary.querySelector('.cloud-storage-bar').getBoundingClientRect(),
+            text = message.getBoundingClientRect(),
             clip = message.closest('.interview-reveal-clip').getBoundingClientRect();
-          const bounds = buttons.map(button => button.getBoundingClientRect());
+          const range = document.createRange();
+          range.selectNodeContents(message);
+          const content = range.getBoundingClientRect();
           return {
-            buttons: bounds.length,
-            textBefore: text.right <= bounds[0].left - 7,
-            left: text.left - row.left,
-            right: row.right - bounds.at(-1).right,
-            openingCenters,
-            centers: bounds.map(
-              (button) => button.top + button.height / 2 - text.top - text.height / 2,
-            ),
+            buttons: summary.querySelectorAll('.cloud-sync-actions > button').length,
+            below: content.top - heading.bottom,
+            above: bar.top - content.bottom,
+            left: content.left - heading.left,
             fullyVisible: text.top >= clip.top - 1 && text.bottom <= clip.bottom + 1,
-            overflow: actions.scrollWidth > actions.clientWidth + 1,
+            overflow: messages.scrollWidth > messages.clientWidth + 1,
           };
         });
-      assert.ok(warningLayout, 'Cloud backup warning belongs to the existing action row');
+      assert.ok(warningLayout, 'Cloud backup warning belongs to the storage heading status line');
       assert.equal(warningLayout.buttons, 2);
       assert.equal(warningLayout.fullyVisible, true, JSON.stringify(warningLayout));
-      assert.ok(warningLayout.openingCenters.every(offset => Math.abs(offset) < 1), JSON.stringify(warningLayout));
-      assert.equal(warningLayout.textBefore, true, JSON.stringify(warningLayout));
       assert.ok(
-        Math.abs(warningLayout.left) < 1 && Math.abs(warningLayout.right) < 1,
-        JSON.stringify(warningLayout),
-      );
-      assert.ok(
-        warningLayout.centers.every((offset) => Math.abs(offset) < 1),
-        'Backup warning and both action buttons stay vertically centered: ' +
+        Math.abs(warningLayout.left) < 1 && warningLayout.below >= 7 && warningLayout.above >= 11,
+        'Backup warning starts at the heading edge between the actions and the capacity bar: ' +
           JSON.stringify(warningLayout),
       );
       assert.equal(warningLayout.overflow, false);

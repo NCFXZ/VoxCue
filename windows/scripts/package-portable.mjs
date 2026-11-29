@@ -74,7 +74,8 @@ const paths = await packager({
   icon: path.resolve('public/voxcue.ico'),
   dir: root,
   out: output,
-  ...(testOutput ? { tmpdir: path.dirname(output) } : {}),
+  // Packager clears its temporary tree at startup. Keep it inside this channel's staging area.
+  tmpdir: output,
   name: 'VoxCue',
   platform: 'win32',
   arch: 'x64',
@@ -87,7 +88,7 @@ const paths = await packager({
   overwrite: true,
   prune: false,
   asar: {
-    unpack: '**/dist-electron/shared/electron/backend/{atomicFile,cancellable}.js',
+    unpack: '**/dist-electron/shared/electron/backend/{atomicFile,boundedJson,cancellable,selfHosted/transcription}.js',
     unpackDir:
       '{node_modules,dist-electron/shared/electron/backend/speech,dist-electron/shared/electron/backend/knowledge,dist-electron/shared/electron/backend/screenshot,dist-electron/shared/electron/contracts,dist-electron/windows/electron/speech}',
   },

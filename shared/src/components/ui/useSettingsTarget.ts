@@ -13,7 +13,8 @@ export type SettingsTarget =
   | 'microphone'
   | 'system'
   | 'audio-devices'
-  | 'remote-connection';
+  | 'remote-connection'
+  | 'server-profile-changes';
 
 export const ConflictSettingsContext = createContext<(() => void) | null>(null);
 

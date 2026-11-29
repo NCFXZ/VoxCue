@@ -13,10 +13,10 @@ export function InterviewAnswerStatus({ answer }: { answer: Answer }) {
     >
       {retrying ? (
         <span className="update-spinner">
-          <Loader size={12} />
+          <Loader size={14} />
         </span>
       ) : answer.status === 'failed' ? (
-        <Warning size={13} />
+        <Warning size={14} />
       ) : null}
       {retrying
         ? t('正在重试 {0}/{1}', [answer.retry!.attempt, answer.retry!.limit])
@@ -62,7 +62,7 @@ export function InterviewAnswerFailure({
       </p>
       <div className="interview-answer-failure-actions">
         <Button className="interview-answer-retry" disabled={disabled} onClick={onRetry}>
-          <Refresh size={15} />
+          <Refresh size={16} />
           {t('重试面试回答')}
         </Button>
       </div>
