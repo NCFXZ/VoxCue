@@ -2,7 +2,7 @@
 
 ## 接续范围与基线
 
-本清单面向 macOS 从正式 1.3.6 接续 1.5.0，完整移植范围为 `v1.3.6..v1.5.0`，包括共享产品、后台、界面、测试及 Windows 平台修复。`v1.5.0` 是本轮预定正式源码标签，发行完成后以远端该标签的源码为准。**这些产品行为两端均须提供；Windows 实现不能代替 macOS 的原生适配、签名安装和升级验收。** 版本唯一来源为 `shared/package.json`；Microsoft Store 的 `2.5.0.0` 仅属于 Windows，Mac 不提交微软商店。
+本清单面向 macOS 从正式 1.3.6 接续 1.5.0，完整移植范围为 `v1.3.6..v1.5.0`，包括共享产品、后台、界面、测试及 Windows 平台修复。[正式源码标签 v1.5.0](https://github.com/NCFXZ/VoxCue/tree/v1.5.0) 对应提交 `3465ba8`。**两端均须提供本清单中的产品行为，macOS 须在本机完成原生适配、签名安装和升级验收。** 版本唯一来源为 `shared/package.json`。Microsoft Store 的 `2.5.0.0` 为 Windows 渠道版本。
 
 接续先读根目录 `AGENTS.md`、`PROGRESS.md` 和本清单，确认本机 `git status` 并保护本机改动，再核对正式标签及 `git diff v1.3.6..v1.5.0`。`v1.3.6` 指向 `6246268aada6e8a554eb46539018af058502f4c5`；Mac 1.3.6 本机实现随后提交于 `6615878`，源码及发行状态又有记录提交。`v1.3.6` 之后已提交的 Mac 1.3.6 修复属于现有基线，不能把它们当作本次 Windows 改动覆盖或撤回。旧版的原生密钥绘制就绪、Google 子 frame 导航围栏、已就绪面试窗口复用、Kimi/Gemini 及严格资料恢复继续有效，详见 [1.3.6 交接](MACOS_1.3.6_HANDOFF.md)。
 
@@ -189,7 +189,7 @@ Windows 本轮始终保持 `macos/` 只读。本清单是 Mac 本机实施和验
 | 资料传递证据 | 可用合成 payload 排除本轮客户端漏传；无服务端日志不能追溯旧当轮或宣称服务端解析、模型理解必然正确。原始简历附件与已保存背景分开说明。 |
 | 官网公告 | `shared/docs/ANNOUNCEMENTS.md` 的欢迎公告须在另一台电脑的 EdgeOne Pages `voxcue-website` 发布并核对 `/app/announcements.json`；不在桌面仓库偷偷新增部署产物或本机发布。 |
 | 历史云竞态 | 云端0.6.1跨设备并发新增截图引用与删除的既有竞态保留，见 `WINDOWS_1.3.0_HANDOFF.md`。未在本轮修复，不因桌面回归通过宣称已消除。 |
-| 旧发行状态 | `PROGRESS.md` 中1.3.6 Store状态是当时观察，不代表当前在线状态。Mac 不处理 Store；Windows 1.5.0发布状态由 Windows 当前任务更新。 |
+| Windows 发行与 Mac 接续位置 | Windows 安装器、blockmap 与 `latest.yml` 已在 GitHub 和 CNB 的 `v1.5.0` 发布；CNB 公开索引提交 `c9bb2966` 仍将 macOS 指向 1.3.6。Mac 本机验收后将 Mac 原件补入同一版，并在索引保留三个 Windows 附件。Windows 的 Microsoft Store Submission 15 已提交 2.5.0.0 x64 和重新实拍的中英文商品图。 |
 | 用户隐私说明 | 双语 `README.md`／`README.en.md` 已移除“语音识别都会在本机运行”的旧描述，明确本机模型本地转写、远程 API／服务器会接收所选音频；AI 资料及附件发送到所选服务。Mac 沿用同一说明，不能只同步功能而保留相反的隐私承诺。 |
 | 发行资产 | 两端按本机完成后，按当轮授权上传 GitHub `NCFXZ/VoxCue` 和 CNB `voxcue-release/voxcue-release`。Mac DMG／ZIP／增量计划／清单按现有格式，两个源原始字节、文件名、签名、摘要完全相同；先核验匿名下载与附件完整，再改 CNB `main/releases.json`，保留另一平台和历史版本。 |
 | 更新与组件镜像 | 出口IP中国大陆用CNB，其余GitHub，不按语言／时区或要求登录分流；客户端不带仓库令牌。组件仍为现用固定 `models-v1.0.0`，模型／索引／对齐／运行时及全部现用分卷按固定摘要／许可证镜像；不只发布客户端包。保留旧增量所需资产和完整下载回退。 |

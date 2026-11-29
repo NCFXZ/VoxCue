@@ -2,7 +2,7 @@
 
 ## 当前版本与范围
 
-- 发行目标为桌面 1.5.0、Microsoft Store 2.5.0.0。Windows 从已发行的 1.3.6 做功能、安全、稳定性、视觉与升级回归；RAG 使用新建的合成资料验证完整生命周期。Windows 验包后按 GitHub `NCFXZ/VoxCue`、CNB、Microsoft Store 流程发布，macOS 本机接续全部功能与等效原生行为。
+- Windows 桌面 1.5.0 已在两个下载渠道发布，Microsoft Store 2.5.0.0 已提交审核。macOS 本机从正式 1.3.6 接续全部功能、等效原生行为与发行验收。
 - 本版的[中英文更新说明](shared/docs/1.5.0_UPDATE.md)用于发行渠道。[macOS 1.3.6 → 1.5.0 逐项交接](shared/docs/MACOS_1.5.0_HANDOFF.md)列出共享功能、界面变化、本轮修复及 Mac 本机待办。
 - macOS 1.3.6 已完成本机回归、最终签名包安装／升级验收，并将原始 DMG、ZIP、增量计划和清单发布到 GitHub `NCFXZ/VoxCue` 与 CNB 的现有 `v1.3.6`；CNB `main/releases.json` 已在附件完整并核验后同步。源码已推送 `main`，本轮 Mac 实现提交为 `6615878`；现有版本标签、Windows 资产及更新说明内容保持，不另设平台发行。
 - Mac 原生密钥字段在主题、字体、位置和布局就绪后显示；补齐真实弹窗、崩溃清理、Google 光学／实际缩放检查与失败诊断，以及资料面板、账号状态异步等待的测试同步。真实 1.3.5 升级基线已登记，区分保留分库 revision 与更早布局重建，并覆盖旧版签名缓存 offer。详细实现与入口见 [Mac 交接](shared/docs/MACOS_1.3.6_HANDOFF.md)。
@@ -124,7 +124,8 @@
 
 ## 发行状态与接续待办
 
-- Windows 1.5.0 安装包和 Store 2.5.0.0 已完成从正式 1.3.6 的隔离覆盖升级、原生交互与多档缩放复核。当前接续 GitHub、CNB 和 Microsoft Store 发行。
+- Windows 1.5.0 已发布到 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.0) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.0)，正式源码标签对应 `3465ba8`。CNB 在核验原始附件后发布索引 `c9bb2966`，Windows 最新版为 1.5.0，macOS 为 1.3.6。
+- Microsoft Store Submission 15 已提交 2.5.0.0 x64，2026-11-29 提交后进入 Pre-processing。中英文更新说明和两组各六张的 1600×900 新版实拍均已保存，图片沿用上次提交的顺序与图注。后续上架状态以 Partner Center 为准。
 - 两平台 1.3.6 的正式安装包与更新资产已在 GitHub、CNB 同步，原始字节、签名和摘要保持一致；CNB 公开索引包含两平台 1.3.6，并保留两端的 1.3.5 和 1.3.3。现用本地组件仍为 `models-v1.0.0`。 [GitHub 1.3.6](https://github.com/NCFXZ/VoxCue/releases/tag/v1.3.6) · [CNB 1.3.6](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.3.6)
 - Mac 1.3.5 的签名 DMG、ZIP、增量计划和清单，以及 Windows 1.3.5 的 EXE、blockmap、签名清单与 Store 包继续保留为升级恢复基线。
 - [GitHub 1.3.3](https://github.com/NCFXZ/VoxCue/releases/tag/v1.3.3)和 [CNB 1.3.3](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.3.3)保留两端正式原件作为升级基线。
