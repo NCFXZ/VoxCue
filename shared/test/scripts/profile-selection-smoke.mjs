@@ -457,15 +457,9 @@ try {
     assert(layout.materialClearsTrack, 'header material ends before the visible scrollbar track');
     assert(layout.gap >= 19.9, 'save selection and close have enough separation');
     assert(
-      Math.abs(layout.titleInset - layout.closeInset) <= 1 / 64,
-      'Reader title and close button have symmetric insets from the inner dialog edges: ' +
-        JSON.stringify(layout),
-    );
-    assert(
-      [layout.titleInset, layout.closeInset, layout.closeTopInset].every(
-        (inset) => Math.abs(inset - 24) <= 1 / 64,
-      ),
-      'Reader title left and close button top/right insets share the fixed 24px spacing: ' +
+      Math.abs(layout.titleInset - 24) <= 1 / 64 &&
+        [layout.closeInset, layout.closeTopInset].every((inset) => Math.abs(inset - 14) <= 1 / 64),
+      'Reader title sits at the 24px text inset; the close button keeps 14px top/right insets: ' +
         JSON.stringify(layout),
     );
     assert(

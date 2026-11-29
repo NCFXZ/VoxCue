@@ -640,7 +640,7 @@ export function FloatingInterview() {
         finishResize();
       }}
     >
-      <Expand size={17} />
+      <Expand size={16} />
     </button>
   );
   return (
@@ -681,7 +681,7 @@ export function FloatingInterview() {
             <span className="floating-collapse-chevron">
               <ChevronDown size={16} />
             </span>
-            <AppLogo size={17} />
+            <AppLogo size={16} />
             <strong>VoxCue</strong>
           </button>
           <div className="floating-controls">
@@ -691,7 +691,7 @@ export function FloatingInterview() {
               aria-label={t('面试设置')}
               onClick={() => void changeSettings(true)}
             >
-              <Settings size={19} />
+              <Settings size={16} />
             </Button>
             <Button
               className={`floating-capture floating-confirm-action ${confirmCapture ? 'is-confirming' : ''}`}
@@ -719,10 +719,10 @@ export function FloatingInterview() {
               }}
             >
               <span className="button-morph-idle" aria-hidden="true">
-                {protectedWindow ? <EyeOff size={20} /> : <Eye size={20} />}
+                {protectedWindow ? <EyeOff size={16} /> : <Eye size={16} />}
               </span>
               <span className="button-morph-expanded" aria-hidden="true">
-                <Eye size={20} />
+                <Eye size={16} />
                 <span>{t('确认显示面试窗口')}</span>
               </span>
             </Button>
@@ -757,7 +757,7 @@ export function FloatingInterview() {
                   windowDrag.onPointerDown(event);
               }}
             >
-              <DragGrip size={20} />
+              <DragGrip size={16} />
             </div>
           </div>
         </header>
@@ -815,7 +815,7 @@ export function FloatingInterview() {
             <InterviewChromeBase />
             <header>
               <h2>
-                <MessageSquare size={17} />
+                <MessageSquare size={16} />
                 {t('回答')}
               </h2>
               <div className="floating-header-actions">
@@ -912,7 +912,7 @@ export function FloatingInterview() {
                         disabled={state.generating}
                         onClick={() => void state.removeScreenshot(shot.id)}
                       >
-                        <X size={12} />
+                        <X size={14} />
                       </Button>
                     </div>
                   ))}
@@ -984,10 +984,10 @@ export function FloatingInterview() {
                   >
                     {state.capturingScreenshot ? (
                       <span className="update-spinner">
-                        <Loader size={18} />
+                        <Loader size={16} />
                       </span>
                     ) : (
-                      <Screenshot size={18} />
+                      <Screenshot size={16} />
                     )}
                     <span className="floating-screenshot-text">{t('截图')}</span>
                     <kbd
@@ -1015,7 +1015,7 @@ export function FloatingInterview() {
                         state.stopAnswer();
                       }}
                     >
-                      <Square size={18} />
+                      <Square size={16} />
                     </Button>
                   ) : (
                     <Button
@@ -1032,7 +1032,7 @@ export function FloatingInterview() {
                       }
                       aria-label={t('发送面试问题')}
                     >
-                      <ArrowUp size={18} />
+                      <ArrowUp size={16} />
                     </Button>
                   )}
                 </div>

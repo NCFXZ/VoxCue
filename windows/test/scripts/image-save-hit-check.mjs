@@ -105,8 +105,8 @@ export async function checkImageSaveHit(app, page, viewer) {
         assert.equal(Math.round(closeBox.width * 64), 36 * 64);
         assert.equal(Math.round(closeBox.height * 64), 36 * 64);
         const closeIcon = await close.locator('svg').boundingBox();
-        assert.equal(Math.round(closeIcon.width * 64), 17 * 64);
-        assert.equal(Math.round(closeIcon.height * 64), 17 * 64);
+        assert.equal(Math.round(closeIcon.width * 64), 16 * 64);
+        assert.equal(Math.round(closeIcon.height * 64), 16 * 64);
         const location = await point(dx, dy, closeBox);
         assert.equal(probe('hit', before.handle, location.x, location.y).expected, true);
         assert.equal(probe('hittest', before.handle, location.x, location.y).result, 1);
@@ -117,7 +117,7 @@ export async function checkImageSaveHit(app, page, viewer) {
       }
     }
     console.log(
-      'PASS: Windows native screenshot save/close center/four edges in light/dark, 36px hit areas, 17px stable icons, no-drag HTCLIENT and outside save hover exclusion',
+      'PASS: Windows native screenshot save/close center/four edges in light/dark, 36px hit areas, 16px stable close icon, no-drag HTCLIENT and outside save hover exclusion',
     );
     const framework = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319');
     const executable = path.join(testRoot, 'ImageSaveDialog.exe');

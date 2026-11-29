@@ -1,4 +1,5 @@
 import { validProfile, type PersonalInfo } from '../../electron/contracts/profile';
+import { isServerId } from '../../electron/contracts/selfHostedServers';
 
 export const profileStorageKey = 'copilot-personal-info-v1';
 export const legacyProfileModificationKey = 'voxcue-profile-modification-v1';
@@ -47,7 +48,8 @@ export function storedProvider(value: unknown) {
     (storedObject(value) &&
       ['id', 'name', 'dataRecipient'].every((key) => typeof value[key] === 'string') &&
       optionalString(value.modelName) &&
-      optionalString(value.modelVendor))
+      optionalString(value.modelVendor) &&
+      (value.serverId === undefined || (value.id === 'self-hosted' && isServerId(value.serverId))))
   );
 }
 export function storedActivity(value: unknown) {

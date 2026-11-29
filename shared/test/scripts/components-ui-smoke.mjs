@@ -32,9 +32,16 @@ hardware.SpeechHardwareProbe=class {
 service.ComponentService=class extends service.ComponentService {
  constructor(options){super({...options,managed:true});globalThis.uiComponents=this;}
  status(){if(this.value.phase==='checking')this.publish('needed');return Promise.resolve(this.state());}
- download(id){
+ async download(id){
   if(['downloading','verifying'].includes(this.value.phase))return Promise.resolve(this.state());
   const item=this.value.items.find(item=>item.id===id);
+  const preflight=this.downloadPreflight;
+  if(preflight){
+   item.phase='checking';this.publish('checking');
+   await preflight.done;
+   if(this.downloadPreflight===preflight)this.downloadPreflight=undefined;
+   if(preflight.cancelled)return this.state();
+  }
   item.phase='downloading';item.received=Math.floor(item.bytes*.05);this.publish('downloading');
   clearInterval(this.progressTimer);
   this.progressTimer=setInterval(()=>{item.received+=100;this.publish('downloading');},25);
@@ -42,6 +49,7 @@ service.ComponentService=class extends service.ComponentService {
  }
  cancel(){
   clearInterval(this.progressTimer);
+  if(this.downloadPreflight){this.downloadPreflight.cancelled=true;this.downloadPreflight.release();}
   for(const item of this.value.items)if(item.phase!=='ready'){item.phase='pending';item.received=0;}
   this.publish('cancelled');return Promise.resolve(this.state());
  }
@@ -96,7 +104,8 @@ try {
     colorScheme: process.argv.includes('--dark-preview') ? 'dark' : 'light',
   });
   page.on('pageerror', (error) => errors.push(error.message));
-  const homeNotice = '.chat-settings-notices .components-notice[aria-label="本地组件提示"]';
+  const homeNotice = '.chat-settings-notices .components-notice[aria-label="语音组件提示"]';
+  const knowledgeNotice = '.chat-settings-notices .components-notice[aria-label="知识库组件提示"]';
   await page.locator(homeNotice).waitFor();
   await page.waitForFunction((selector) => {
     const notice = document.querySelector(selector);
@@ -152,7 +161,7 @@ try {
     }
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  // A generic speech notice offers either ASR component, including when knowledge is also missing.
+  // Speech offers all recognition sources; knowledge retains its independent component destination.
   for (const ragReady of [false, true]) {
     await app.evaluate((_electron, ready) => {
       const service = globalThis.uiComponents;
@@ -162,15 +171,30 @@ try {
       service.publish('needed');
     }, ragReady);
     const notice = page.locator(homeNotice);
-    await notice.getByText(ragReady ? '语音识别组件未下载' : /语音识别.*知识库检索|知识库检索.*语音识别/, { exact: false }).waitFor();
+    await notice.getByText('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。', { exact: true }).waitFor();
+    await page.locator(knowledgeNotice).waitFor({ state: ragReady ? 'hidden' : 'visible' });
+    assert.equal(await page.locator(knowledgeNotice).count(), ragReady ? 0 : 1);
+    if (!ragReady) {
+      const rectangles = await page.locator(`${homeNotice}, ${knowledgeNotice}`).evaluateAll(nodes =>
+        nodes.map(node => { const rect = node.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; }));
+      assert.equal(rectangles.length, 2);
+      assert.ok(rectangles[0].bottom <= rectangles[1].top || rectangles[1].bottom <= rectangles[0].top,
+        'Speech and knowledge notices must occupy separate layout rows');
+    }
     await notice.getByRole('button', { name: '前往设置', exact: true }).click();
     const destination = page.getByRole('dialog', { name: '设置', exact: true });
-    await destination.locator('[data-settings-target="speech"][data-location-highlight]').waitFor();
-    const highlighted = await destination.locator('[data-settings-target][data-location-highlight]')
-      .evaluateAll((rows) => rows.map((row) => row.dataset.settingsTarget).sort());
-    assert.deepEqual(highlighted, ragReady ? ['qwen', 'speech'] : ['qwen', 'rag', 'speech']);
-    await assertSettingsHighlight(destination.locator('[data-settings-target="speech"]'));
+    assert.equal(await destination.getByRole('button', { name: '语音服务', exact: true }).getAttribute('aria-current'), 'page');
+    assert.equal(await destination.getByRole('radio', { name: '本机模型', exact: true }).getAttribute('aria-checked'), 'true');
+    await destination.locator('.component-row[data-component-id="speech"]').waitFor();
     await destination.getByRole('button', { name: '关闭设置', exact: true }).click();
+    if (!ragReady) {
+      await page.locator(knowledgeNotice).getByRole('button', { name: '前往设置', exact: true }).click();
+      await destination.locator('[data-settings-target="rag"][data-location-highlight]').waitFor();
+      assert.deepEqual(await destination.locator('[data-settings-target][data-location-highlight]')
+        .evaluateAll(rows => rows.map(row => row.dataset.settingsTarget)), ['rag']);
+      await assertSettingsHighlight(destination.locator('[data-settings-target="rag"]'));
+      await destination.getByRole('button', { name: '关闭设置', exact: true }).click();
+    }
   }
   await app.evaluate((_electron, original) => {
     const service = globalThis.uiComponents;
@@ -525,8 +549,8 @@ try {
       dialog.querySelector('.components-panel').getBoundingClientRect().top -
       dialog.querySelector('#settings-category-title').getBoundingClientRect().bottom);
     assert.ok(
-      Math.abs(panelGap - 26) <= 1,
-      `Expected 26 CSS px from the category title to the component card, measured ${panelGap}px`,
+      Math.abs(panelGap - 22) <= 1,
+      `Expected 22 CSS px from the category title to the component card, measured ${panelGap}px`,
     );
     for (let index = 0; index < rowCount; index++) {
       const row = rows.nth(index),
@@ -535,16 +559,38 @@ try {
       const progress = row.locator('.download-button');
       // CSS transitions use the compositor clock. Inspect them in real time,
       // then start a separate download under the controlled timer below.
-      const widths = await row.evaluate(async (row) => {
+      await app.evaluate(()=>{
+        let release;const done=new Promise(resolve=>{release=resolve;});
+        globalThis.uiComponents.downloadPreflight={done,release};
+      });
+      const sampleWidths = startDownload => row.evaluate(async (row, startDownload) => {
         const samples = [row.querySelector('button').getBoundingClientRect().width];
-        row.querySelector('button').click();
+        if(startDownload)row.querySelector('button').click();
         const start = performance.now();
         while (performance.now() - start < 350) {
           await new Promise(requestAnimationFrame);
           samples.push(row.querySelector('button').getBoundingClientRect().width);
         }
         return samples;
-      });
+      },startDownload);
+      const preparingWidths=await sampleWidths(true);
+      assertAnimated(preparingWidths,'download preflight action');
+      const first=preparingWidths[0],last=preparingWidths.at(-1),preparingDirection=Math.sign(last-first);
+      assert.ok(preparingWidths.every((width,index)=>width>=Math.min(first,last)-.5 && width<=Math.max(first,last)+.5 &&
+        (!index || preparingDirection*(width-preparingWidths[index-1])>=-.5)),
+        'The checking action moves continuously to its own measured target: '+JSON.stringify(preparingWidths));
+      assert.equal(await progress.locator('.download-button-progress').innerText(),'检查中…');
+      await app.evaluate((_electron,id)=>{
+        const service=globalThis.uiComponents;
+        service.value.items.find(item=>item.id===id).phase='pending';
+        service.publish('needed');
+      },await row.getAttribute('data-component-id'));
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await row.locator('[role="status"]').innerText(),'正在检查本地组件…');
+      assert.equal(await other.getByRole('button',{name:'下载',exact:true}).isDisabled(),true);
+      const sampling=sampleWidths(false);
+      await app.evaluate(()=>globalThis.uiComponents.downloadPreflight.release());
+      const widths=await sampling;
       assertAnimated(widths, 'download action');
       const startWidth = widths[0],
         endWidth = widths.at(-1),
@@ -1146,7 +1192,7 @@ try {
       return value.speechModel === 'qwen' && value.inferenceDevice === 'cpu';
     });
     await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-    assert.equal(await page.getByLabel('本地组件提示', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('语音组件提示', { exact: true }).count(), 0);
     await page
       .getByLabel('语音推理性能提示', { exact: true })
       .getByText('多语言语音识别性能受限', { exact: true })
@@ -1197,7 +1243,7 @@ try {
     await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
     await page.reload();
     await page.getByLabel('语音推理性能提示', { exact: true }).waitFor();
-    assert.equal(await page.getByLabel('本地组件提示', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('语音组件提示', { exact: true }).count(), 0);
   }
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('button', { name: '个人信息', exact: true }).click();
@@ -1213,5 +1259,8 @@ try {
       : 'PASS: independent model labels, animated download width, red icon cancellation, component spacing, light/dark delete confirmation/cancellation and download restoration, responsive personal panel/chat animation, focus and reduced motion. Synthetic component operations only.',
   );
 } finally {
-  if (app) await closeUiApp(app);
+  if (app) {
+    await app.evaluate(()=>globalThis.uiComponents?.downloadPreflight?.release()).catch(()=>{});
+    await closeUiApp(app);
+  }
 }

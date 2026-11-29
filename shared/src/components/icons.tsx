@@ -19,7 +19,7 @@ import {
   Checkmark24Regular,
   Warning24Regular,
   ChevronDown24Regular,
-  QuestionCircle24Regular,
+  Info24Regular,
   Copy24Regular,
   Chat24Regular,
   Play24Regular,
@@ -58,6 +58,9 @@ import {
   PanelRightExpandRegular,
   Screenshot24Regular,
   Save24Regular,
+  Server24Regular,
+  ServerLink24Regular,
+  Cloud24Regular,
   DocumentText24Regular,
   TextBulletList24Regular,
   TextBulletListSquare24Regular,
@@ -124,8 +127,17 @@ export const CloudError = icon(CloudError24Regular);
 
 export const ChevronsUpDown = icon(ChevronDown24Regular);
 export const Settings = icon(Settings24Regular);
-export { LogIn } from './LoginIcon';
-export { LogOut } from './LogoutIcon';
+const accountIcon = (enter: boolean) => icon((props) => (
+  <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d={enter
+      ? 'M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4'
+      : 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4'} />
+    <path d={enter ? 'm10 17 5-5-5-5M15 12H3' : 'm16 17 5-5-5-5M21 12H9'} />
+  </svg>
+));
+export const LogIn = accountIcon(true);
+export const LogOut = accountIcon(false);
 export const PanelLeftClose = icon(PanelLeftContract24Regular);
 export const PanelLeftOpen = icon(PanelLeftExpand24Regular);
 export const ArrowUpRight = icon(ArrowUpRight24Regular);
@@ -133,7 +145,7 @@ export const ArrowUp = icon(ArrowUp24Regular);
 export const Check = icon(Checkmark24Regular);
 export const Warning = icon(Warning24Regular);
 export const ChevronDown = icon(ChevronDown24Regular);
-export const CircleHelp = icon(QuestionCircle24Regular);
+export const CircleHelp = icon(Info24Regular);
 export const Copy = icon(Copy24Regular);
 export const MessageSquare = icon(Chat24Regular);
 
@@ -149,6 +161,9 @@ export const Update = icon(ArrowSync24Regular);
 export const Sparkles = icon(Sparkle24Regular);
 export const Volume2 = icon(Speaker224Regular);
 export const Monitor = icon(Desktop24Regular);
+export const Server = icon(Server24Regular);
+export const ServerLink = icon(ServerLink24Regular);
+export const Cloud = icon(Cloud24Regular);
 export const SystemTheme = icon(DarkTheme24Filled);
 export const Moon = icon(WeatherMoon24Regular);
 export const Sun = icon(WeatherSunny24Regular);

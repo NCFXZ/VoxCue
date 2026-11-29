@@ -47,6 +47,8 @@ export interface ApiConnections {
   configure(config: ApiConnectionConfig, requestId: string, field: ApiKeyField): Promise<boolean | { inputError: string }>;
   control(requestId: string, command: ApiKeyPromptCommand): Promise<void>;
   onTab(callback: (requestId: string, backwards: boolean) => void): () => void;
+  onFocus(callback: (requestId: string) => void): () => void;
+  onSubmitted(callback: (requestId: string) => void): () => void;
   remove(provider: ApiProvider): Promise<void>;
   balance(provider: ApiProvider): Promise<ApiBalance[]>;
   open(provider: ApiProvider, destination: 'keys' | 'billing'): Promise<void>;

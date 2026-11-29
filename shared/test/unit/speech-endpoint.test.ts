@@ -13,6 +13,7 @@ it('Paraformer以实际VAD结束帧回传静音起点，收尾补零不计入音
   Object.assign(engine, {
     audioMs: 0,
     inferenceMs: 0,
+    pendingUploads: new Map(),
     emit: (event: SpeechEvent) => events.push(event),
     recognizer: {
       isReady: () => false,
@@ -61,7 +62,8 @@ it('软静音直接丢弃Paraformer单路缓存，不decode旧尾句也不影响
   const engine = Object.create(SpeechEngine.prototype) as SpeechEngine;
   const emit = vi.fn(), finalize = vi.fn();
   const system = { origin: 1000, samples: 16000 }, microphone = { origin: 2000, samples: 32000 };
-  Object.assign(engine, { emit, finalize, sources: new Map([['system', system], ['microphone', microphone]]) });
+  Object.assign(engine, { emit, finalize, pendingUploads: new Map(),
+    sources: new Map([['system', system], ['microphone', microphone]]) });
   engine.discard('microphone');
   expect(engine.processedThrough('microphone')).toBeUndefined();
   expect(engine.processedThrough('system')).toBe(2000);

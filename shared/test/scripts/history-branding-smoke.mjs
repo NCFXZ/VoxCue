@@ -392,9 +392,14 @@ try {
       r: { left: r.left, right: r.right },
       p: { left: p.left, right: p.right },
       width: el.parentElement.clientWidth,
+      clientLeft: el.parentElement.clientLeft,
+      gutter: getComputedStyle(el.parentElement).scrollbarGutter,
     };
   });
-  assert(Math.abs(centered.r.left + centered.r.right - (centered.p.left * 2 + centered.width)) < 3);
+  // Both-edge gutters are removed from clientWidth; the reading column remains
+  // centered in the full visible scrollport, including the reserved tracks.
+  assert(Math.abs(centered.r.left + centered.r.right - (centered.p.left + centered.p.right)) < 3,
+    JSON.stringify(centered));
   await main.screenshot({});
   checks.push('centered timeline, elapsed times, 120 rows, legacy Mock hidden');
   assert.equal(await main.locator('.record-answer-panel .record-answer').count(), 0);

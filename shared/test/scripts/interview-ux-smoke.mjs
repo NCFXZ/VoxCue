@@ -19,13 +19,16 @@ const nativeProbe =
       ).probe
     : undefined;
 const originalCursor = nativeProbe?.('cursor');
+let lastNativeCursor;
 
 const screenshotOption = process.argv.slice(2).find((value) => value.startsWith('--screenshots='));
 const memoryPreview = process.argv.includes('--memory-preview');
+const wavePreview = process.argv.includes('--wave-preview');
 if (
-  process.argv.slice(2).some((value) => value !== screenshotOption && value !== '--memory-preview')
+  process.argv.slice(2).some((value) => value !== screenshotOption && value !== '--memory-preview' && value !== '--wave-preview')
 )
-  throw Error('Only --screenshots=<requested-output-directory> and --memory-preview are supported');
+  throw Error('Only --screenshots=<requested-output-directory>, --memory-preview and --wave-preview are supported');
+assert.ok(!wavePreview || screenshotOption, '--wave-preview requires --screenshots=<requested-output-directory>');
 const screenshots = screenshotOption ? path.resolve(screenshotOption.slice(14)) : undefined;
 if (screenshots) await mkdir(screenshots, { recursive: true });
 const profile = path.join(testRoot, 'interview-ux');
@@ -37,16 +40,25 @@ const app = await electron.launch({
 const checks = [];
 async function assertInputWave(wave) {
   await wave.waitFor();
-  const bars = wave.locator('i');
+  const bars = wave.locator('rect');
   assert.equal(await bars.count(), 5);
   assert.equal(
-    await bars.evaluateAll((elements) => elements.every((bar) => {
-      const { width, height } = bar.getBoundingClientRect();
-      return width > 0 && height + 0.01 >= width &&
-        Number.parseFloat(getComputedStyle(bar).borderTopLeftRadius) >= width / 2;
-    })),
+    await bars.evaluateAll((elements) => {
+      const svg = elements[0].ownerSVGElement;
+      const boxes = elements.map((bar) => bar.getBBox());
+      const pitch = (boxes[1].x - boxes[0].x) * devicePixelRatio;
+      return svg.width.baseVal.value === 14 && svg.viewBox.baseVal.width === 14 &&
+        Math.abs(boxes[0].x + boxes[4].x + boxes[4].width - 14) < 0.001 &&
+        Math.abs(pitch - Math.round(3 * devicePixelRatio)) < 0.001 &&
+        elements.every((bar, index) => {
+          const { x, width, height } = boxes[index];
+          return Math.abs((x - boxes[0].x) * devicePixelRatio - index * pitch) < 0.001 &&
+            width === 2 && height + 0.01 >= width &&
+            bar.rx.baseVal.value === width / 2;
+        });
+    }),
     true,
-    'Each of the five bars keeps two rounded caps as it changes height',
+    'The 14px wave keeps five centered 2px bars with equal gaps as their heights change',
   );
 }
 async function capture(page, name) {
@@ -65,7 +77,7 @@ async function capture(page, name) {
           a.playState !== 'running',
       ),
   );
-  if (screenshots)
+  if (screenshots && !wavePreview)
     await page.screenshot({
       path: path.join(screenshots, name + '.png'),
       type: 'png',
@@ -721,22 +733,22 @@ try {
   const page = await connectUiAccount(app, login);
   page.setDefaultTimeout(15000);
   await page.locator('.welcome h1').waitFor();
-  await page.getByLabel('本地组件提示', { exact: true }).waitFor();
+  await page.getByLabel('语音组件提示', { exact: true }).waitFor();
   assert.ok(await page.locator('.interview-start-trigger').isDisabled());
   await geometry(page);
   await capture(page, '01-readiness');
   await page
-    .getByLabel('本地组件提示', { exact: true })
+    .getByLabel('语音组件提示', { exact: true })
     .getByRole('button', { name: '前往设置', exact: true })
     .click();
-  await page.waitForFunction(() =>
-    document.activeElement?.closest('[data-location-highlight]')?.getAttribute('data-settings-target') === 'speech');
+  assert.equal(await page.getByRole('dialog', { name: '设置', exact: true })
+    .getByRole('button', { name: '语音服务', exact: true }).getAttribute('aria-current'), 'page');
   await page
     .locator('.component-row[data-component-id="speech"]')
     .getByRole('button', { name: '下载', exact: true })
     .click();
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
-  await page.getByLabel('本地组件提示', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByLabel('语音组件提示', { exact: true }).waitFor({ state: 'hidden' });
   assert.deepEqual(await app.evaluate(() => globalThis.uxDownloads), ['speech']);
   assert.equal(await page.getByText('ChatGPT 可用', { exact: true }).count(), 0);
   assert.equal(await page.getByText('面试练习助手', { exact: true }).count(), 0);
@@ -812,7 +824,7 @@ try {
   );
   const preview = settings.locator('.interview-preview-scene');
   await preview.scrollIntoViewIfNeeded();
-  if (screenshots)
+  if (screenshots && !wavePreview)
     await preview.screenshot({
       path: path.join(screenshots, '12-layered-preview.png'),
       scale: 'css',
@@ -1085,6 +1097,17 @@ try {
       .filter({ has: page.getByText(source, { exact: true }) })
       .locator('.interview-readiness-level'),
   )));
+  if(wavePreview) {
+    const originalDark=await page.locator('html').evaluate(node=>node.classList.contains('dark'));
+    await page.evaluate(()=>document.documentElement.classList.add('dark'));
+    const file=path.join(screenshots,'wave-devices-permissions-dark.png');
+    await start.screenshot({path:file,scale:'device'});
+    const detail=path.join(screenshots,'wave-start-devices-detail-dark.png');
+    await start.locator('.interview-access').screenshot({path:detail,scale:'device'});
+    await page.evaluate(value=>document.documentElement.classList.toggle('dark',value),originalDark);
+    console.log('WAVE_PREVIEW_PNG '+file);
+    console.log('WAVE_PREVIEW_PNG '+detail);
+  }
 
   // Observe from creation: production deduplicates unchanged native states.
   // A late observer can miss an already-enabled passthrough state entirely.
@@ -1114,6 +1137,21 @@ try {
   });
   const activeWave = (source) => badge(source, '有输入').locator('.interview-readiness-level');
   await Promise.all(['麦克风', '系统音频'].map((source) => assertInputWave(activeWave(source))));
+  if(wavePreview) {
+    await app.evaluate(()=>{
+      globalThis.uxLevels=setInterval(()=>{
+        globalThis.uxHost.emit({type:'activity',source:'microphone',speaking:true,level:.08});
+        globalThis.uxHost.emit({type:'activity',source:'system',speaking:false,level:.04});
+      },100);
+    });
+    try {
+      const file=path.join(screenshots,'wave-floating-input-dark.png');
+      await floating.locator('.floating-transcript').screenshot({path:file,scale:'device'});
+      console.log('WAVE_PREVIEW_PNG '+file);
+    } finally {
+      await app.evaluate(()=>clearInterval(globalThis.uxLevels));
+    }
+  }
   assert.equal(await badge('语音模型', '有输入').count(), 0);
   const waveSelector = '.interview-ready-badge[aria-label^="麦克风："] .interview-readiness-level';
   const microphoneWave = floating.locator(waveSelector);
@@ -1237,7 +1275,9 @@ try {
   await capture(floating, '15-compact-status');
   await floating.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await microphoneWave.evaluate((wave) => getComputedStyle(wave).transitionDuration), '0s');
-  assert.equal(await microphoneWave.locator('i').evaluateAll((bars) =>
+  const reducedBars = microphoneWave.locator('rect');
+  assert.equal(await reducedBars.count(), 5);
+  assert.equal(await reducedBars.evaluateAll((bars) =>
     bars.every((bar) => getComputedStyle(bar).animationName === 'none'),
   ), true);
   await floating.emulateMedia({ reducedMotion: 'no-preference' });
@@ -1451,10 +1491,22 @@ try {
         win.moveTop();
         win.focus();
         const bounds = win.getContentBounds();
-        return screen.dipToScreenPoint({ x: bounds.x + 2, y: bounds.y + 2 });
+        return {...screen.dipToScreenPoint({ x: bounds.x + 2, y: bounds.y + 2 }),
+          handle:win.getNativeWindowHandle().readBigUInt64LE().toString(),processId:process.pid};
       }, floating.url());
       assert.equal(nativeProbe('desktop').interactive, true);
-      nativeProbe('move', point.x, point.y);
+      let foreground;
+      const deadline=performance.now()+1500;
+      do {
+        foreground=nativeProbe('foreground');
+        if(foreground.handle===point.handle && foreground.processId===point.processId)break;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      } while(performance.now()<deadline);
+      assert.equal(foreground.handle,point.handle,'Owned passthrough window did not acquire foreground: '+JSON.stringify(foreground));
+      const cursor=nativeProbe('cursor-activity');
+      const moved=nativeProbe('move',point.x,point.y,'if-quiet',cursor.x,cursor.y,cursor.inputTick);
+      assert.ok(!moved.skipped,'Input resumed before the owned passthrough cursor move');
+      lastNativeCursor={x:point.x,y:point.y};
     }
     await moveToBlankCorner();
   }
@@ -1788,6 +1840,14 @@ try {
   // Sample only the panel's inner padding: text antialiasing may differ by one
   // channel value when Chromium recomposites an unrelated filtered layer.
   const opaqueSample = { x: settingsBox.x + 8, y: settingsBox.y + 60, width: 8, height: 120 };
+  const opaqueState = () => devices.evaluate(node => {
+    const style=getComputedStyle(node),box=node.getBoundingClientRect();
+    return {box:box.toJSON(),background:style.backgroundColor,opacity:style.opacity,
+      filter:style.filter,modal:node.matches(':modal'),viewport:[innerWidth,innerHeight],
+      ancestors:[node.parentElement,node.parentElement?.parentElement].filter(Boolean).map(parent=>({
+        className:parent.className,filter:getComputedStyle(parent).filter,opacity:getComputedStyle(parent).opacity}))};
+  });
+  const beforeOpaqueState=await opaqueState();
   // Palette restoration can start a header-border transition after the first
   // style flush. Compare the same animation phase in both shots; the unchanged
   // background must not differ merely because that border advances a frame.
@@ -1807,6 +1867,7 @@ try {
     scale: 'device',
     animations: 'disabled',
   });
+  const afterOpaqueState=await opaqueState();
   await floating.locator('.floating-panels').evaluate((e) => {
     e.style.removeProperty('filter');
   });
@@ -1829,7 +1890,7 @@ try {
     pixelDifference.changed,
     0,
     'Opaque settings must hide changes in the underlying interview: ' +
-      JSON.stringify(pixelDifference),
+      JSON.stringify({...pixelDifference,before:beforeOpaqueState,after:afterOpaqueState,sample:opaqueSample}),
   );
   await capture(floating, '07-interview-settings');
   await devices.getByRole('button', { name: '关闭对话框', exact: true }).click();
@@ -1953,7 +2014,11 @@ try {
   );
 } finally {
   try {
-    if (nativeProbe && originalCursor) nativeProbe('move', originalCursor.x, originalCursor.y);
+    if (nativeProbe && originalCursor && lastNativeCursor && nativeProbe('desktop').interactive) {
+      const cursor=nativeProbe('cursor-activity');
+      if(!cursor.buttonDown && cursor.x===lastNativeCursor.x && cursor.y===lastNativeCursor.y)
+        nativeProbe('move',originalCursor.x,originalCursor.y,'if-quiet',cursor.x,cursor.y,cursor.inputTick);
+    }
   } finally {
     await closeUiApp(app);
   }

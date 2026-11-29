@@ -31,7 +31,9 @@ async function mark(page, row) {
     const controls = node.matches('.speech-device-grid, .audio-device-editor')
       ? [...node.querySelectorAll('.speech-select, .choice-trigger')].map(control => control.getBoundingClientRect()) : [];
     const card = node.closest('.account-service')?.querySelector('.account-usage-card');
-    const next = node.matches('.speech-controls > .remote-connection-settings') ? node.nextElementSibling : null;
+    // In settings, remote connection closes the permissions section with its own divider.
+    const next = node.matches('.speech-access-settings > .remote-connection-settings')
+      ? node.closest('.settings-content-body').querySelector('.interview-font-settings') : null;
     const recording = node.matches('.speech-device-grid') ? node.nextElementSibling?.querySelector('#auto-record-label') : null;
     return {
       audio: controls.length ? [Math.min(...controls.map(control => control.top)) - top,
@@ -39,16 +41,16 @@ async function mark(page, row) {
       cardGap: card && node.matches('.settings-entry') ? card.getBoundingClientRect().top - bottom : null,
       recordingGap: recording ? recording.getBoundingClientRect().top - bottom : null,
       remote: next && {
-        dividerCovered: bottom >= next.getBoundingClientRect().top + parseFloat(getComputedStyle(next).borderTopWidth),
+        dividerCovered: bottom >= box.bottom,
         headingGap: next.querySelector('h3').getBoundingClientRect().top - bottom,
       },
     };
   });
-  if (clearance.audio) assert.ok(clearance.audio.every(gap => gap >= 12),
+  // DOM rectangles can differ by floating-point noise at fractional display scales.
+  if (clearance.audio) assert.ok(clearance.audio.every(gap => Math.round(gap * 64) >= 12 * 64),
     'Audio controls need breathing room inside the highlight: ' + JSON.stringify(clearance));
   if (clearance.recordingGap !== null) assert.ok(clearance.recordingGap > 0,
     'The audio device highlight must stop before the recording label: ' + JSON.stringify(clearance));
-  // DOM rectangles can differ by floating-point noise at fractional display scales.
   if (clearance.cardGap !== null) assert.ok(Math.round(clearance.cardGap * 64) >= 12 * 64,
     'A separate rounded quota card must stay clear of the header highlight: ' + JSON.stringify(clearance));
   if (clearance.remote) assert.ok(clearance.remote.dividerCovered && clearance.remote.headingGap >= 10,

@@ -14,6 +14,7 @@ export function controlApiKey(owner: BrowserWindow, command: ApiKeyPromptCommand
 export async function promptApiKey(
   owner: BrowserWindow, name: string, language: string, signal: AbortSignal, field: ApiKeyField,
   tab?: (backwards: boolean) => void,
+  focused?: () => void,
 ): Promise<string | null> {
   signal.throwIfAborted();
   if (owner.isDestroyed() || active.has(owner)) throw unavailable();
@@ -54,6 +55,9 @@ export async function promptApiKey(
         // Thousandths of a DIP. Only the native side knows the owner's current monitor DPI.
         const values = [x, y, width, height, 14].map((value) => Math.round(value * zoom * 1000));
         line = 'layout ' + values.join(' ') + (dark ? ' 1' : ' 0');
+        if (command.field.background && command.field.foreground)
+          line += ' ' + command.field.background.slice(1) + ' ' + command.field.foreground.slice(1);
+        if (command.field.focus === false) line += ' passive';
         if (line === lastLayout) return;
         lastLayout = line;
       }
@@ -80,7 +84,9 @@ export async function promptApiKey(
         if (key !== undefined) return finish(unavailable());
         const message = line.toString('ascii');
         line.fill(0);
-        if (message === 'tab' || message === 'backtab') {
+        if (message === 'focus') {
+          if (!owner.isDestroyed()) focused?.();
+        } else if (message === 'tab' || message === 'backtab') {
           if (tab && !owner.isDestroyed()) {
             owner.webContents.focus();
             tab(message === 'backtab');

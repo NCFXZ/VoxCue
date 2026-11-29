@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type CSSProperties } from 'react';
 import { t } from '../../i18n';
 import { Button } from './button';
 
@@ -12,18 +12,21 @@ export function SegmentedControl<Value extends string>({
   disabled = false,
 }: {
   labelledBy: string;
-  options: readonly [Option<Value>, Option<Value>];
+  options: readonly [Option<Value>, Option<Value>, ...Option<Value>[]];
   value: Value;
   onChange(value: Value): void;
   disabled?: boolean;
 }) {
   const controls = useRef<Array<HTMLButtonElement | null>>([]);
+  const selected = Math.max(0, options.findIndex((option) => option.value === value));
+  const last = options.length - 1;
   return (
     <div
       className="interview-input-segmented"
       role="radiogroup"
       aria-labelledby={labelledBy}
-      data-selected-index={value === options[1].value ? 1 : 0}
+      data-selected-index={selected}
+      style={{ '--segment-count': options.length, '--segment-index': selected } as CSSProperties}
       aria-disabled={disabled}
     >
       <span className="interview-input-thumb" aria-hidden="true" />
@@ -45,10 +48,12 @@ export function SegmentedControl<Value extends string>({
               event.key === 'Home'
                 ? 0
                 : event.key === 'End'
-                  ? 1
-                  : ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
-                    ? 1 - index
-                    : undefined;
+                  ? last
+                  : ['ArrowRight', 'ArrowDown'].includes(event.key)
+                    ? (index === last ? 0 : index + 1)
+                    : ['ArrowLeft', 'ArrowUp'].includes(event.key)
+                      ? (index === 0 ? last : index - 1)
+                      : undefined;
             if (next === undefined || disabled) return;
             event.preventDefault();
             controls.current[next]?.focus();

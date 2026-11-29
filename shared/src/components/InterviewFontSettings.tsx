@@ -9,12 +9,12 @@ export function InterviewFontSettings() {
   return (
     <section
       className="interview-font-settings"
-      aria-label={t('面试界面')}
+      aria-label={t('显示设置')}
       style={{ '--interview-font-size': `${size}px` } as CSSProperties}
     >
       <header className="interview-font-heading">
         <div>
-          <h3>{t('面试界面')}</h3>
+          <h3>{t('显示设置')}</h3>
           <p className="section-help">
             {t('调整转写与回答的背景透明度，以及对话气泡中的文字大小。')}
           </p>

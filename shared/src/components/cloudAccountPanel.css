@@ -17,7 +17,7 @@
   cursor: auto;
   color: var(--muted);
   font-size: var(--type-secondary);
-  line-height: 1.5;
+  line-height: var(--line-secondary);
 }
 .registration-consent input[type='checkbox'] {
   cursor: pointer;
@@ -48,7 +48,7 @@
   padding-block-start: var(--account-field-gap);
   font-size: var(--type-secondary);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: var(--line-secondary);
   overflow-wrap: anywhere;
 }
 .cloud-account-form .cloud-code-inputs {
@@ -68,7 +68,7 @@
   padding-inline: 0;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  font-size: 18px;
+  font-size: var(--type-title);
 }
 .login-auth-content .cloud-account-form .cloud-account-field {
   --account-field-gap: 7px;
@@ -78,17 +78,15 @@
 }
 .login-shell .login-auth-content .cloud-account-form input:where(:not([type='checkbox'])) {
   transition:
-    box-shadow 180ms ease,
-    transform 180ms ease,
-    background-color 180ms ease;
+    box-shadow var(--panel-motion-exit-duration) var(--panel-motion-easing),
+    transform var(--panel-motion-exit-duration) var(--panel-motion-easing),
+    background-color var(--panel-motion-exit-duration) var(--panel-motion-easing);
 }
 .login-shell .login-auth-content .cloud-account-form input:where(:not([type='checkbox'])):is(:focus, :focus-visible) {
   outline: none;
   background: var(--surface);
   border-color: color-mix(in srgb, var(--foreground) 16%, var(--surface));
-  box-shadow:
-    0 3px 12px -3px rgb(0 0 0 / 17%),
-    0 0 6px -1px rgb(0 0 0 / 9%);
+  box-shadow: var(--shadow-raised);
   transform: translateY(-2px);
 }
 .login-auth-content .cloud-account-form .cloud-code-row {

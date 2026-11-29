@@ -1,6 +1,7 @@
 import type { ReasoningEffort } from './chat';
 import type { PersonalInfo } from './profile';
 import type { ScreenCapturePermission } from './screenCapture';
+import type { SpeechApiProvider, SpeechApiRegion } from './speechApi';
 
 export type AudioSource = 'microphone' | 'system';
 export type InterviewInputMode = 'remote' | 'transcription';
@@ -9,7 +10,7 @@ export interface InterviewInputState {
   microphoneMuted: boolean;
   systemAudioMuted?: boolean;
 }
-export type SpeechModelId = 'paraformer' | 'qwen';
+export type SpeechModelId = 'paraformer' | 'qwen' | 'server' | 'api';
 export type SpeechInferenceDevice = 'cpu' | 'cuda' | 'metal';
 export interface SpeechHardware {
   cuda: boolean;
@@ -42,6 +43,25 @@ export interface SpeechOptions {
   system?: string;
   speechModel?: SpeechModelId;
   inferenceDevice?: SpeechInferenceDevice;
+  /** Saved speech server id when `speechModel` is `server`. */
+  speechServer?: string;
+  /** Cloud provider and its model when `speechModel` is `api`. */
+  speechProvider?: SpeechApiProvider;
+  speechApiModel?: string;
+  /** Only Ali has regional credentials; an omitted region means Beijing. */
+  speechApiRegion?: SpeechApiRegion;
+}
+/** How a remote recognizer is reached: one upload per sentence, or a streaming session per sentence. */
+export type RemoteSpeechProtocol = 'sentence' | 'funasr' | 'openai' | 'dashscope' | 'volcengine';
+/** Main process only: the selected speech server's address and token for one session. */
+export interface SpeechServerAccess {
+  protocol: RemoteSpeechProtocol;
+  url: string;
+  token: string;
+  model?: string;
+  name: string;
+  /** Main-process accounting context, never included in public status. */
+  usage?: { session: string; provider: SpeechApiProvider; region?: SpeechApiRegion };
 }
 // Devices/model are confirmed before opening. Input state and autoAnswer can
 // change during the session through their controlled runtime operations.
@@ -82,10 +102,10 @@ export type SpeechCall =
 // Only the authenticated main-process interview coordinator can create these.
 export type SpeechServiceCall =
   | Exclude<SpeechCall, { op: 'start' }>
-  | { op: 'start'; options: SpeechOptions; inputState?: InterviewInputState; levelsOnly?: boolean }
+  | { op: 'start'; options: SpeechOptions; inputState?: InterviewInputState; levelsOnly?: boolean; server?: SpeechServerAccess }
   | { op: 'set-input-state'; state: InterviewInputState }
   | { op: 'cancel-input-state' }
-  | { op: 'switch-recognizer'; options: SpeechOptions }
+  | { op: 'switch-recognizer'; options: SpeechOptions; server?: SpeechServerAccess }
   | { op: 'control-switch'; id: number; action: 'now' | 'cancel' }
   | { op: 'cancel-switch' }
   | { op: 'recording'; directory?: string };
@@ -98,6 +118,10 @@ export interface SpeechStatus {
   recording?: boolean;
   speechModel?: SpeechModelId;
   inferenceDevice?: SpeechInferenceDevice;
+  speechServer?: string;
+  speechProvider?: SpeechApiProvider;
+  speechApiModel?: string;
+  speechApiRegion?: SpeechApiRegion;
   chunkMs?: number;
   switching?: 'loading' | 'waiting';
   switchId?: number;
@@ -124,6 +148,7 @@ export interface SpeechSegment {
   silenceStartMs?: number;
 }
 export type SpeechEvent =
+  | { type: 'usage'; usage: { id: string; session: string; provider: SpeechApiProvider; region?: SpeechApiRegion; audioMs: number } }
   | { type: 'recording'; active: boolean; draining?: true; error?: string }
   | { type: 'speech-start'; source: AudioSource }
   | {
@@ -132,7 +157,13 @@ export type SpeechEvent =
       pending: boolean;
       processedThroughMs?: number;
     }
-  | { type: 'gap'; source: AudioSource; message: string }
+  | {
+      type: 'gap';
+      source: AudioSource;
+      message: string;
+      /** Present for one failed remote sentence; absent for a source-wide audio discontinuity. */
+      segmentId?: string;
+    }
   | { type: 'status'; status: SpeechStatus }
   | { type: 'segment'; segment: SpeechSegment }
   | { type: 'activity'; source: AudioSource; speaking: boolean; level: number }

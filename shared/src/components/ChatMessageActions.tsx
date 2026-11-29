@@ -33,7 +33,9 @@ export function ChatMessageActions({
       {message.content && (
         <Button
           variant="ghost"
+          size="icon"
           className="chat-copy"
+          aria-label={t(copied === message.id ? '已复制' : '复制')}
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(message.content);
@@ -43,8 +45,7 @@ export function ChatMessageActions({
             }
           }}
         >
-          {copied === message.id ? <Check size={13} /> : <Copy size={13} />}
-          {copied === message.id ? t('已复制') : t('复制')}
+          {copied === message.id ? <Check size={14} /> : <Copy size={14} />}
         </Button>
       )}
       {message.role === 'assistant' && time}

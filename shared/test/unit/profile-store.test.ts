@@ -13,6 +13,79 @@ vi.mock('../../../shared/src/services/chat', async (importOriginal) => ({
   streamChat: vi.fn(),
 }));
 const base = { name: '旧姓名', role: '旧岗位', jobDescription: '旧 JD', background: '已有背景' };
+const profileWarning = '合成服务器 返回的资料提案格式无效，个人信息未修改。';
+
+it('keeps a discarded profile proposal warning on its completed answer, independently of generic notices', async () => {
+  usePreparation.setState({ chatsReady: false });
+  const warning = '所选模型不支持联网搜索，本次未联网回答。';
+  vi.mocked(streamChat).mockImplementationOnce(async (request, emit) => {
+    emit({ id: request.id, type: 'profile-preview', preview: { name: '不可靠的姓名' } });
+    return { ok: true, usage: null, sources: [], answerText: '已收到本轮请求。', profileWarning, warning };
+  });
+  await usePreparation.getState().send('请整理姓名');
+  const reply = usePreparation.getState().messages.at(-1)!;
+  expect(reply).toMatchObject({ status: 'completed', content: '已收到本轮请求。', changes: {}, profileWarning });
+  expect(reply.profilePreview).toBeUndefined();
+  expect(reply.error).toBeUndefined();
+  expect(usePreparation.getState().error).toBe(warning);
+  expect(usePreparation.getState().updateInfo({}, reply.id)).toBe(false);
+  expect(usePreparation.getState().info).toEqual(base);
+});
+
+it('retains a background answer profile warning across conversation navigation and durable reload', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const state = usePreparation.getState;
+  usePreparation.setState({ chatsReady: false });
+  await state().restoreChats();
+  const ready = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Awaited<ReturnType<typeof streamChat>>>();
+  vi.mocked(streamChat).mockImplementationOnce(() => { ready.resolve(); return result.promise; });
+  const sending = state().send('请整理合成资料');
+  await ready.promise;
+  const owner = state().activeConversation!;
+  state().reset(true);
+  usePreparation.setState(value => ({ conversations: [...value.conversations, { id: 'other', title: '其他', messages: [] }] }));
+  state().selectConversation('other');
+  result.resolve({ ok: true, usage: null, sources: [], answerText: '已收到正文。', profileWarning });
+  await sending;
+  expect(state().error).toBeNull();
+  expect(state().messages).toEqual([]);
+  expect(state().conversations.find(item => item.id === owner)?.messages.at(-1))
+    .toMatchObject({ status: 'completed', content: '已收到正文。', profileWarning });
+  state().selectConversation(owner);
+  expect(state().messages.at(-1)?.profileWarning).toBe(profileWarning);
+  expect(state().error).toBeNull();
+  expect(await state().flushChats()).toBe(true);
+  const saved = await localChats.read();
+  expect(saved?.conversations.find(item => item.id === owner)?.messages.at(-1)?.profileWarning).toBe(profileWarning);
+  usePreparation.setState({ chatsReady: false, conversations: [], activeConversation: null, messages: [], error: null });
+  await state().restoreChats();
+  expect(state().messages.at(-1)).toMatchObject({ status: 'completed', profileWarning });
+  expect(state().info).toEqual(base);
+  expect(await state().flushChats()).toBe(true);
+  usePreparation.setState({ chatsReady: false });
+});
+
+it('does not attach a late profile warning after the answer has been stopped', async () => {
+  usePreparation.setState({ chatsReady: false });
+  const ready = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Awaited<ReturnType<typeof streamChat>>>();
+  vi.mocked(streamChat).mockImplementationOnce((_request, emit) => {
+    emit({ id: _request.id, type: 'delta', text: '已经收到的正文' });
+    ready.resolve();
+    return result.promise;
+  });
+  const sending = usePreparation.getState().send('整理合成资料');
+  await ready.promise;
+  usePreparation.getState().stop();
+  result.resolve({ ok: true, usage: null, sources: [], answerText: '迟到正文', profileWarning });
+  await sending;
+  const reply = usePreparation.getState().messages.at(-1)!;
+  expect(reply).toMatchObject({ status: 'stopped', content: '已经收到的正文' });
+  expect(reply.profileWarning).toBeUndefined();
+  expect(reply.error).toBeUndefined();
+  expect(usePreparation.getState().info).toEqual(base);
+});
 
 it.each([
   ['Google 搜索额度已用完，本次未联网回答。', null],

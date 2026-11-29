@@ -98,11 +98,11 @@ try {
     ? button.locator('.button-morph-idle svg').getAttribute('data-sf-symbol')
     : button.locator('.button-morph-idle svg path').getAttribute('d');
   const original = await protectionIcon(protectedButton);
-  if (process.platform === 'darwin') await assertSystemSymbol(protectedButton.locator('.button-morph-idle'), 'EyeOff', 'eye.slash', 20);
+  if (process.platform === 'darwin') await assertSystemSymbol(protectedButton.locator('.button-morph-idle'), 'EyeOff', 'eye.slash', 16);
   await showInterviewWindow(floating);
   const unprotected = await protectionIcon(visibleButton);
   assert.notEqual(unprotected, original);
-  if (process.platform === 'darwin') await assertSystemSymbol(visibleButton.locator('.button-morph-idle'), 'Eye', 'eye', 20);
+  if (process.platform === 'darwin') await assertSystemSymbol(visibleButton.locator('.button-morph-idle'), 'Eye', 'eye', 16);
   await visibleButton.click();
   assert.equal(await protectionIcon(protectedButton), original);
   await floating.emulateMedia({ reducedMotion: 'no-preference' });
@@ -262,7 +262,7 @@ try {
     throw Error('Recording did not start or synchronize: ' + JSON.stringify(media), { cause });
   });
   const locate = player.getByRole('button', { name: '定位到当前位置' });
-  if (process.platform === 'darwin') await assertSystemSymbol(locate, 'Locate', 'scope', 18);
+  if (process.platform === 'darwin') await assertSystemSymbol(locate, 'Locate', 'scope', 16);
   const rows = main.locator('.record-transcript-row');
   const tints = await main.evaluate(() => {
     const probe = document.createElement('span');

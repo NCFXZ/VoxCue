@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { availableParallelism, constants, setPriority } from 'node:os';
 import path from 'node:path';
 import { BoundedLineDecoder } from './buffer';
-import { QwenLegacyEndpoint, loadEndpointModel } from './qwenLegacyEndpoint';
+import { QwenLegacyEndpoint } from './qwenLegacyEndpoint';
+import { loadEndpointModel } from './models';
 import type {
   AudioSource,
   SpeechEvent,

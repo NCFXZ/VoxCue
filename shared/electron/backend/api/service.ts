@@ -247,12 +247,12 @@ export function createApiChatService(
           const response = await requestResponse(fetcher, url, init, deadline);
           checkApiResponse(response);
           // Same model and context without tools: ask only whether the shown answer proposes changes.
-          const requestStructure = async (answerText: string) => {
+          const requestStructure = async (answerText: string, limit: AbortSignal) => {
             const followUp = { ...attempt, turns: [...attempt.turns,
               { role: 'assistant' as const, content: answerText },
               { role: 'user' as const, content: deepSeekStructureRequest }] };
-            const structureBody = await messagesBody(followUp, model, deadline, false, false, true);
-            const structure = await requestResponse(fetcher, deepseekApi.endpoint, { ...init, body: structureBody }, deadline);
+            const structureBody = await messagesBody(followUp, model, limit, false, false, true);
+            const structure = await requestResponse(fetcher, deepseekApi.endpoint, { ...init, body: structureBody }, limit);
             checkApiResponse(structure);
             return structure;
           };

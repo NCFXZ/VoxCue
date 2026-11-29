@@ -216,6 +216,42 @@ beforeEach(() => {
 const field = { x: 220, y: 180, height: 36, width: 280, dark: true };
 const dialogId = '11111111-2222-4333-8444-555555555555';
 describe('API key IPC boundary', () => {
+  it.each(['save', 'cancel', 'abort', 'owner-change'] as const)(
+    'publishes only the active native submission before validation (%s)', async mode => {
+      const sender = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn() });
+      const owner = { sender, senderFrame: sender.mainFrame };
+      const key = Promise.withResolvers<string | null>();
+      const validating = Promise.withResolvers<void>();
+      const verified = Promise.withResolvers<void>();
+      const api = { list: vi.fn(), remove: vi.fn(), balance: vi.fn(),
+        configure: vi.fn(async (_config, prompt, _check, signal: AbortSignal) => {
+          const value = await prompt(signal);
+          if (value === null || signal.aborted) return false;
+          validating.resolve();
+          await verified.promise;
+          return true;
+        }),
+      };
+      let current = api;
+      registerApiConnectionIpc({ requireMain: () => {}, current: () => current, checkChange: () => {},
+        prompt: () => key.promise, control: vi.fn(), open: vi.fn() });
+      const pending = bridge.handlers.get('api-keys:configure')!(owner, { provider: 'openai' }, dialogId, field);
+      if (mode === 'owner-change') current = { ...api };
+      if (mode === 'abort') sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      key.resolve(mode === 'cancel' ? null : 'synthetic-native-key');
+      if (mode === 'save') {
+        await validating.promise;
+        expect(sender.send).toHaveBeenCalledExactlyOnceWith('api-keys:submitted', dialogId);
+        verified.resolve();
+        await expect(pending).resolves.toBe(true);
+      } else {
+        if (mode === 'owner-change') await expect(pending).rejects.toThrow('账号已变化');
+        else await expect(pending).resolves.toBe(false);
+        expect(sender.send).not.toHaveBeenCalled();
+      }
+      expect(JSON.stringify(sender.send.mock.calls)).not.toContain('synthetic-native-key');
+    },
+  );
   it.each(['navigation', 'destroyed', 'render-process-gone'])('keeps a prompt across subframes and same-document changes until %s', async ending => {
     const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
     const configure = vi.fn((_config, _prompt, _check, signal: AbortSignal) =>
@@ -242,6 +278,275 @@ describe('API key IPC boundary', () => {
     expect(sender.listenerCount('did-start-navigation')).toBe(0);
     expect(sender.listenerCount('destroyed')).toBe(0);
     expect(sender.listenerCount('render-process-gone')).toBe(0);
+  });
+  it('binds server drafts to the open token prompt and validates server ids', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const owner = { sender, senderFrame: sender.mainFrame };
+    let release!: () => void;
+    const configure = vi.fn((_kind, draft: () => unknown, _prompt, check: () => void) =>
+      new Promise((resolve) => { release = () => { check(); resolve(draft()); }; }));
+    const servers = { list: vi.fn(async () => ({ servers: [], selected: null })), configure, clearToken: vi.fn(), remove: vi.fn(async () => {}), select: vi.fn(async () => {}), status: vi.fn(async () => ({ reachable: true })) };
+    const checkServerChange = vi.fn();
+    const profile = { list: vi.fn(), configure: vi.fn(), remove: vi.fn(), balance: vi.fn() };
+    registerApiConnectionIpc({
+      requireMain(event) {
+        if (!Object.is(event.sender, sender)) throw Error('Main only');
+      },
+      current: () => profile,
+      checkChange: () => {}, prompt: vi.fn(), control: vi.fn(), open: vi.fn(),
+      servers: () => servers, checkServerChange, promptToken: vi.fn(),
+    });
+    const handler = (name: string) => async (...args: unknown[]) => bridge.handlers.get('servers:' + name)!(...args);
+    await expect(handler('configure')(owner, 'other', dialogId, field)).rejects.toThrow('Invalid server');
+    const pending = handler('configure')(owner, 'model', dialogId, field);
+    const draft = { id: dialogId, kind: 'model', name: '合成', url: 'http://127.0.0.1:1/v1', allowProfileChanges: false };
+    await handler('draft')(owner, '99999999-2222-4333-8444-555555555555', { ignored: true });
+    await expect(handler('draft')({ sender: {}, senderFrame: {} }, dialogId, draft)).rejects.toThrow('Main only');
+    await handler('draft')(owner, dialogId, draft);
+    release();
+    await expect(pending).resolves.toEqual(draft);
+    expect(checkServerChange).toHaveBeenLastCalledWith({ kind: 'model', id: dialogId }, false);
+    await expect(handler('remove')(owner, '../escape')).rejects.toThrow('Invalid server');
+    await expect(handler('status')(owner, 42)).rejects.toThrow('Invalid server');
+    await handler('select')(owner, dialogId);
+    expect(checkServerChange).toHaveBeenLastCalledWith(dialogId, false);
+    expect(servers.select).toHaveBeenCalledWith(dialogId);
+  });
+  it('keeps the submitted server guard target when its draft changes during verification', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn() });
+    const owner = { sender, senderFrame: sender.mainFrame };
+    const token = Promise.withResolvers<string | null>();
+    const submitted = Promise.withResolvers<void>();
+    const verified = Promise.withResolvers<void>();
+    const servers = {
+      configure: vi.fn(async (_kind, draft, prompt, check, signal) => {
+        await prompt(signal);
+        const input = draft();
+        submitted.resolve();
+        await verified.promise;
+        check();
+        return input;
+      }),
+    };
+    const profile = {};
+    const checkServerChange = vi.fn();
+    registerApiConnectionIpc({
+      requireMain: () => {}, current: () => profile, servers: () => servers,
+      checkServerChange, promptToken: () => token.promise,
+      checkChange: vi.fn(), prompt: vi.fn(), control: vi.fn(), open: vi.fn(),
+    });
+    const input = { id: dialogId, kind: 'model', name: '合成', url: 'http://127.0.0.1:1/v1', allowProfileChanges: false };
+    const pending = bridge.handlers.get('servers:configure')!(owner, 'model', dialogId, field);
+    await bridge.handlers.get('servers:draft')!(owner, dialogId, input);
+    token.resolve('synthetic-token');
+    await submitted.promise;
+    expect(sender.send).toHaveBeenCalledExactlyOnceWith('api-keys:submitted', dialogId);
+    await bridge.handlers.get('servers:draft')!(owner, dialogId, { ...input, id: '99999999-2222-4333-8444-555555555555', allowProfileChanges: true });
+    verified.resolve();
+    await expect(pending).resolves.toEqual(input);
+    expect(checkServerChange).toHaveBeenLastCalledWith({ kind: 'model', id: dialogId }, false);
+  });
+  it('uses the stored server kind for removal and rejects an owner change during lookup', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {} });
+    const owner = { sender, senderFrame: sender.mainFrame };
+    const profile = { list: vi.fn(), configure: vi.fn(), remove: vi.fn(), balance: vi.fn() };
+    let current = profile;
+    const saved = { id: dialogId, kind: 'speech' as const, name: '合成语音', url: 'ws://127.0.0.1:1', hasToken: false };
+    const servers = {
+      list: vi.fn(async () => ({ selected: null, servers: [saved] })), configure: vi.fn(), clearToken: vi.fn(),
+      remove: vi.fn(async () => {}), select: vi.fn(), status: vi.fn(),
+    };
+    let interview = true;
+    const checkServerChange = vi.fn((target) => {
+      if (interview && target.kind === 'speech') throw Error('请在面试结束后更改语音服务器。');
+    });
+    registerApiConnectionIpc({
+      requireMain: () => {}, current: () => current, checkChange: () => {},
+      prompt: vi.fn(), control: vi.fn(), open: vi.fn(),
+      servers: () => servers, checkServerChange, promptToken: vi.fn(),
+    });
+    const remove = () => bridge.handlers.get('servers:remove')!(owner, dialogId);
+    await expect(remove()).rejects.toThrow('面试结束');
+    expect(checkServerChange).toHaveBeenLastCalledWith({ kind: 'speech', id: dialogId }, true);
+    expect(servers.remove).not.toHaveBeenCalled();
+    interview = false;
+    await remove();
+    expect(servers.remove).toHaveBeenCalledOnce();
+    servers.remove.mockClear();
+    servers.list.mockImplementationOnce(async () => {
+      current = { ...profile };
+      return { selected: null, servers: [saved] };
+    });
+    await expect(remove()).rejects.toThrow('账号已变化');
+    expect(servers.remove).not.toHaveBeenCalled();
+  });
+  it('clears a token only for the owning main frame and rechecks its stored kind and profile after lookup', async () => {
+    const sender = { mainFrame: {} };
+    const owner = { sender, senderFrame: sender.mainFrame };
+    let api = {};
+    let kind: 'model' | 'speech' = 'speech';
+    let lookup = Promise.resolve();
+    const save = vi.fn();
+    const servers = {
+      clearToken: vi.fn(async (_id: string, check: (kind: 'model' | 'speech') => void) => {
+        await lookup;
+        check(kind);
+        save();
+      }),
+    };
+    let currentServers = servers;
+    let interview = true;
+    const checkServerChange = vi.fn((target) => {
+      if (interview && target.kind === 'speech') throw Error('请在面试结束后更改语音服务器。');
+    });
+    const promptToken = vi.fn();
+    registerApiConnectionIpc({
+      requireMain(event) { if (event.sender !== sender) throw Error('Main only'); },
+      current: () => api, servers: () => currentServers, checkServerChange, promptToken,
+      checkChange: vi.fn(), prompt: vi.fn(), control: vi.fn(), open: vi.fn(),
+    });
+    const clear = (...args: unknown[]) => Promise.resolve().then(() => bridge.handlers.get('servers:clear-token')!(...args));
+    for (const args of [
+      [owner, '../escape'], [owner, 42], [owner, { id: dialogId }], [owner, dialogId, 'extra'],
+      [{ sender, senderFrame: {} }, dialogId], [{ sender: {}, senderFrame: {} }, dialogId],
+    ]) await expect(clear(...args)).rejects.toThrow();
+    expect(servers.clearToken).not.toHaveBeenCalled();
+    await expect(clear(owner, dialogId)).rejects.toThrow('面试结束');
+    expect(checkServerChange).toHaveBeenLastCalledWith({ kind: 'speech', id: dialogId }, false);
+    expect(save).not.toHaveBeenCalled();
+    interview = false;
+    await clear(owner, dialogId);
+    expect(save).toHaveBeenCalledOnce();
+    kind = 'model';
+    await clear(owner, dialogId);
+    expect(checkServerChange).toHaveBeenLastCalledWith({ kind: 'model', id: dialogId }, false);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(promptToken).not.toHaveBeenCalled();
+    for (const change of ['account', 'servers'] as const) {
+      save.mockClear();
+      const waiting = Promise.withResolvers<void>();
+      lookup = waiting.promise;
+      const pending = clear(owner, dialogId);
+      await vi.waitFor(() => expect(servers.clearToken).toHaveBeenCalledTimes(change === 'account' ? 4 : 5));
+      if (change === 'account') api = {};
+      else currentServers = { ...servers };
+      waiting.resolve();
+      await expect(pending).rejects.toThrow('账号已变化');
+      expect(save).not.toHaveBeenCalled();
+    }
+  });
+  it('passes only opaque RGB field colors to the native prompt and validates layout updates', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn() });
+    const owner = { sender, senderFrame: sender.mainFrame };
+    const waiting = Promise.withResolvers<string | null>();
+    const prompt = vi.fn((..._args: unknown[]) => waiting.promise);
+    const api = {
+      list: vi.fn(), remove: vi.fn(), balance: vi.fn(),
+      configure: vi.fn(async (_config, request) => { await request(new AbortController().signal); return false; }),
+    };
+    const control = vi.fn();
+    registerApiConnectionIpc({
+      requireMain: () => {}, current: () => api, checkChange: () => {}, prompt, control, open: vi.fn(),
+    });
+    const configure = bridge.handlers.get('api-keys:configure')!;
+    const update = bridge.handlers.get('api-keys:control')!;
+    for (const invalid of [
+      { ...field, background: '#fff' }, { ...field, foreground: 'rgb(1,2,3)' },
+      { ...field, background: '#12345678' }, { ...field, foreground: 123 },
+      { ...field, background: '#123456\nfocus' }, { ...field, extra: true },
+      { ...field, focus: 'false' }, { ...field, focus: 0 }, { ...field, focus: null },
+    ]) {
+      await expect(configure(owner, { provider: 'openai' }, dialogId, invalid)).rejects.toThrow('Invalid input field');
+    }
+    const colored = { ...field, background: '#23282c', foreground: '#e7ebed', focus: false };
+    const pending = configure(owner, { provider: 'openai' }, dialogId, colored);
+    expect(prompt).toHaveBeenCalledWith('openai', expect.any(AbortSignal), colored, expect.any(Function), expect.any(Function));
+    const focused = prompt.mock.calls[0][4] as () => void;
+    focused();
+    expect(sender.send).toHaveBeenCalledWith('api-keys:focus', dialogId);
+    await update(owner, dialogId, { action: 'layout', field: colored });
+    expect(control).toHaveBeenLastCalledWith({ action: 'layout', field: colored });
+    await update(owner, dialogId, { action: 'blur' });
+    expect(control).toHaveBeenLastCalledWith({ action: 'blur' });
+    expect(() => update(owner, dialogId, { action: 'blur', value: 'not-allowed' })).toThrow('Invalid input action');
+    expect(() => update(owner, dialogId, { action: 'layout', field: { ...colored, foreground: 'transparent' } }))
+      .toThrow('Invalid input field');
+    waiting.resolve(null);
+    await expect(pending).resolves.toBe(false);
+    focused();
+    expect(sender.send).toHaveBeenCalledOnce();
+  });
+  it('opens only fixed speech provider consoles from the main frame', async () => {
+    const sender = { mainFrame: {} };
+    const owner = { sender, senderFrame: sender.mainFrame };
+    const open = vi.fn(async () => {});
+    registerApiConnectionIpc({
+      requireMain(event) { if (event.sender !== sender) throw Error('Unauthorized window'); },
+      current: vi.fn(), checkChange: vi.fn(), prompt: vi.fn(), control: vi.fn(), open,
+    });
+    const invoke = (...args: unknown[]) => Promise.resolve().then(() => bridge.handlers.get('speech-keys:open')!(...args));
+    const links = {
+      openai: ['https://platform.openai.com/api-keys', 'https://platform.openai.com/settings/organization/billing/overview'],
+      aliyun: ['https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key', 'https://usercenter2.aliyun.com/finance/expense-report/expense-detail'],
+      volcengine: ['https://console.volcengine.com/speech/new/setting/apikeys?projectName=default', 'https://console.volcengine.com/finance/bill/detail'],
+    };
+    for (const [provider, destinations] of Object.entries(links)) {
+      await invoke(owner, provider, 'keys');
+      expect(open).toHaveBeenLastCalledWith(destinations[0]);
+      await invoke(owner, provider, 'billing');
+      expect(open).toHaveBeenLastCalledWith(destinations[1]);
+    }
+    await invoke(owner, 'aliyun', 'keys', 'singapore');
+    expect(open).toHaveBeenLastCalledWith('https://bailian.console.aliyun.com/ap-southeast-1/model/settings/api-key');
+    open.mockClear();
+    for (const args of [
+      [owner, 'other', 'keys'], [owner, 'openai', 'https://example.test'],
+      [owner, 'openai', 'keys', {}], [{ sender, senderFrame: {} }, 'openai', 'keys'],
+      [owner, 'openai', 'keys', 'singapore'], [owner, 'aliyun', 'keys', 'unknown'],
+      [owner, 'aliyun', 'keys', 'singapore', 'extra'],
+      [{ sender: {}, senderFrame: {} }, 'openai', 'keys'],
+    ]) await expect(invoke(...args)).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  });
+  it('binds speech key and local usage operations to a preset region and the current profile', async () => {
+    const sender = Object.assign(new EventEmitter(), { mainFrame: {}, send: vi.fn() });
+    const owner = { sender, senderFrame: sender.mainFrame };
+    let api = {};
+    const list = vi.fn(async () => ['aliyun']), remove = vi.fn(async () => {});
+    const configure = vi.fn(async (_provider, prompt, check, signal, _region) => { await prompt(signal); check(); return true; });
+    const check = vi.fn(), prompt = vi.fn(async () => 'synthetic-key');
+    const usage = vi.fn(async () => ({ requests: 2, audioMs: 3000 }));
+    registerApiConnectionIpc({ requireMain(event) { if (event.sender !== sender) throw Error('Unauthorized window'); },
+      current: () => api, checkChange: vi.fn(), prompt: vi.fn(), control: vi.fn(), open: vi.fn(),
+      speechKeys: () => ({ list, remove, configure }), checkSpeechKeyChange: check, promptSpeechKey: prompt, speechUsage: usage,
+    });
+    const invoke = (name: string, ...args: unknown[]) => Promise.resolve().then(() => bridge.handlers.get('speech-keys:' + name)!(...args));
+    await invoke('list', owner);
+    expect(list).toHaveBeenLastCalledWith('beijing');
+    await invoke('list', owner, 'singapore');
+    expect(list).toHaveBeenLastCalledWith('singapore');
+    await expect(invoke('configure', owner, 'aliyun', dialogId, field, 'singapore')).resolves.toBe(true);
+    expect(sender.send).toHaveBeenCalledExactlyOnceWith('api-keys:submitted', dialogId);
+    expect(configure.mock.calls[0][4]).toBe('singapore');
+    expect(check).toHaveBeenCalledWith('aliyun', false);
+    await invoke('remove', owner, 'aliyun', 'singapore');
+    expect(remove).toHaveBeenLastCalledWith('aliyun', 'singapore');
+    await expect(invoke('usage', owner, 'aliyun')).resolves.toEqual({ requests: 2, audioMs: 3000 });
+    expect(usage).toHaveBeenLastCalledWith('aliyun', 'beijing');
+    for (const args of [
+      ['usage', owner, 'aliyun', 'unknown'], ['usage', owner, 'openai', 'beijing'],
+      ['usage', owner, 'other'], ['usage', owner, 'aliyun', 'singapore', 'extra'],
+      ['usage', { sender, senderFrame: {} }, 'aliyun'], ['usage', { sender: {}, senderFrame: {} }, 'aliyun'],
+      ['configure', owner, 'aliyun', dialogId, field, {}], ['remove', owner, 'volcengine', 'singapore'],
+      ['list', owner, {}], ['list', owner, 'beijing', 'extra'],
+    ] as const) await expect(invoke(args[0], ...args.slice(1))).rejects.toThrow();
+    const pending = Promise.withResolvers<{ requests: number; audioMs: number }>();
+    usage.mockImplementationOnce(() => pending.promise);
+    const stale = invoke('usage', owner, 'aliyun', 'singapore');
+    await Promise.resolve();
+    api = {};
+    pending.resolve({ requests: 1, audioMs: 1000 });
+    await expect(stale).rejects.toThrow('账号已变化');
   });
   it('allows only the main window’s main frame, connection metadata and preset provider links', async () => {
     const main = { mainFrame: {}, on: vi.fn(), once: vi.fn(), off: vi.fn() };
@@ -274,7 +579,7 @@ describe('API key IPC boundary', () => {
       balance: ['deepseek'],
       open: ['openai', 'keys'],
     };
-    expect(Object.keys(bridge.api!.apiConnections).sort()).toEqual([...Object.keys(operations), 'onTab'].sort());
+    expect(Object.keys(bridge.api!.apiConnections).sort()).toEqual([...Object.keys(operations), 'onTab', 'onFocus', 'onSubmitted'].sort());
     const call = async (op: string, event: unknown, ...args: unknown[]) =>
       bridge.handlers.get('api-keys:' + op)!(event, ...args);
     for (const [op, args] of Object.entries(operations)) {
@@ -1294,6 +1599,8 @@ describe('受控 preload 契约', () => {
       [
         ...calls.map(([method]) => method),
         'apiConnections',
+        'servers',
+        'speechKeys',
         'windowAction',
         'platform',
         'systemLanguage',
@@ -1323,9 +1630,43 @@ describe('受控 preload 契约', () => {
         'onRemoteCommand',
       ].sort(),
     );
-    expect(Object.keys(api.apiConnections).sort()).toEqual(['balance', 'configure', 'control', 'list', 'onTab', 'open', 'remove']);
+    expect(Object.keys(api.apiConnections).sort()).toEqual(['balance', 'configure', 'control', 'list', 'onFocus', 'onSubmitted', 'onTab', 'open', 'remove']);
+    const focused = vi.fn();
+    const stopFocus = api.apiConnections.onFocus(focused);
+    bridge.listeners.get('api-keys:focus')!({}, dialogId);
+    expect(focused).toHaveBeenCalledWith(dialogId);
+    stopFocus();
+    expect(bridge.listeners.has('api-keys:focus')).toBe(false);
+    const submitted = vi.fn();
+    const stopSubmitted = api.apiConnections.onSubmitted(submitted);
+    bridge.listeners.get('api-keys:submitted')!({}, dialogId);
+    expect(submitted).toHaveBeenCalledWith(dialogId);
+    stopSubmitted();
+    expect(bridge.listeners.has('api-keys:submitted')).toBe(false);
     await api.apiConnections.configure({ provider: 'deepseek' }, dialogId, field);
     expect(bridge.invoke).toHaveBeenLastCalledWith('api-keys:configure', { provider: 'deepseek' }, dialogId, field);
+    expect(Object.keys(api.servers).sort()).toEqual(['clearToken', 'configure', 'draft', 'list', 'remove', 'select', 'status']);
+    await api.servers.clearToken(dialogId);
+    expect(bridge.invoke).toHaveBeenLastCalledWith('servers:clear-token', dialogId);
+    expect(Object.keys(api.speechKeys).sort()).toEqual(['configure', 'list', 'open', 'remove', 'usage']);
+    await api.speechKeys.configure('aliyun', dialogId, field);
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:configure', 'aliyun', dialogId, field);
+    await api.speechKeys.open('volcengine', 'billing');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:open', 'volcengine', 'billing');
+    await api.speechKeys.list('singapore');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:list', 'singapore');
+    await api.speechKeys.configure('aliyun', dialogId, field, 'singapore');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:configure', 'aliyun', dialogId, field, 'singapore');
+    await api.speechKeys.remove('aliyun', 'singapore');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:remove', 'aliyun', 'singapore');
+    await api.speechKeys.open('aliyun', 'keys', 'singapore');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:open', 'aliyun', 'keys', 'singapore');
+    await api.speechKeys.usage('aliyun', 'singapore');
+    expect(bridge.invoke).toHaveBeenLastCalledWith('speech-keys:usage', 'aliyun', 'singapore');
+    await api.servers.configure('speech', dialogId, field);
+    expect(bridge.invoke).toHaveBeenLastCalledWith('servers:configure', 'speech', dialogId, field);
+    await api.servers.draft(dialogId, { kind: 'speech', name: '合成', url: 'https://asr.example.test', protocol: 'sentence' });
+    expect(bridge.invoke).toHaveBeenLastCalledWith('servers:draft', dialogId, { kind: 'speech', name: '合成', url: 'https://asr.example.test', protocol: 'sentence' });
     for (const service of ['chatgpt', 'copilot', 'deepseek', 'demo', 'startup'] as const) {
       await api.authSession(service);
       expect(bridge.invoke).toHaveBeenLastCalledWith('auth:session', service);

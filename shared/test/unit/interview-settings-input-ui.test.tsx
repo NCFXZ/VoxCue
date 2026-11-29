@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
+import { defaultSpeechApiModel } from '../../electron/contracts/speechApi';
 const current = vi.hoisted(() => ({
   inputMode: 'remote' as 'remote' | 'transcription',
   muted: false,
@@ -49,6 +50,7 @@ vi.mock('../../src/components/useAudioDevices', () => ({
 vi.mock('../../src/stores/components', () => ({ useComponentReady: () => true }));
 import { InterviewSettingsPanel } from '../../src/components/InterviewSettingsPanel';
 import { InterviewAudioRecovery } from '../../src/components/InterviewAudioRecovery';
+import { SpeechModelSettings } from '../../src/components/SpeechModelSettings';
 beforeEach(() => {
   current.inputMode = 'remote';
   current.muted = false;
@@ -61,6 +63,15 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 const render = () => renderToStaticMarkup(<InterviewSettingsPanel onClose={() => {}} />);
+it('shows the live OpenAI speech selection through the existing model settings', () => {
+  const html=renderToStaticMarkup(<SpeechModelSettings options={{ sources: ['system'], speechModel: 'api',
+    speechProvider: 'openai', speechApiModel: defaultSpeechApiModel('openai') }} onChange={vi.fn()} />);
+  expect(html).toContain('aria-label="语音识别模型"');
+  expect(html).toContain('gpt-live-transcribe · OpenAI API');
+  expect(html).toContain('音频将发送至 OpenAI API 识别。');
+  expect(html).not.toContain('gpt-4o-mini-transcribe');
+  expect(html).not.toContain('aria-label="语音推理设备"');
+});
 it('renders both actions with the loading message before the worker acknowledges the request', () => {
   current.requesting = true;
   for (const html of [render(), renderToStaticMarkup(<InterviewAudioRecovery onSettings={() => {}} />)]) {

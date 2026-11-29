@@ -218,7 +218,7 @@ export function ModelReasoningControl(selection: ModelProps) {
                   >
                     <span className="model-name">{t(item.label)}</span>
                     <Menu.ItemIndicator className="model-check dropdown-check">
-                      <Check size={15} />
+                      <Check size={14} />
                     </Menu.ItemIndicator>
                   </Menu.RadioItem>
                 ))}

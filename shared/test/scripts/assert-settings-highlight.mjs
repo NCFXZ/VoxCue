@@ -126,9 +126,7 @@ export async function assertSettingsHighlight(row, { keyboard = false } = {}) {
         scopeBounds.right - bounds.right + parseFloat(style.borderRightWidth) + parseFloat(skin.right),
       ],
       separateHeadingGap,
-      bottomExtension: row.matches('.speech-controls > .remote-connection-settings')
-        ? parseFloat(getComputedStyle(row.parentElement).rowGap)
-        : row.matches('.speech-device-grid') ? 10 : 0,
+      bottomExtension: row.matches('.speech-device-grid') ? 10 : 0,
       dark: document.documentElement.classList.contains('dark'),
       height: parseFloat(skin.height),
       rowHeight: row.clientHeight,

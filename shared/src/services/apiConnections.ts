@@ -19,6 +19,8 @@ export const apiConnections = {
     desktop().apiConnections.control(requestId, command),
   onTab: (callback: (requestId: string, backwards: boolean) => void) =>
     desktop().apiConnections.onTab(callback),
+  onFocus: (callback: (requestId: string) => void) => desktop().apiConnections.onFocus(callback),
+  onSubmitted: (callback: (requestId: string) => void) => desktop().apiConnections.onSubmitted(callback),
   remove: (provider: ApiProvider) => desktop().apiConnections.remove(provider),
   balance: (provider: ApiProvider) => desktop().apiConnections.balance(provider),
   open: (provider: ApiProvider, destination: 'keys' | 'billing') =>

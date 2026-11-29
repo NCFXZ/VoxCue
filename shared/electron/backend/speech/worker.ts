@@ -91,6 +91,7 @@ parentPort!.on('message', (m) => {
             inferenceDevice: m.inferenceDevice,
             runtimeFile: m.runtimeFile,
             legacyModels: m.legacyModels,
+            server: m.server,
           },
           m.sources ?? [],
         );

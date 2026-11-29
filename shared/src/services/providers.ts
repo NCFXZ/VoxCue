@@ -20,6 +20,8 @@ export function providerInfo(value?: ModelProvider | string): ModelProvider {
     const provider = apiProviders[value];
     return { id: value, name: t(provider.name), dataRecipient: t(provider.recipient) };
   }
+  if (value === 'self-hosted')
+    return { id: value, name: t('自建服务器'), dataRecipient: t('自建服务器') };
   if (value === 'mock')
     return { id: 'mock', name: t('未连接服务'), dataRecipient: t('模型服务提供商') };
   if (typeof value === 'string' && value !== 'unknown' && value.trim() && value.length <= 120)

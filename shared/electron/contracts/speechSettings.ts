@@ -5,7 +5,8 @@ import type {
   InterviewInputState,
   AudioSource,
 } from './speech';
-import { componentPresentation } from './components';
+import { componentPresentation, type ComponentState } from './components';
+import { resolveSpeechApiRegion } from './speechApi';
 
 export function cudaUnavailableMessage(hardware: SpeechHardware) {
   switch (hardware.reason) {
@@ -26,6 +27,8 @@ export const speechSwitchCancelled = '语音切换已取消，仍使用原配置
 export const speechModelLabels = {
   paraformer: componentPresentation.speech.label,
   qwen: componentPresentation.qwen.label,
+  server: '自建服务器',
+  api: '语音 API',
 } as const;
 export const unsupportedSpeechCpu = `${speechModelLabels.qwen}需要支持 AVX2 和 FMA 的处理器，请改用${speechModelLabels.paraformer}。`;
 export const speechCpuWarning = `${componentPresentation.qwen.label}使用 CPU 时，转写可能出现明显延迟。`;
@@ -36,10 +39,28 @@ export function speechSelection(options: SpeechOptions) {
     speechModel,
     inferenceDevice:
       speechModel === 'qwen' ? (options.inferenceDevice ?? 'cuda') : ('cpu' as const),
+    ...(speechModel === 'server' ? { speechServer: options.speechServer } : {}),
+    ...(speechModel === 'api' ? { speechProvider: options.speechProvider, speechApiModel: options.speechApiModel,
+      ...(options.speechProvider === 'aliyun' ? { speechApiRegion: resolveSpeechApiRegion('aliyun', options.speechApiRegion) } : {}) } : {}),
   };
 }
 
+/** Leave remote recognition using an installed local model when one is available. */
+export function localSpeechOptions(options: SpeechOptions, state?: ComponentState | null): SpeechOptions {
+  const { speechServer: _, speechProvider: __, speechApiModel: ___, speechApiRegion: ____, ...local } = options;
+  const ready = (id: 'speech' | 'qwen') => state?.items.some(item => item.id === id && item.phase === 'ready');
+  const qwen = ready('qwen') && (options.speechModel === 'qwen' || !ready('speech'));
+  return { ...local, speechModel: qwen ? 'qwen' : 'paraformer',
+    inferenceDevice: qwen && options.speechModel === 'qwen' ? options.inferenceDevice ?? 'cpu' : 'cpu' };
+}
+
+/** Recognition that leaves this computer: a self-hosted server or a cloud API. */
+export function remoteSpeech(options: Pick<SpeechOptions, 'speechModel'>) {
+  return options.speechModel === 'server' || options.speechModel === 'api';
+}
+
 export function speechComponent(options: SpeechOptions) {
+  if (remoteSpeech(options)) return undefined;
   return speechSelection(options).speechModel === 'qwen' ? ('qwen' as const) : ('speech' as const);
 }
 

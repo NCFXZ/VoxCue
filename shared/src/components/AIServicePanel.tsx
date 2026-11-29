@@ -11,7 +11,10 @@ import { SegmentedControl } from './ui/segmented-control';
 import { switchView } from './ui/switchView';
 import { UsagePanel } from './UsagePanel';
 import { ApiConnectionPanel } from './ApiConnectionPanel';
+import { SelfHostedServerPanel, type ServerUse } from './SelfHostedServerPanel';
+import { selfHostedServers } from '../services/selfHostedServers';
 import { providerInfo } from '../services/providers';
+import { startServiceModelSwitch } from '../services/serviceModelPreferences';
 import chatGPTIcon from '../assets/chatgpt.svg?inline';
 import copilotIcon from '../assets/copilot.svg?inline';
 import { LogIn, LogOut, Play, Square, X } from './icons';
@@ -39,6 +42,7 @@ function connectionText(notice: string) {
 const methods = [
   { value: 'account', label: '账号授权' },
   { value: 'api', label: 'API 密钥' },
+  { value: 'server', label: '自建服务器' },
 ] as const;
 const accountServices = [
   ['chatgpt', chatGPTIcon],
@@ -46,7 +50,7 @@ const accountServices = [
 ] as const;
 type ConnectionView = (typeof methods)[number]['value'];
 
-export function AIServicePanel() {
+export function AIServicePanel({ targetServerId }: { targetServerId?: string } = {}) {
   const auth = useAuth();
   const localMode = useCloudAccount((s) => s.state.localMode);
   const connected = auth.session?.mode !== 'demo' && auth.session?.mode;
@@ -58,8 +62,14 @@ export function AIServicePanel() {
   const label = useId();
   const content = useRef<HTMLDivElement>(null);
   const requested = useRef<ConnectionView | undefined>(undefined);
-  const initial = isApiProvider(connected) ? 'api' : 'account';
+  const initial = targetServerId ? 'server' : isApiProvider(connected) ? 'api' : connected === 'self-hosted' ? 'server' : 'account';
   const method = choice ?? initial;
+  useEffect(() => {
+    if (targetServerId) {
+      setChoice('server');
+      requested.current = 'server';
+    }
+  }, [targetServerId]);
   useEffect(() => {
     if (method !== 'account' || auth.waiting || !expanded || !expandedSaved) return;
     const state = useChatConnection.getState();
@@ -72,16 +82,36 @@ export function AIServicePanel() {
     if (auth.resolved || auth.startupChecked) setChoice((previous) => previous ?? initial);
   }, [auth.resolved, auth.startupChecked, initial]);
   const selectMethod = (next: ConnectionView) => {
-    if ((requested.current ?? method) === next) return;
+    const previous = requested.current ?? method;
+    if (previous === next) return;
     requested.current = next;
+    const order = (view: ConnectionView) => methods.findIndex((item) => item.value === view);
     switchView(
       content.current,
       () => setChoice(next),
-      next === 'api' ? 'forward' : 'back',
+      order(next) > order(previous) ? 'forward' : 'back',
       'independent',
     );
   };
   const notice = auth.connectionNotice || auth.error || auth.notice;
+  const serverUse: ServerUse = {
+    // The self-hosted session's user id is the selected server.
+    activeId: connected === 'self-hosted' ? auth.session?.user.id ?? null : null,
+    async enable(server) {
+      await selfHostedServers.select(server.id);
+      await auth.connect('self-hosted');
+      if (useAuth.getState().session?.mode === 'self-hosted')
+        void useChatConnection.getState().load(true, true);
+    },
+    disable: () => auth.disable(),
+    async saved(id) {
+      const current = useAuth.getState();
+      if (current.session?.mode !== 'self-hosted' || current.session.user.id !== id) return;
+      startServiceModelSwitch('self-hosted');
+      await current.connect('self-hosted');
+    },
+    locked: auth.waiting || auth.loading,
+  };
   return (
     <div className="ai-services-panel">
       <p className="settings-hint">
@@ -90,7 +120,7 @@ export function AIServicePanel() {
           : t('AI 服务独立授权，用于聊天与面试回答，不影响 VoxCue 主账号和云同步。')}
       </p>
       <div className="settings-entry">
-        <strong id={label}>{t('登录方式')}</strong>
+        <strong id={label}>{t('连接方式')}</strong>
         <SegmentedControl
           labelledBy={label}
           options={methods}
@@ -101,6 +131,8 @@ export function AIServicePanel() {
       <div ref={content}>
         {method === 'api' ? (
           <ApiConnectionPanel />
+        ) : method === 'server' ? (
+          <SelfHostedServerPanel kind="model" use={serverUse} targetServerId={targetServerId} />
         ) : accountServices.map(([service, icon]) => {
           const name = providerInfo(service).name;
           const active = connected === service;

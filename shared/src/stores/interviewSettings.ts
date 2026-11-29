@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import { defaultInterviewConfiguration } from '../services/speech';
-import type { InterviewConfiguration } from '../../electron/contracts/speech';
+import type { InterviewConfiguration, SpeechOptions } from '../../electron/contracts/speech';
 import { reasoningEfforts } from '../../electron/contracts/chat';
+import { isServerId } from '../../electron/contracts/selfHostedServers';
+import { normalizeSpeechApiModel, isSpeechApiProvider, isSpeechApiRegion, resolveSpeechApiRegion, type SpeechApiRegion } from '../../electron/contracts/speechApi';
 import type { ComponentState } from '../../electron/contracts/components';
 import type { InterviewInputMode } from '../services/interviewInput';
 import { rememberServiceModel, resolveServiceModel, serviceModelPreferenceKey } from '../services/serviceModelPreferences';
@@ -16,6 +18,47 @@ function readInputMode(): InterviewInputMode {
     return 'remote';
   }
 }
+// A saved remote choice is kept only while its id or provider model is still valid.
+function speechChoice(value: Record<string, unknown>): Pick<SpeechOptions, 'speechModel' | 'speechServer' | 'speechProvider' | 'speechApiModel' | 'speechApiRegion'> {
+  if (value.speechModel === 'qwen') return { speechModel: 'qwen' };
+  if (value.speechModel === 'server' && isServerId(value.speechServer))
+    return { speechModel: 'server', speechServer: value.speechServer };
+  if (value.speechModel === 'api' && isSpeechApiProvider(value.speechProvider)) {
+    const speechApiRegion = value.speechProvider === 'aliyun'
+      ? resolveSpeechApiRegion('aliyun', isSpeechApiRegion(value.speechApiRegion) ? value.speechApiRegion : undefined) : undefined;
+    const speechApiModel = normalizeSpeechApiModel(value.speechProvider, value.speechApiModel, speechApiRegion);
+    if (speechApiModel) return { speechModel: 'api', speechProvider: value.speechProvider, speechApiModel,
+      ...(speechApiRegion ? { speechApiRegion } : {}) };
+  }
+  return { speechModel: 'paraformer' };
+}
+function readAliyunRegion(): SpeechApiRegion {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(settingsKey);
+    const value = raw ? JSON.parse(raw) : {};
+    if (value.speechModel === 'api' && value.speechProvider === 'aliyun')
+      return isSpeechApiRegion(value.speechApiRegion) ? value.speechApiRegion : 'beijing';
+    return isSpeechApiRegion(value.aliyunRegion) ? value.aliyunRegion : 'beijing';
+  } catch { return 'beijing'; }
+}
+function saveSettings(configuration: InterviewConfiguration, aliyunRegion: SpeechApiRegion) {
+  localStorage.setItem(settingsKey, JSON.stringify({
+    ...(configuration.autoRecord ? { autoRecord: true } : {}),
+    microphoneEnabled: configuration.options.sources.includes('microphone'),
+    microphone: configuration.options.microphone,
+    system: configuration.options.system,
+    speechModel: configuration.options.speechModel ?? 'paraformer',
+    speechServer: configuration.options.speechServer,
+    speechProvider: configuration.options.speechProvider,
+    speechApiModel: configuration.options.speechApiModel,
+    speechApiRegion: configuration.options.speechApiRegion,
+    aliyunRegion,
+    inferenceDevice: configuration.options.inferenceDevice ??
+      (typeof window !== 'undefined' && window.desktop?.platform === 'macos' ? 'metal' : 'cuda'),
+    modelId: configuration.modelId,
+    effort: configuration.effort,
+  }));
+}
 function readSettings(): InterviewConfiguration {
   const initial = defaultInterviewConfiguration();
   try {
@@ -29,7 +72,7 @@ function readSettings(): InterviewConfiguration {
         sources: value.microphoneEnabled === false ? ['system'] : ['microphone', 'system'],
         microphone: typeof value.microphone === 'string' ? value.microphone : undefined,
         system: typeof value.system === 'string' ? value.system : undefined,
-        speechModel: value.speechModel === 'qwen' ? 'qwen' : 'paraformer',
+        ...speechChoice(value),
         inferenceDevice: ['cpu', 'cuda', 'metal'].includes(value.inferenceDevice)
           ? value.inferenceDevice
           : typeof window !== 'undefined' && window.desktop?.platform === 'macos'
@@ -47,8 +90,10 @@ export const useInterviewSettings = create<{
   inputMode: InterviewInputMode;
   setInputMode(mode: InterviewInputMode): void;
   configuration: InterviewConfiguration;
+  aliyunRegion: SpeechApiRegion;
+  setAliyunRegion(region: SpeechApiRegion): void;
   error: string | null;
-  update(configuration: InterviewConfiguration): void;
+  update(configuration: InterviewConfiguration, aliyunRegion?: SpeechApiRegion): void;
   reconcileSpeechModel(state: ComponentState): void;
 }>((set, get) => ({
   inputMode: readInputMode(),
@@ -62,26 +107,14 @@ export const useInterviewSettings = create<{
     }
   },
   configuration: readSettings(),
+  aliyunRegion: readAliyunRegion(),
+  setAliyunRegion(region) { get().update(get().configuration, region); },
   error: null,
-  update(configuration) {
+  update(configuration, region) {
     try {
-      localStorage.setItem(
-        settingsKey,
-        JSON.stringify({
-          ...(configuration.autoRecord ? { autoRecord: true } : {}),
-          microphoneEnabled: configuration.options.sources.includes('microphone'),
-          microphone: configuration.options.microphone,
-          system: configuration.options.system,
-          speechModel: configuration.options.speechModel ?? 'paraformer',
-          inferenceDevice:
-            configuration.options.inferenceDevice ??
-            (typeof window !== 'undefined' && window.desktop?.platform === 'macos'
-              ? 'metal'
-              : 'cuda'),
-          modelId: configuration.modelId,
-          effort: configuration.effort,
-        }),
-      );
+      const aliyunRegion = region ?? (configuration.options.speechModel === 'api' && configuration.options.speechProvider === 'aliyun'
+        ? resolveSpeechApiRegion('aliyun', configuration.options.speechApiRegion)! : get().aliyunRegion);
+      saveSettings(configuration, aliyunRegion);
       const { service, models } = useChatConnection.getState();
       const previous = get().configuration;
       if (
@@ -90,7 +123,7 @@ export const useInterviewSettings = create<{
         models.some((model) => model.id === configuration.modelId)
       )
         rememberServiceModel('interview', service, { modelId: configuration.modelId, effort: configuration.effort });
-      set({ configuration, error: null });
+      set({ configuration, aliyunRegion, error: null });
     } catch {
       set({ error: '面试设置保存失败，请检查本地存储空间。' });
     }
@@ -98,6 +131,8 @@ export const useInterviewSettings = create<{
   reconcileSpeechModel(state) {
     const configuration = get().configuration;
     const selected = configuration.options.speechModel ?? 'paraformer';
+    // A chosen speech server or API is changed only from the speech service settings.
+    if (selected === 'server' || selected === 'api') return;
     const missing = selected === 'qwen' ? 'qwen' : 'speech';
     const alternative = selected === 'qwen' ? 'speech' : 'qwen';
     if (

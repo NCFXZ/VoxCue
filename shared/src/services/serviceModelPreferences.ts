@@ -22,7 +22,7 @@ function read(scope: Scope): Preferences {
   const preferences: Preferences = {};
   try {
     const data = JSON.parse(localStorage.getItem(serviceModelPreferenceKey(scope)) ?? '{}');
-    for (const service of ['chatgpt', 'copilot', ...apiProviderIds] as const) {
+    for (const service of ['chatgpt', 'copilot', 'self-hosted', ...apiProviderIds] as const) {
       const selection = data?.[service];
       if (typeof selection?.modelId !== 'string' || !selection.modelId) continue;
       preferences[service] = {

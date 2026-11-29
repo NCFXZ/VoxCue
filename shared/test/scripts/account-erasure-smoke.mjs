@@ -235,7 +235,8 @@ try {
     new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   const syncAlignment = await settings.locator('.cloud-sync-actions').evaluate((node) => {
-    const box = node.getBoundingClientRect();
+    // Both sync actions share the storage heading row, which spans the content insets.
+    const box = node.closest('.cloud-storage-heading').getBoundingClientRect();
     const buttons = [...node.querySelectorAll(':scope > button')].map((button) =>
       button.getBoundingClientRect(),
     );
@@ -273,7 +274,7 @@ try {
       layoutUnit(syncAlignment.centers) === 0 &&
       layoutUnit(syncAlignment.leftInset) === layoutUnit(24) &&
       layoutUnit(syncAlignment.rightInset) === layoutUnit(24),
-    'Sync actions share the settings right edge and 24px content insets, with one aligned row and an 8px gap: ' +
+    'Sync and capacity actions share one row on the settings right edge, with 24px content insets and an 8px gap: ' +
       JSON.stringify(syncAlignment),
   );
   assert.deepEqual(syncAlignment.drawnEdges, syncAlignment.expectedEdges,

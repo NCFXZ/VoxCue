@@ -330,7 +330,7 @@ export function InterviewPreview({
           {compact ? (
             <span className="floating-brand" data-interview-preview-button>
               <ChevronUp size={16} />
-              <AppLogo size={17} />
+              <AppLogo size={16} />
               <strong>VoxCue</strong>
             </span>
           ) : (
@@ -343,25 +343,25 @@ export function InterviewPreview({
               data-interview-preview-button
             >
               <ChevronUp size={16} />
-              <AppLogo size={17} />
+              <AppLogo size={16} />
               <strong>VoxCue</strong>
             </button>
           )}
           <span className="interview-preview-tools">
             <span className="interview-preview-icon" data-interview-preview-button>
-              <Settings size={19} />
+              <Settings size={16} />
             </span>
             <span className="interview-preview-icon" data-interview-preview-button role="img" aria-label={t('截图保护已开启')}>
-              <EyeOff size={20} />
+              <EyeOff size={16} />
             </span>
             <span className="interview-preview-icon" data-interview-preview-button>
               <RecordingWaveIcon />
             </span>
             <span className="interview-preview-icon danger-text" data-interview-preview-button>
-              <Square size={17} />
+              <Square size={16} />
             </span>
             <span className="interview-preview-icon" data-interview-preview-button>
-              <DragGrip size={18} />
+              <DragGrip size={16} />
             </span>
           </span>
         </div>
@@ -407,7 +407,7 @@ export function InterviewPreview({
             {!compact && <InterviewChromeBase />}
             <header>
               <h2>
-                <MessageSquare size={17} />
+                <MessageSquare size={16} />
                 {t('回答')}
               </h2>
               <TranscriptControl
@@ -484,10 +484,10 @@ export function InterviewPreview({
                 </span>
                 <span className="floating-composer-actions">
                   <span className="interview-preview-icon">
-                    <Screenshot size={18} />
+                    <Screenshot size={16} />
                   </span>
                   <span className="send-button ui-button button-icon">
-                    <ArrowUp size={18} />
+                    <ArrowUp size={16} />
                   </span>
                 </span>
               </div>

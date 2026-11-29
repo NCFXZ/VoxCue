@@ -20,7 +20,7 @@ sealed class ApiKeyDialogProbe {
   [StructLayout(LayoutKind.Sequential)] struct Rect { public int L,T,R,B; public Rectangle Box { get { return Rectangle.FromLTRB(L,T,R,B); } } }
   [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public Rect area; }
   [StructLayout(LayoutKind.Explicit, Size=40)] struct Input {
-    [FieldOffset(0)] public uint type; [FieldOffset(10)] public ushort scan; [FieldOffset(12)] public uint flags;
+    [FieldOffset(0)] public uint type; [FieldOffset(8)] public ushort key; [FieldOffset(10)] public ushort scan; [FieldOffset(12)] public uint flags;
   }
   delegate bool EnumChild(IntPtr hwnd, IntPtr arg);
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr hwnd,EnumChild callback, IntPtr arg);
@@ -28,6 +28,7 @@ sealed class ApiKeyDialogProbe {
   [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder name,int size);
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+  [DllImport("user32")] static extern IntPtr GetParent(IntPtr hwnd);
   [DllImport("user32")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
@@ -171,12 +172,44 @@ sealed class ApiKeyDialogProbe {
       Console.OutputEncoding=new UTF8Encoding(false);
       SetThreadDpiAwarenessContext(new IntPtr(-4));
       var owner=new IntPtr(long.Parse(args[0]));uint pid=uint.Parse(args[1]),helper=uint.Parse(args[2]);
+      var expectedHelper=Environment.GetEnvironmentVariable("VOXCUE_TEST_KEY_HELPER");
+      using(var process=Process.GetProcessById((int)helper))
+        Require(!string.IsNullOrEmpty(expectedHelper) && String.Equals(process.MainModule.FileName,Path.GetFullPath(expectedHelper),StringComparison.OrdinalIgnoreCase),
+          "Native editor does not run this test's compiled helper source");
       var edit=OwnedEdit(owner,pid,helper);string op=args[3];
       var field=Bounds(edit);
       Require(WindowFromPoint(new Point(field.Left+field.Width/2,field.Top+field.Height/2))==edit,
         "Chromium or a different HWND covers the owned native edit");
       Require(WindowFromPoint(new Point(int.Parse(args[9]),int.Parse(args[10])))==edit,
         "The rendered input slot does not hit its native edit at this zoom");
+      if(op=="aligned") {
+        var panel=Bounds(GetParent(edit));
+        var expected=Rectangle.FromLTRB(int.Parse(args[11]),int.Parse(args[12]),int.Parse(args[13]),int.Parse(args[14]));
+        Require(Math.Abs(panel.Left-expected.Left)<=2 && Math.Abs(panel.Top-expected.Top)<=2 &&
+          Math.Abs(panel.Right-expected.Right)<=2 && Math.Abs(panel.Bottom-expected.Bottom)<=2,
+          "Native input did not follow the live renderer slot: native="+panel+", slot="+expected);
+        return 0;
+      }
+      if(op=="focused" || op=="unfocused") {
+        uint helperPid;var thread=GetWindowThreadProcessId(edit,out helperPid);
+        var state=new GuiInfo {size=Marshal.SizeOf(typeof(GuiInfo))};
+        Require(GetGUIThreadInfo(thread,ref state),"Missing owned native focus state");
+        Require((state.focus==edit)==(op=="focused"),"Native and web keyboard focus did not transfer");
+        if(op=="unfocused")Require(state.caret!=edit || (state.flags&1)==0,"Native caret remains visible after focusing a web input");
+        return 0;
+      }
+      if(op=="tab-back" || op=="tab-forward" || op=="submit") {
+        var info=new GuiInfo {size=Marshal.SizeOf(typeof(GuiInfo))};
+        Require(GetForegroundWindow()==owner && GetGUIThreadInfo(0,ref info) && info.focus==edit,
+          "Refusing keyboard input outside the focused native key editor");
+        var keys=new List<Input>();
+        if(op=="tab-back")keys.Add(new Input{type=1,key=0x10});
+        ushort key=(ushort)(op=="submit"?0x0D:0x09);
+        keys.Add(new Input{type=1,key=key});keys.Add(new Input{type=1,key=key,flags=2});
+        if(op=="tab-back")keys.Add(new Input{type=1,key=0x10,flags=2});
+        Require(SendInput((uint)keys.Count,keys.ToArray(),40)==(uint)keys.Count,"Synthetic navigation key input failed");
+        return 0;
+      }
       if(op=="type") {
         foreach(char ch in sample) {
           var info=new GuiInfo {size=Marshal.SizeOf(typeof(GuiInfo))};
@@ -216,6 +249,16 @@ sealed class ApiKeyDialogProbe {
           var framePadding=image.GetPixel(field.Left-4,y);
           Require(Math.Abs(inside.R-framePadding.R)<=2 && Math.Abs(inside.G-framePadding.G)<=2 &&
             Math.Abs(inside.B-framePadding.B)<=2,"Native editor background differs from the surrounding input frame");
+          if(args.Length==17) {
+            var plain=image.GetPixel(int.Parse(args[11])-frame.X,int.Parse(args[12])-frame.Y);
+            var plainBorder=image.GetPixel(int.Parse(args[13])-frame.X,int.Parse(args[14])-frame.Y);
+            var nativeBorder=image.GetPixel(int.Parse(args[15])-frame.X,int.Parse(args[16])-frame.Y);
+            Require(Math.Abs(inside.R-plain.R)<=2 && Math.Abs(inside.G-plain.G)<=2 && Math.Abs(inside.B-plain.B)<=2,
+              "Native field background differs from the neighboring form input");
+            Require(Math.Abs(nativeBorder.R-plainBorder.R)<=2 && Math.Abs(nativeBorder.G-plainBorder.G)<=2 && Math.Abs(nativeBorder.B-plainBorder.B)<=2,
+              "Native field border differs from the neighboring form input: native="+nativeBorder+", form="+plainBorder+
+              ", x="+args[15]+"/"+args[13]);
+          }
         }
         if(op=="masked" && !Dots(glyphs))
           throw new InvalidOperationException("Expected six visible, equally spaced password dots; composed ink="+description+

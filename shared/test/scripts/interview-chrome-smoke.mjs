@@ -169,7 +169,7 @@ try {
     parseFloat(radius) * (radius.endsWith('%') ? width / 100 : 1) >= height / 2,
     'The send control retains circular end caps',
   );
-  assert.equal(layoutUnit(iconWidth), 18);
+  assert.equal(layoutUnit(iconWidth), 16);
   assert.deepEqual(interviewSendStyle, chatSend);
   await verifyComposerControlAlignment(floating.locator('.floating-composer'), 'interview');
   const composerType = await floating.locator('.floating-composer').evaluate((node) => ({

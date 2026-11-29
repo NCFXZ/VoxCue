@@ -32,16 +32,16 @@ export function SidebarUpdate() {
       <span className="sidebar-update-idle" aria-hidden="true">
         {installing ? (
           <span className="update-spinner">
-            <Loader size={17} />
+            <Loader size={16} />
           </span>
         ) : downloaded ? (
-          <Update size={17} />
+          <Update size={16} />
         ) : (
-          <Download size={17} />
+          <Download size={16} />
         )}
       </span>
       <span className="sidebar-update-expanded" aria-hidden="true">
-        {downloaded ? <Update size={17} /> : <Download size={17} />}
+        {downloaded ? <Update size={16} /> : <Download size={16} />}
         <span className="sidebar-update-label">{downloaded ? t('重启以更新') : t('下载更新')}</span>
       </span>
     </Button>

@@ -116,6 +116,71 @@ it('Paraformer 从静音起点累计1000ms自动回答，500ms分段计入其中
   expect(useInterview.getState().transcripts.at(-1)?.text).toBe('请介绍项目');
   ask.mockRestore();
 });
+it('远程旧句迟到时保留完整问题，后续说话结束并完成识别后只自动提交一次', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  useInterview.getState().setAutoAnswer(true);
+  const first = segment('remote-first', '请介绍项目', true);
+  emit({ type: 'speech-start', source: 'system' });
+  await advanceAudio(2000);
+  emit({ type: 'speech-start', source: 'system' });
+  // The recognizer omits the old silence marker once a later sentence has started.
+  emit({ ...first, segment: { ...first.segment, silenceStartMs: undefined } });
+  await advanceAudio(2000);
+  expect(ask).not.toHaveBeenCalled();
+  expect(useInterview.getState().pendingQuestion).toBe('请介绍项目');
+  emit(segment('remote-second', '以及你的职责', true));
+  await advanceAudio(500);
+  expect(ask).toHaveBeenCalledExactlyOnceWith('请介绍项目 以及你的职责', ['remote-first', 'remote-second'], []);
+});
+it('空终稿移除对应临时稿和迟到修订，下一题手动提交不夹入旧字或另一音源', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  emit({ ...segment('microphone-kept', '面试者发言', false),
+    segment: { ...segment('microphone-kept', '面试者发言', false).segment, source: 'microphone' } });
+  emit(segment('empty-remote', '应该撤回的旧字', false));
+  emit(segment('empty-remote', '', true));
+  expect(useInterview.getState().transcripts.map(row => row.id)).toEqual(['microphone-kept']);
+  expect(useInterview.getState().draftQuestion).toBe('');
+  emit(segment('empty-remote', '迟到旧字', false));
+  expect(useInterview.getState().transcripts.map(row => row.id)).toEqual(['microphone-kept']);
+  emit(segment('new-complete', '新的完整问题', true));
+  expect(useInterview.getState().draftQuestion).toBe('新的完整问题');
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('新的完整问题', ['new-complete'], []);
+  expect(useInterview.getState().transcripts.find(row => row.id === 'microphone-kept')).toMatchObject({ text: '面试者发言', final: false });
+});
+it('语音服务失败退役该音源旧临时稿，恢复后的手动提问只使用新句', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  emit({ ...segment('other-source', '保留另一音源', false),
+    segment: { ...segment('other-source', '保留另一音源', false).segment, source: 'microphone' } });
+  emit(segment('failed-prefix', '服务失败前的片段', false));
+  emit({ type: 'gap', source: 'system', message: '语音服务识别失败。' });
+  emit(segment('recovered-manual', '恢复后的新问题', false));
+  expect(useInterview.getState().draftQuestion).toBe('恢复后的新问题');
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('恢复后的新问题', ['recovered-manual'], []);
+  expect(useInterview.getState().transcripts.find(row => row.id === 'other-source')).toMatchObject({ text: '保留另一音源', final: false });
+});
+it('较旧语音任务失败只退役该句，保留已经开始的新句并正常提交其终稿', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  emit(segment('failed-old', '旧句临时字', false));
+  emit({ type: 'speech-start', source: 'system' });
+  emit(segment('live-new', '新句临时字', false));
+  emit({ type: 'gap', source: 'system', segmentId: 'failed-old', message: '语音服务识别失败。' });
+  expect(useInterview.getState().draftQuestion).toBe('新句临时字');
+  emit(segment('live-new', '新句完整问题', true));
+  expect(useInterview.getState().pendingQuestion).toBe('新句完整问题');
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('新句完整问题', ['live-new'], []);
+});
+it('没有临时稿的空终稿不生成空行或自动问题', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  useInterview.getState().setAutoAnswer(true);
+  emit(segment('empty-only', '', true));
+  await advanceAudio(2000);
+  expect(useInterview.getState().transcripts).toEqual([]);
+  expect(useInterview.getState().pendingQuestion).toBe('');
+  expect(ask).not.toHaveBeenCalled();
+});
 it('Qwen 标点固定不提交，静音累计1000ms提交；恢复说话取消提交', async () => {
   useInterview.setState({
     options: { sources: ['system'], speechModel: 'qwen', inferenceDevice: 'cuda' },
@@ -703,6 +768,20 @@ it('切换模型期间保留到期问题，后台成功后用新设置提交；�
   expect(useInterview.getState().modelId).toBe('next');
   expect(useInterview.getState().updatingModel).toBe(false);
   ask.mockRestore();
+});
+
+it('persists a self-hosted interview model selected in the floating window', async () => {
+  const write = vi.spyOn(localStorage, 'setItem');
+  Object.assign(window.desktop!, {
+    updateInterviewModel: vi.fn(async () => ({ ok: true, modelId: 'self-next' })),
+  });
+  const models = [{ id: 'self-next', label: 'Local', description: '',
+    provider: { id: 'self-hosted', name: 'Synthetic', dataRecipient: '127.0.0.1' } }];
+  expect(await useInterview.getState().updateModel('self-next', 'auto', models)).toBe(true);
+  const preference = write.mock.calls.find(([key]) => key === serviceModelPreferenceKey('interview'));
+  expect(JSON.parse(preference![1])).toMatchObject({
+    active: 'self-hosted', 'self-hosted': { modelId: 'self-next', effort: 'auto' },
+  });
 });
 
 it('回答过程中设置下一题模型和强度，不取消当前回答，到期的后续问题使用新设置', async () => {

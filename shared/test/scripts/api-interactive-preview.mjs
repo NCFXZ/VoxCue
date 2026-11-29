@@ -944,6 +944,13 @@ async function runPreview() {
       const start = page.getByRole('dialog', { name: '开始面试', exact: true });
       const [floating] = await Promise.all([app.waitForEvent('window'), button(start, '确认开始').click()]);
       await floating.waitForURL(url => url.hash === '#interview');
+      await floating.getByRole('status', { name: '语音模型：正常', exact: true }).waitFor();
+      const automatic = button(floating, '静音后自动提交完整问题');
+      if (await automatic.getAttribute('aria-pressed') === 'true') await automatic.click();
+      await floating.waitForFunction(() => {
+        const send = document.querySelector('button[aria-label="发送面试问题"]');
+        return send && !send.disabled;
+      });
       const input = floating.getByRole('textbox', { name: '面试提问', exact: true });
       await input.fill(question);
       await input.press('Enter');
@@ -1071,7 +1078,7 @@ async function runPreview() {
     await dialog.waitFor({ state: 'hidden' });
   }
   await openSettings();
-  const methods = settings.getByRole('radiogroup', { name: '登录方式', exact: true });
+  const methods = settings.getByRole('radiogroup', { name: '连接方式', exact: true });
   let connectSizes;
   if (check) {
     await methods.getByRole('radio', { name: '账号授权', exact: true }).click();

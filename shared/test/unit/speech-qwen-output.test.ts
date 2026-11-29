@@ -14,6 +14,7 @@ vi.mock('node:os', async (original) => ({
 }));
 import { QwenEngine } from '../../electron/backend/speech/qwen';
 import * as endpoint from '../../electron/backend/speech/qwenLegacyEndpoint';
+import * as models from '../../electron/backend/speech/models';
 
 function childProcess() {
   const child: any = new EventEmitter();
@@ -45,7 +46,7 @@ it.each([undefined, 700, 800])('旧运行时（%s）缺少可验证的断句模�
 
 it.each([undefined, 700, 800, 500])('按运行时阈值 %s 选择两路独立的兼容检测器或原生断句', async silence => {
   const child = childProcess();
-  const model = vi.spyOn(endpoint, 'loadEndpointModel').mockResolvedValue('fixture.onnx');
+  const model = vi.spyOn(models, 'loadEndpointModel').mockResolvedValue('fixture.onnx');
   const detector = vi.spyOn(endpoint.QwenLegacyEndpoint, 'create').mockImplementation(() =>
     Object.create(endpoint.QwenLegacyEndpoint.prototype));
   try {

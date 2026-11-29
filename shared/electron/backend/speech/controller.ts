@@ -9,6 +9,7 @@ import type {
   SpeechStatus,
   AudioDevice,
   InterviewInputState,
+  SpeechServerAccess,
 } from '../../contracts/speech';
 import type { AudioPacket } from './buffer';
 import { InterviewRecording, recordingBacklog } from './recording';
@@ -18,6 +19,7 @@ import {
   inputSources,
   inputSourceEnabled,
   questionSource,
+  remoteSpeech,
   sameAudioCapture,
   speechModelLabels,
   speechSwitchCancelled,
@@ -89,6 +91,8 @@ export class SpeechController {
   private closed = false;
   private epoch = 0;
   private selection = speechSelection({ sources: [] });
+  /** Address and token of the selected speech server; kept out of published status. */
+  private server?: SpeechServerAccess;
   private chunkMs?: number;
   private alignmentDevice?: string;
   private options?: SpeechOptions;
@@ -107,6 +111,7 @@ export class SpeechController {
   private switching?: {
     id: number;
     selection: ReturnType<typeof speechSelection>;
+    server?: SpeechServerAccess;
     options: SpeechOptions;
     phase: 'loading' | 'waiting';
     expedited?: boolean;
@@ -141,7 +146,7 @@ export class SpeechController {
       if (this.changingInput) this.cancelRestart();
       return this.cancelInputState();
     }
-    if (call.op === 'switch-recognizer') return this.switchRecognizer(call.options);
+    if (call.op === 'switch-recognizer') return this.switchRecognizer(call.options, call.server);
     if (call.op === 'control-switch') {
       const change = this.switching;
       if (change?.id === call.id && (call.action === 'cancel' || change.phase === 'waiting')) {
@@ -205,7 +210,9 @@ export class SpeechController {
       model:
         this.selection.speechModel === 'qwen'
           ? `${speechModelLabels.qwen} · ${this.selection.inferenceDevice === 'metal' ? 'Metal' : this.selection.inferenceDevice.toUpperCase()}${this.alignmentDevice === 'cpu' && this.selection.inferenceDevice !== 'cpu' ? ' · 对齐 CPU' : ''} · 本地`
-          : speechModelName,
+          : remoteSpeech(this.selection)
+            ? `${this.server?.name ?? speechModelLabels[this.selection.speechModel]} · ${speechModelLabels[this.selection.speechModel]}`
+            : speechModelName,
       ...this.selection,
       ...(this.chunkMs ? { chunkMs: this.chunkMs } : {}),
       ...(error ? { error } : {}),
@@ -229,7 +236,7 @@ export class SpeechController {
     if (publish) this.state(this.status.state);
     else this.status = { ...this.status, switching: undefined, switchId: undefined };
   }
-  private switchRecognizer(options: SpeechOptions): Promise<SpeechStatus> {
+  private switchRecognizer(options: SpeechOptions, server?: SpeechServerAccess): Promise<SpeechStatus> {
     if (
       this.changingInput ||
       this.blockedInput.size ||
@@ -244,13 +251,17 @@ export class SpeechController {
     const selection = speechSelection(options);
     if (selection.speechModel === 'qwen' && !this.qwenDirectory)
       return Promise.reject(Error('当前平台不支持多语言语音识别。'));
-    if (JSON.stringify(selection) === JSON.stringify(this.selection))
+    if (remoteSpeech(selection) && !server)
+      return Promise.reject(Error('所选语音服务器不可用，请在设置中重新选择。'));
+    if (JSON.stringify(selection) === JSON.stringify(this.selection) &&
+      JSON.stringify(server) === JSON.stringify(this.server))
       return Promise.resolve(this.status);
     return new Promise((resolve, reject) => {
       const id = ++this.sequence;
       this.switching = {
         id,
         selection,
+        ...(remoteSpeech(selection) ? { server } : {}),
         options: structuredClone(options),
         phase: 'loading',
         resolve,
@@ -265,6 +276,7 @@ export class SpeechController {
           directory: selection.speechModel === 'qwen' ? this.qwenDirectory : this.model,
           runtimeFile: this.adapter.qwenRuntime,
           legacyModels: [path.join(path.dirname(this.helper), 'silero_vad.onnx'), path.join(this.model, 'silero_vad.onnx')],
+          ...(remoteSpeech(selection) ? { server } : {}),
         },
       });
       this.expediteBackloggedSwitch();
@@ -500,6 +512,7 @@ export class SpeechController {
       );
       this.loadingTimer = timer;
       worker.on('message', (m) => {
+        if (m.event?.type === 'usage') { this.emit(m.event); return; }
         if (this.worker !== worker) return;
         if (m.ready) {
           clearTimeout(timer);
@@ -528,6 +541,7 @@ export class SpeechController {
             change.selection.speechModel === 'paraformer' &&
             this.pendingAudio.size > 0;
           this.selection = change.selection;
+          this.server = change.server;
           this.options = change.options;
           this.chunkMs = m.chunkMs;
           this.alignmentDevice = m.alignmentDevice;
@@ -616,6 +630,7 @@ export class SpeechController {
         ...this.selection,
         runtimeFile: this.adapter.qwenRuntime,
         legacyModels: [path.join(path.dirname(this.helper), 'silero_vad.onnx'), path.join(this.model, 'silero_vad.onnx')],
+        ...(this.server ? { server: this.server } : {}),
       });
     });
     return this.ready;
@@ -1030,7 +1045,7 @@ export class SpeechController {
                   this.flushers.delete(id);
                   reject(Error('语音尾段处理超时。'));
                 },
-                this.selection.speechModel === 'qwen' ? 120000 : 5000,
+                this.selection.speechModel === 'qwen' ? 120000 : remoteSpeech(this.selection) ? 35000 : 5000,
               );
               this.flushers.set(id, {
                 resolve: () => {
@@ -1090,8 +1105,13 @@ export class SpeechController {
     const selection = speechSelection(call.options);
     if (selection.speechModel === 'qwen' && !this.qwenDirectory)
       throw Error('当前平台不支持多语言语音识别。');
-    if (JSON.stringify(selection) !== JSON.stringify(this.selection)) await this.retireWorker();
+    const server = remoteSpeech(selection) ? call.server : undefined;
+    if (remoteSpeech(selection) && !server)
+      throw Error('所选语音服务器不可用，请在设置中重新选择。');
+    if (JSON.stringify(selection) !== JSON.stringify(this.selection) ||
+      JSON.stringify(server) !== JSON.stringify(this.server)) await this.retireWorker();
     this.selection = selection;
+    this.server = server;
     const available = await waiting(this.adapter.devices(this.helper));
     if (!current()) return this.status;
     for (const source of call.options.sources) {

@@ -1,11 +1,12 @@
 import { t } from '../i18n';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CloudAccountPanel } from './CloudAccountPanel';
 import { useCloudAccount } from '../stores/cloudAccount';
 import { AccountDeletionPanel } from './AccountDeletionPanel';
 import { AccountExportPanel } from './AccountExportPanel';
 import { SyncSettingsPanel } from './SyncSettingsPanel';
 import { AIServicePanel } from './AIServicePanel';
+import { SpeechServicePanel } from './SpeechServicePanel';
 import * as DropdownMenu from './ui/dropdown-menu';
 import {
   Appearance,
@@ -20,6 +21,7 @@ import {
   Person,
   Download,
   Keyboard,
+  AudioLines,
 } from './icons';
 import { Modal } from './ui/modal';
 import { Button } from './ui/button';
@@ -42,17 +44,19 @@ import { useComponents } from '../stores/components';
 import { componentSettingsTargets, type ComponentSettingsRequest } from '../services/componentSettingsTargets';
 
 export type Theme = 'light' | 'dark' | 'system';
+// Personal settings, interview use, service connections, then product details.
 const categories = [
   { id: 'account', label: 'VoxCue 账号', Icon: Person },
-  { id: 'ai', label: 'AI 服务', Icon: Sparkles },
-  { id: 'components', label: '本地组件', Icon: Download },
-  { id: 'interview', label: '面试设置', Icon: Settings },
   { id: 'general', label: '通用', Icon: Appearance },
+  { id: 'interview', label: '面试设置', Icon: Settings },
   { id: 'shortcuts', label: '快捷键', Icon: Keyboard },
+  { id: 'ai', label: 'AI 服务', Icon: Sparkles },
+  { id: 'speech', label: '语音服务', Icon: AudioLines },
+  { id: 'components', label: '本地组件', Icon: Download },
   { id: 'about', label: '关于与更新', Icon: CircleHelp },
 ] as const;
 export type SettingsCategory = (typeof categories)[number]['id'] | 'updates';
-export type SettingsDestination = SettingsTarget[] | ComponentSettingsRequest;
+export type SettingsDestination = SettingsTarget[] | ComponentSettingsRequest | { serverId: string };
 const themes = [
   { value: 'light', label: '浅色', Icon: Sun },
   { value: 'dark', label: '深色', Icon: Moon },
@@ -62,6 +66,16 @@ const languages = [
   { value: 'zh-CN', label: '简体中文' },
   { value: 'en', label: 'English' },
 ] as const;
+
+function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="settings-section" aria-labelledby={id}>
+      <h3 id={id} className="settings-section-title">{title}</h3>
+      {children}
+    </section>
+  );
+}
 
 export function SettingsDialog({
   theme,
@@ -87,7 +101,8 @@ export function SettingsDialog({
   const selectedTheme = themes.find((item) => item.value === theme)!;
   const content = useRef<HTMLElement>(null);
   const [targets, setTargets] = useState(initialTargets);
-  const componentRequest = Array.isArray(targets) ? undefined : targets;
+  const componentRequest = targets && !Array.isArray(targets) && 'required' in targets ? targets : undefined;
+  const targetServerId = targets && !Array.isArray(targets) && 'serverId' in targets ? targets.serverId : undefined;
   const catalog = useComponents((store) => componentRequest ? store.state : null);
   useLayoutEffect(() => {
     if (!componentRequest) return;
@@ -118,7 +133,7 @@ export function SettingsDialog({
             aria-label={t('关闭设置')}
             onClick={onClose}
           >
-            <X size={18} />
+            <X size={16} />
           </Button>
           <nav aria-label={t('设置分类')}>
             {categories.map(({ id, label, Icon }) => (
@@ -163,7 +178,7 @@ export function SettingsDialog({
                         className="settings-choice settings-appearance-choice"
                         aria-label={t('外观主题')}
                       >
-                        <selectedTheme.Icon size={18} />
+                        <selectedTheme.Icon size={16} />
                         <span className="settings-choice-label">{t(selectedTheme.label)}</span>
                         <DropdownMenu.TriggerChevron />
                       </button>
@@ -187,7 +202,7 @@ export function SettingsDialog({
                             <Icon size={16} />
                             <span>{t(label)}</span>
                             <DropdownMenu.ItemIndicator className="settings-theme-check dropdown-check">
-                              <Check size={15} />
+                              <Check size={14} />
                             </DropdownMenu.ItemIndicator>
                           </DropdownMenu.RadioItem>
                         ))}
@@ -232,7 +247,7 @@ export function SettingsDialog({
                           >
                             <span>{t(label)}</span>
                             <DropdownMenu.ItemIndicator className="settings-theme-check dropdown-check">
-                              <Check size={15} />
+                              <Check size={14} />
                             </DropdownMenu.ItemIndicator>
                           </DropdownMenu.RadioItem>
                         ))}
@@ -251,15 +266,18 @@ export function SettingsDialog({
               <>
                 <CloudAccountPanel showTitle={false} />
                 {cloudUser && (
-                  <section aria-label={t('云同步')}>
+                  <SettingsSection title={t('云同步')}>
                     <SyncSettingsPanel key={cloudUser.id} />
-                  </section>
+                  </SettingsSection>
                 )}
-                <AccountExportPanel />
-                <AccountDeletionPanel />
+                <SettingsSection title={t('资料管理')}>
+                  <AccountExportPanel />
+                  <AccountDeletionPanel />
+                </SettingsSection>
               </>
             )}
-            {category === 'ai' && <AIServicePanel />}
+            {category === 'ai' && <AIServicePanel targetServerId={targetServerId} />}
+            {category === 'speech' && <SpeechServicePanel />}
             {category === 'interview' && (
               <>
                 <InterviewInputModeControl
@@ -277,6 +295,10 @@ export function SettingsDialog({
                     modelLoading={connection.loading}
                     modelError={connection.error}
                     refreshModels={() => void connection.load(true, true)}
+                    onManageSpeech={() => {
+                      setTargets(undefined);
+                      switchView(content.current, () => setCategory('speech'));
+                    }}
                   />
                 </div>
                 <InterviewReveal>{interview.error && (

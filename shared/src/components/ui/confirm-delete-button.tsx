@@ -7,8 +7,11 @@ interface Props extends Omit<ButtonProps, 'onClick' | 'children' | 'variant' | '
   target: string;
   label?: string;
   iconOnly?: boolean;
-  iconSize?: number;
   compact?: boolean;
+  /** Use the surrounding text-action style and measure without button end caps. */
+  inline?: boolean;
+  /** Rows whose action text is 12px use 14px icons. */
+  iconSize?: 14 | 16;
   fixedWidth?: boolean;
   active?: boolean;
   revision?: unknown;
@@ -23,8 +26,9 @@ function ConfirmActionButton({
   icon: Icon,
   label = action,
   iconOnly = false,
-  iconSize,
   compact = false,
+  inline = false,
+  iconSize = compact ? 14 : 16,
   fixedWidth = false,
   active = true,
   revision,
@@ -43,16 +47,17 @@ function ConfirmActionButton({
   const confirmContent = useRef<HTMLSpanElement>(null);
   const inFlight = useRef(false);
   const armedRevision = useRef<unknown>(undefined);
+  const Control = inline ? 'button' : Button;
   useLayoutEffect(() => {
     // Measure intrinsic content, never the animated button or native artwork.
-    // Both states keep enough room for the system title, icon and end caps.
+    // Inline text shares one icon; regular buttons also reserve their end caps.
     const measure = () => {
       const idle = iconOnly
         ? compact
           ? 32
           : 36
-        : Math.ceil((idleContent.current?.scrollWidth ?? 48) + 40);
-      const confirm = Math.ceil((confirmContent.current?.scrollWidth ?? 77) + 24);
+        : Math.ceil((idleContent.current?.scrollWidth ?? 48) + (inline ? iconSize + 4 : 40));
+      const confirm = Math.ceil((confirmContent.current?.scrollWidth ?? 77) + (inline ? iconSize + 4 : 24));
       setWidths((previous) =>
         previous.idle === idle && previous.confirm === confirm ? previous : { idle, confirm },
       );
@@ -62,7 +67,7 @@ function ConfirmActionButton({
     if (confirmContent.current) observer.observe(confirmContent.current);
     measure();
     return () => observer.disconnect();
-  }, [label, iconOnly, compact]);
+  }, [label, iconOnly, compact, inline, iconSize]);
   useEffect(() => {
     if (inFlight.current) return;
     setArmed(false);
@@ -88,10 +93,10 @@ function ConfirmActionButton({
       className={`confirm-delete-control ${armed ? 'is-confirming' : ''}`}
       style={fixedWidth ? { minWidth: Math.max(widths.idle, widths.confirm) } : undefined}
     >
-      <Button
+      <Control
         {...props}
         type={props.type || 'button'}
-        className={`confirm-delete ${className} ${compact ? 'is-compact' : ''} ${armed ? 'is-confirming' : ''}`}
+        className={`confirm-delete ${className} ${compact ? 'is-compact' : ''} ${inline ? 'is-inline' : ''} ${armed ? 'is-confirming' : ''}`}
         style={{
           ...props.style,
           width: fixedWidth
@@ -100,8 +105,8 @@ function ConfirmActionButton({
               ? widths.confirm
               : `var(--confirm-idle-width, ${widths.idle}px)`,
         }}
-        variant={armed ? 'destructive' : 'dangerGhost'}
-        size={iconOnly && !armed ? 'icon' : 'default'}
+        variant={inline ? undefined : armed ? 'destructive' : 'dangerGhost'}
+        size={inline ? undefined : iconOnly && !armed ? 'icon' : 'default'}
         disabled={disabled || busy || !active}
         aria-busy={busy}
         aria-label={
@@ -150,15 +155,29 @@ function ConfirmActionButton({
           }
         }}
       >
-        <span ref={idleContent} className="confirm-delete-idle" aria-hidden="true">
-          <Icon size={iconSize ?? (iconOnly && !compact ? 17 : 14)} />
-          {!iconOnly && <span>{t(label)}</span>}
-        </span>
-        <span ref={confirmContent} className="confirm-delete-confirm" aria-hidden="true">
-          {busy ? <Loader size={iconSize ?? 14} /> : <Icon size={iconSize ?? 14} />}
-          <span>{t(busy ? `${action}中…` : `确认${action}`)}</span>
-        </span>
-      </Button>
+        {inline ? <>
+          <span className="confirm-delete-inline-icon" aria-hidden="true">
+            {busy ? <Loader size={iconSize} /> : <Icon size={iconSize} />}
+          </span>
+          <span className="confirm-delete-inline-label" aria-hidden="true">
+            <span ref={idleContent} className="confirm-delete-idle">
+              {!iconOnly && <span>{t(label)}</span>}
+            </span>
+            <span ref={confirmContent} className="confirm-delete-confirm">
+              <span>{t(busy ? `${action}中…` : `确认${action}`)}</span>
+            </span>
+          </span>
+        </> : <>
+          <span ref={idleContent} className="confirm-delete-idle" aria-hidden="true">
+            <Icon size={iconSize} />
+            {!iconOnly && <span>{t(label)}</span>}
+          </span>
+          <span ref={confirmContent} className="confirm-delete-confirm" aria-hidden="true">
+            {busy ? <Loader size={iconSize} /> : <Icon size={iconSize} />}
+            <span>{t(busy ? `${action}中…` : `确认${action}`)}</span>
+          </span>
+        </>}
+      </Control>
       {error && (
         <span role="alert" className="confirm-delete-error">
           {t('{0}失败，请重试。', [t(action)])}

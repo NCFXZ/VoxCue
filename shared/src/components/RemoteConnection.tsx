@@ -80,11 +80,11 @@ export function RemoteConnectionRecovery({ onSettings, container }: {
     <InterviewNotice noticeKey={visible ? 'interrupted' : null} container={container} title={t('设备连接已中断')}
       description={t('电脑继续转录和回答。设备恢复网络后可重新连接。')}>
       <Button variant="outline" disabled={loading} onClick={openPairing}>
-        <Refresh size={15} />
+        <Refresh size={16} />
         {t(loading ? '连接中…' : '重新连接设备')}
       </Button>
       <Button variant="ghost" disabled={loading} onClick={onSettings}>
-        <Settings size={15} />
+        <Settings size={16} />
         {t('设置')}
       </Button>
     </InterviewNotice>

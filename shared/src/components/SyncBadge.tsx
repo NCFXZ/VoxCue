@@ -188,7 +188,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
           setOpen((value) => !value);
         }}
       >
-        <Icon size={17} />
+        <Icon size={16} />
         {actionLabel && t(actionLabel)}
       </Button>
       {open &&
@@ -239,7 +239,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       disabled={acting}
                       onClick={() => void perform(() => useCloudSync.getState().pause(itemKey))}
                     >
-                      <X size={17} />
+                      <X size={16} />
                       {t('取消同步')}
                     </Button>
                   )}
@@ -249,7 +249,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       disabled={acting}
                       onClick={() => void perform(() => useCloudSync.getState().resume(itemKey))}
                     >
-                      <CloudSync size={17} />
+                      <CloudSync size={16} />
                       {t('自动同步')}
                     </Button>
                   )}
@@ -260,7 +260,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                         disabled={acting}
                         onClick={() => resolve('cloud')}
                       >
-                        <Download size={17} />
+                        <Download size={16} />
                         {t('保留云端版本')}
                       </Button>
                       <Button
@@ -268,7 +268,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                         disabled={acting}
                         onClick={() => resolve('local')}
                       >
-                        <Save size={17} />
+                        <Save size={16} />
                         {t('保留本地版本')}
                       </Button>
                     </>
@@ -288,7 +288,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       disabled={acting}
                       onClick={() => void perform(() => useCloudSync.getState().refresh())}
                     >
-                      <Refresh size={17} />
+                      <Refresh size={16} />
                       {t('重试同步')}
                     </Button>
                   )}

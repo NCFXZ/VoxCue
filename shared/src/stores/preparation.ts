@@ -764,6 +764,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
               ? {
                   ...message,
                   changes: validateChanges(result.profileChanges ?? {}),
+                  profileWarning: result.profileWarning,
                   skillSourceIssues: result.skillSourceIssues,
                   profilePreview: undefined,
                   profileGeneration: undefined,
@@ -844,6 +845,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
                   googleSearchGroundedAt: undefined,
                 } : {}),
                 status: stopped ? 'stopped' : 'failed',
+                profileWarning: undefined,
                 error: messageError,
                 errorCode: requestError?.failure.code,
               }
@@ -915,7 +917,7 @@ function stopRequests(ids: string[]) {
       const active = conversation.id === state.activeConversation;
       const next = (active ? state.messages : conversation.messages).map((message) =>
         message.status === 'streaming' ? {
-          ...message, status: 'stopped' as const,
+          ...message, status: 'stopped' as const, profileWarning: undefined,
           ...(message.startedAt !== undefined ? { durationMs: Math.max(0, now - message.startedAt) } : {}),
         } : message,
       );

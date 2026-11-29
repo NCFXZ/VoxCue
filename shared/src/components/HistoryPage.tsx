@@ -197,7 +197,7 @@ export function HistoryPage() {
                             {record.answerCount === 1 ? t('1 个回答') : t('{0} 个回答', [record.answerCount])}
                           </p>
                         </div>
-                        <ChevronDown size={15} />
+                        <ChevronDown size={16} />
                       </div>
                     </div>
                   ))}

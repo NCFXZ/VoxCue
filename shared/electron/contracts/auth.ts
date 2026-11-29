@@ -11,7 +11,7 @@ export interface AccountConnection {
   name: string;
   email: string;
 }
-export type AIService = AccountService | ApiProvider;
+export type AIService = AccountService | ApiProvider | 'self-hosted';
 export type ProviderCredentialReason = 'denied' | 'unavailable';
 export const providerCredentialStatus: Record<AccountService, string> = {
   chatgpt: '本次启动已停止访问 ChatGPT 的系统凭据。请重新启动 VoxCue 后重试。',

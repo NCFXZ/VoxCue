@@ -103,7 +103,7 @@ export function Sidebar({
           aria-label={collapsed ? t('展开侧栏') : t('收起侧栏')}
           aria-expanded={!collapsed}
         >
-          {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </Button>
       </div>
       <nav aria-label={t('主导航')}>

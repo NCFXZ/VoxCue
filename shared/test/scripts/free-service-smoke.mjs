@@ -463,8 +463,8 @@ try {
     const viewport = node.getBoundingClientRect();
     const rows = [...node.querySelectorAll('.floating-notice')].map((notice) => notice.getBoundingClientRect());
     const third = rows[2];
-    const visibleFraction =
-      Math.max(0, Math.min(third.bottom, viewport.bottom) - third.top) / third.height;
+    const visibleHeight = Math.max(0, Math.min(third.bottom, viewport.bottom) - third.top);
+    const visibleFraction = visibleHeight / third.height;
     node.scrollTop = node.scrollHeight;
     const scrollTop = node.scrollTop;
     node.scrollTop = 0;
@@ -472,6 +472,8 @@ try {
       rows: rows.length,
       secondVisible: rows[1].bottom <= viewport.bottom,
       visibleFraction,
+      visibleHeight,
+      thirdHeight: third.height,
       scrollHeight: node.scrollHeight,
       clientHeight: node.clientHeight,
       scrollTop,
@@ -480,7 +482,9 @@ try {
   assert.equal(overflowLayout.rows, 3);
   assert.equal(overflowLayout.secondVisible, true);
   assert.ok(
-    overflowLayout.visibleFraction >= 0.4 && overflowLayout.visibleFraction <= 0.6,
+    // Fractional scrollport heights can move this edge by one layout unit.
+    overflowLayout.visibleHeight + 1 / 64 >= 0.4 * overflowLayout.thirdHeight &&
+      overflowLayout.visibleHeight - 1 / 64 <= 0.6 * overflowLayout.thirdHeight,
     'The third notice is about half visible: ' + JSON.stringify(overflowLayout),
   );
   assert.ok(

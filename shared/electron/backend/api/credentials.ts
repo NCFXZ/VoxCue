@@ -2,9 +2,10 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  apiProviderIds, isApiProvider, retiredApiProviderIds,
-  type ApiConnectionConfig, type ApiProvider,
+  apiProviderIds, retiredApiProviderIds,
+  type ApiProvider,
 } from '../../contracts/apiConnections';
+import { speechApiCredentialIds } from '../../contracts/speechApi';
 import { storedProfileDirectories } from '../storedProfileDirectories';
 import { atomicFile } from '../atomicFile';
 import { systemCredentialEncryption, type CredentialEncryption } from '../auth/storage';
@@ -19,7 +20,7 @@ function checkKey(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !/^[!-~]{1,4096}$/.test(value)) throw new InvalidApiCredential();
 }
 
-const credentialFilename = (provider: ApiProvider) => `${provider}.json`;
+const credentialFilename = (provider: string) => `${provider}.json`;
 const credentialDirectory = (root: string) => path.join(root, 'auth-data', 'api-keys');
 const retiredCredentialFilenames = new Set([
   ...retiredApiProviderIds.map((provider) => `${provider}.json`),
@@ -45,21 +46,28 @@ async function apiKeyFiles(directory: string) {
 
 /** Public settings are readable without opening the OS vault; a second, encrypted copy
  * binds every key to its destination so editing metadata cannot redirect a credential. */
-export class ApiCredentialStore {
+export class ApiCredentialStore<Provider extends string = ApiProvider> {
   private readonly directory: string;
   private readonly lifetime = new AbortController();
   private writes = Promise.resolve();
+  private readonly providers: readonly Provider[];
 
-  constructor(root: string, private encryption: CredentialEncryption = systemCredentialEncryption) {
-    this.directory = credentialDirectory(root);
+  /** `scope` stores another set of providers in its own folder, e.g. speech recognition keys. */
+  constructor(
+    root: string,
+    private encryption: CredentialEncryption = systemCredentialEncryption,
+    scope?: { folder: string; providers: readonly Provider[] },
+  ) {
+    this.directory = scope ? path.join(root, 'auth-data', scope.folder) : credentialDirectory(root);
+    this.providers = scope?.providers ?? (apiProviderIds as readonly string[] as readonly Provider[]);
   }
 
-  private file(provider: ApiProvider) {
-    if (!isApiProvider(provider)) throw new InvalidApiCredential();
-    return path.join(this.directory, credentialFilename(provider));
+  private file(provider: Provider) {
+    if (!this.providers.includes(provider)) throw new InvalidApiCredential();
+    return path.join(this.directory, `${provider}.json`);
   }
 
-  private async envelope(provider: ApiProvider) {
+  private async envelope(provider: Provider) {
     this.lifetime.signal.throwIfAborted();
     const handle = await open(this.file(provider), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
@@ -85,9 +93,9 @@ export class ApiCredentialStore {
     }
   }
 
-  async list(): Promise<ApiConnectionConfig[]> {
+  async list(): Promise<{ provider: Provider }[]> {
     await this.writes;
-    const entries = await Promise.all(apiProviderIds.map(async (provider) => {
+    const entries = await Promise.all(this.providers.map(async (provider) => {
       try {
         return await this.envelope(provider) ? { provider } : undefined;
       } catch (error) {
@@ -100,7 +108,7 @@ export class ApiCredentialStore {
     return entries.flatMap((entry) => entry ? [entry] : []);
   }
 
-  async read(provider: ApiProvider, decrypt = (value: Buffer) => this.encryption.decrypt(value)): Promise<ApiCredential | null> {
+  async read(provider: Provider, decrypt = (value: Buffer) => this.encryption.decrypt(value)): Promise<ApiCredential | null> {
     await this.writes;
     const entry = await this.envelope(provider);
     if (!entry) return null;
@@ -122,7 +130,7 @@ export class ApiCredentialStore {
     return next;
   }
 
-  save(provider: ApiProvider, credential: ApiCredential, signal?: AbortSignal) {
+  save(provider: Provider, credential: ApiCredential, signal?: AbortSignal) {
     const active = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     return this.change(async () => {
       active.throwIfAborted();
@@ -138,7 +146,7 @@ export class ApiCredentialStore {
     });
   }
 
-  remove(provider: ApiProvider) {
+  remove(provider: Provider) {
     return this.change(() => rm(this.file(provider), { force: true }));
   }
 
@@ -175,13 +183,18 @@ export async function removeRetiredApiKeyRecords(root: string) {
 export async function readApiKeyRecords(root: string, decrypt: (value: Buffer) => Promise<string>) {
   let found = false;
   for await (const profile of storedProfileDirectories(root)) {
-    const store = new ApiCredentialStore(profile);
-    for (const file of await apiKeyFiles(credentialDirectory(profile))) {
-      const provider = apiProviderIds.find(id => file.name === credentialFilename(id));
-      // Keep historical OS keys if an inactive record would otherwise go unchecked.
-      if (!file.isFile() || !provider || !(await store.read(provider, decrypt)))
-        throw new InvalidApiCredential();
-      found = true;
+    for (const scope of [
+      { folder: 'api-keys', providers: apiProviderIds },
+      { folder: 'speech-api-keys', providers: speechApiCredentialIds },
+    ]) {
+      const store = new ApiCredentialStore<string>(profile, undefined, scope);
+      for (const file of await apiKeyFiles(path.join(profile, 'auth-data', scope.folder))) {
+        const provider = scope.providers.find(id => file.name === credentialFilename(id));
+        // Keep historical OS keys if an inactive record would otherwise go unchecked.
+        if (!file.isFile() || !provider || !(await store.read(provider, decrypt)))
+          throw new InvalidApiCredential();
+        found = true;
+      }
     }
   }
   return found;

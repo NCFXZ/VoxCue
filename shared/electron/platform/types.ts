@@ -41,7 +41,7 @@ export interface DesktopPlatform {
   readonly prepareWindowFade?: (window: BrowserWindow) => Promise<void>;
   readonly promptApiKey?: (
     owner: BrowserWindow, serviceName: string, language: string, signal: AbortSignal,
-    field: ApiKeyField, tab?: (backwards: boolean) => void,
+    field: ApiKeyField, tab?: (backwards: boolean) => void, focused?: () => void,
   ) => Promise<string | null>;
   readonly controlApiKey?: (owner: BrowserWindow, command: ApiKeyPromptCommand) => void;
   readonly appUserModelId?: string;

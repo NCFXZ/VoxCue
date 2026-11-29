@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 
 async function checkWaveMotion(wave, reduced = false) {
   const frames = await wave.evaluate(async node => {
-    const sample = () => [...node.children].map(bar => {
+    const sample = () => [...node.querySelectorAll('rect')].map(bar => {
       const style = getComputedStyle(bar);
+      const { x, width, height } = bar.getBBox();
       return {
-        width: Number.parseFloat(style.width), height: Number.parseFloat(style.height),
-        radius: Number.parseFloat(style.borderTopLeftRadius),
+        x, width, height, radius: bar.rx.baseVal.value,
         animation: style.animationName, delay: style.animationDelay,
       };
     });
@@ -21,8 +21,14 @@ async function checkWaveMotion(wave, reduced = false) {
   });
   for (const frame of frames) {
     assert.equal(frame.length, 5);
-    assert.ok(frame.every(({ width, height, radius }) => width > 0 && height + 0.01 >= width && radius >= width / 2),
+    assert.ok(frame.every(({ width, height, radius }) => width === 2 && height + 0.01 >= width && radius === width / 2),
       'All five bars retain rounded caps as their heights change');
+    const pitch = frame[1].x - frame[0].x;
+    assert.ok(pitch > 2 && frame.every((bar, index) =>
+      Math.abs(bar.x - frame[0].x - index * pitch) < 0.001),
+      'The five bars retain equal gaps while their heights change');
+    assert.ok(Math.abs(frame[0].x + frame[4].x + frame[4].width - 14) < 0.001,
+      'The 14px waveform remains centered');
   }
   if (reduced) {
     assert.ok(frames.flat().every(bar => bar.animation === 'none'));

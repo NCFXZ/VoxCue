@@ -9,6 +9,17 @@ import {
 } from '../services/interviewReadiness';
 import { Check, Loader, Minus, Warning } from './icons';
 export function InputWave({ active = true, level }: { active?: boolean; level: number }) {
+  const [pixelRatio, setPixelRatio] = useState(() => window.devicePixelRatio || 1);
+  useEffect(() => {
+    const resolution = window.matchMedia(`(resolution: ${pixelRatio}dppx)`);
+    const update = () => setPixelRatio(window.devicePixelRatio || 1);
+    resolution.addEventListener('change', update);
+    update();
+    return () => resolution.removeEventListener('change', update);
+  }, [pixelRatio]);
+  // Snap the pitch once so every gap has the same width at fractional display scales.
+  const pitch = Math.round(3 * pixelRatio) / pixelRatio;
+  const firstBarX = (14 - 2 - 4 * pitch) / 2;
   return (
     <span
       aria-hidden="true"
@@ -16,9 +27,18 @@ export function InputWave({ active = true, level }: { active?: boolean; level: n
       className="interview-readiness-level"
       style={{ '--input-level': Math.max(0.16, Math.sqrt(level / 100)) } as CSSProperties}
     >
-      {[55, 78, 100, 78, 55].map((height, index) => (
-        <i key={index} style={{ '--wave-height': `${height}%` } as CSSProperties} />
-      ))}
+      <svg width="14" height="14" viewBox="0 0 14 14" overflow="visible" shapeRendering="geometricPrecision">
+        {[55, 78, 100, 78, 55].map((height, index) => (
+          <rect
+            key={index}
+            x={firstBarX + index * pitch}
+            y="7"
+            width="2"
+            rx="1"
+            style={{ '--wave-height': `${height}%` } as CSSProperties}
+          />
+        ))}
+      </svg>
     </span>
   );
 }

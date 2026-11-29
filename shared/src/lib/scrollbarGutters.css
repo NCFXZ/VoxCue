@@ -1,0 +1,35 @@
+/* Reserve only vertical scroll areas; clipping layers and horizontal code/table
+   scrollers must not acquire an unused vertical track. */
+:where(
+  textarea,
+  .app-dialog:not(.settings-dialog) > .dialog-scroll,
+  .management-scroll,
+  .settings-content-body,
+  .personal-panel-scroll,
+  .record-answer-scroll,
+  .interview-answer-failure-reason,
+  .audio-recovery p,
+  .record-export-segments,
+  .mobile-composer .mobile-error
+) {
+  scrollbar-gutter: stable;
+}
+
+/* Unmeasured reading areas reserve matching edges to keep their content centred.
+   Measured dialog/panel headers retain their existing single-edge compensation. */
+:where(
+  .sidebar-conversations,
+  .dropdown-scroll:not(:has(.reasoning-model-list)),
+  .chat-scroll,
+  .floating-scroll,
+  .floating-notices,
+  .record-transcript-scroll,
+  .settings-sidebar,
+  .mobile-transcript-scroll,
+  .mobile-answer-scroll,
+  .mobile-composer,
+  .mobile-welcome,
+  .mobile-settings
+) {
+  scrollbar-gutter: stable both-edges;
+}

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { t } from '../i18n';
 import { useCloudSync } from '../stores/cloudSync';
 const kinds = [
@@ -6,7 +7,7 @@ const kinds = [
   ['knowledgebase', '知识库'],
 ] as const;
 const bytes = (value: number) => `${(value / 1_000_000).toFixed(2)} MB`;
-export function CloudStorageSummary() {
+export function CloudStorageSummary({ action, status }: { action?: ReactNode; status?: ReactNode }) {
   const storage = useCloudSync((s) => s.storage);
   const used = storage ? kinds.reduce((sum, [kind]) => sum + storage.storedBytes[kind], 0) : 0;
   const capacity = storage?.capacityBytes || 0;
@@ -15,7 +16,9 @@ export function CloudStorageSummary() {
     <section className="cloud-storage-summary" aria-label={t('云端容量')}>
       <div className="cloud-storage-heading">
         <strong>{t('云端存储')}</strong>
+        {action}
       </div>
+      {status}
       <div
         className="cloud-storage-bar"
         role="img"

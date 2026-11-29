@@ -115,7 +115,7 @@ export function DownloadButton({
         )}
       </span>
       <span ref={cancel} className="download-button-cancel" aria-hidden="true">
-        <X size={iconOnly ? 17 : 16} />
+        <X size={16} />
         {hoverLabel ? (
           <span className="download-button-cancel-label">{t(hoverLabel)}</span>
         ) : (

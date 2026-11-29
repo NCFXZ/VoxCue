@@ -99,7 +99,7 @@ export function AccountMigrationSelection({
                   setExpanded((previous) => ({ ...previous, [group]: !previous[group] }));
                 }}
               >
-                <ChevronRight size={15} />
+                <ChevronRight size={16} />
               </Button>
             </div>
             <div

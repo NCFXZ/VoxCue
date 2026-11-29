@@ -118,6 +118,29 @@ it('新模型就绪后取消会释放候选模型，下一包语音仍由原模�
   expect(s.old.close).not.toHaveBeenCalled();
   expect(s.old.feed).toHaveBeenCalledTimes(2);
 });
+it('retired and closed recognizers retain usage reports without admitting their stale transcript events', async () => {
+  const s = await setup();
+  const switching = s.switching();
+  s.load();
+  await Promise.resolve();
+  await Promise.resolve();
+  await s.feed();
+  await switching;
+  const usage: SpeechEvent = { type: 'usage', usage: {
+    session: 'synthetic-session', provider: 'openai', id: 'retired-request', audioMs: 200,
+  } };
+  const text: SpeechEvent = { type: 'segment', segment: {
+    id: 'old-segment', source: 'system', text: '已经退休的识别器', final: true, startMs: 0, endMs: 200,
+  } };
+  s.old.emit(usage);
+  s.old.emit(text);
+  expect(s.events).toEqual([usage]);
+  await s.router.close();
+  const closing: SpeechEvent = { type: 'usage', usage: { ...usage.usage, id: 'closing-request', audioMs: 64 } };
+  s.candidate.emit(closing);
+  s.candidate.emit(text);
+  expect(s.events).toEqual([usage, closing]);
+});
 it('两路输入都关闭时，候选就绪即可交接，无需等待下一包音频', async () => {
   const s = await setup();
   s.router.prepare([]);

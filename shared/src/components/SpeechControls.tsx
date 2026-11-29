@@ -24,6 +24,7 @@ export function SpeechControls({
   modelError,
   refreshModels,
   inputMode = 'remote',
+  onManageSpeech,
 }: {
   value: InterviewConfiguration;
   onChange(value: InterviewConfiguration): void;
@@ -34,6 +35,7 @@ export function SpeechControls({
   modelError?: string | null;
   refreshModels?(): void;
   inputMode?: InterviewInputMode;
+  onManageSpeech?(): void;
 }) {
   const { devices, loading: devicesLoading, loaded: devicesLoaded, error } = useAudioDevices();
   const resolved = useAuth((state) => state.resolved);
@@ -96,7 +98,7 @@ export function SpeechControls({
               >
                 <span>{c.label}</span>
                 <Menu.ItemIndicator className="dropdown-check">
-                  <Check size={13} />
+                  <Check size={14} />
                 </Menu.ItemIndicator>
               </Menu.RadioItem>
             ))}
@@ -204,8 +206,6 @@ export function SpeechControls({
           </div>
         </section>
       }
-      <ScreenCaptureSettings disabled={busy} />
-      <RemoteConnectionSettings disabled={busy} />
       <section
         className="speech-settings-section speech-answer-settings"
         aria-label={t('模型设置')}
@@ -217,6 +217,7 @@ export function SpeechControls({
           options={value.options}
           disabled={busy}
           onChange={(options) => change({ options })}
+          onManage={onManageSpeech}
         >
           <div className="speech-setting-row">
             <span className="speech-setting-label">{t('回答模型')}</span>
@@ -247,6 +248,13 @@ export function SpeechControls({
         <InterviewReveal className="speech-controls-error">{error && (
           <small role="alert" className="danger-text">{t(error)}</small>
         )}</InterviewReveal>
+      </section>
+      <section className="speech-settings-section speech-access-settings" aria-label={t('权限与连接')}>
+        <div className="speech-section-heading">
+          <h3>{t('权限与连接')}</h3>
+        </div>
+        <ScreenCaptureSettings disabled={busy} />
+        <RemoteConnectionSettings disabled={busy} />
       </section>
     </div>
   );

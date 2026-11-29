@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { profileDirectory } from '../../electron/accountProfilePaths';
+import { speechApiCredentialIds } from '../../electron/contracts/speechApi';
 import {
   ApiCredentialStore, readApiKeyRecords, removeRetiredApiKeyRecords,
 } from '../../electron/backend/api/credentials';
@@ -82,6 +83,42 @@ it('preserves unknown records in the app directory and defers historical system-
   expect(await readFile(unknown, 'utf8')).toBe('synthetic unknown record');
   await expect(readApiKeyRecords(root, decrypt)).rejects.toThrow('API 密钥记录无效');
   expect(decrypt).not.toHaveBeenCalled();
+});
+
+it.each(speechApiCredentialIds)('checks the inactive profile speech key %s before retiring a system key', async provider => {
+  const crypto = encryption();
+  const profile = profileDirectory(root, 'account:00000000-0000-4000-8000-000000000001');
+  const store = new ApiCredentialStore(profile, crypto, { folder: 'speech-api-keys', providers: speechApiCredentialIds });
+  await store.save(provider, { key: 'synthetic-speech-key' });
+  const candidate = vi.fn(async (value: Buffer) => crypto.decrypt(value));
+  await expect(readApiKeyRecords(root, candidate)).resolves.toBe(true);
+  expect(candidate).toHaveBeenCalledOnce();
+  await expect(readApiKeyRecords(root, async () => { throw Error('wrong candidate'); })).rejects.toThrow('wrong candidate');
+  const file = path.join(profile, 'auth-data/speech-api-keys', provider + '.json');
+  const envelope = JSON.parse(await readFile(file, 'utf8'));
+  envelope.ciphertext = (await crypto.encrypt(JSON.stringify({ config: { provider: 'other-provider' }, key: 'synthetic' }))).toString('base64');
+  await writeFile(file, JSON.stringify(envelope));
+  await expect(readApiKeyRecords(root, candidate)).rejects.toThrow('API 密钥记录无效');
+});
+
+it('retains unknown or redirected speech-key records during credential maintenance', async () => {
+  const auth = path.join(profileDirectory(root, 'local'), 'auth-data');
+  const directory = path.join(auth, 'speech-api-keys');
+  await mkdir(directory, { recursive: true });
+  const unknown = path.join(directory, 'unknown-provider.json');
+  await writeFile(unknown, 'synthetic unknown record');
+  const decrypt = vi.fn();
+  await expect(readApiKeyRecords(root, decrypt)).rejects.toThrow('API 密钥记录无效');
+  expect(await readFile(unknown, 'utf8')).toBe('synthetic unknown record');
+  expect(decrypt).not.toHaveBeenCalled();
+  await rm(unknown);
+  await rmdir(directory);
+  const unrelated = path.join(root, 'unrelated-speech-keys');
+  await mkdir(unrelated);
+  await writeFile(path.join(unrelated, 'openai.json'), 'synthetic redirected record');
+  await symlink(unrelated, directory, 'junction');
+  await expect(readApiKeyRecords(root, decrypt)).rejects.toThrow('API 密钥记录无效');
+  expect(await readFile(path.join(unrelated, 'openai.json'), 'utf8')).toBe('synthetic redirected record');
 });
 
 it('keeps a directory that mimics a retired credential name and removes sibling retired files', async () => {

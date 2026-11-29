@@ -23,11 +23,11 @@ export function InterviewAudioRecovery({ onSettings, container }: {
         title={state.reconnecting ? t('正在重新连接音频…') : t('音频采集已中断')}
         description={state.reconnecting ? undefined : t(state.speechError)}>
         <Button variant="outline" disabled={state.reconnecting} onClick={() => void state.reconnectAudio()}>
-          <Refresh size={15} />
+          <Refresh size={16} />
           {state.reconnecting ? t('连接中…') : t('重新连接音频')}
         </Button>
         <Button variant="ghost" disabled={state.reconnecting} onClick={onSettings}>
-          <Settings size={15} />
+          <Settings size={16} />
           {t('设置')}
         </Button>
       </InterviewNotice>

@@ -302,7 +302,9 @@ export function App() {
                   onComponentSettings={openComponentSettings}
                   onAISettings={(locateProviders) =>
                     locateProviders ? openSettings('ai', 'chatgpt', 'copilot') : openSettings('ai')}
+                  onServerSettings={(serverId) => setSettings({ category: 'ai', targets: { serverId } })}
                   onSpeechSettings={() => openSettings('interview', 'speech-device', 'speech-model')}
+                  onSpeechServiceSettings={() => openSettings('speech')}
                   onImportSettings={() => openSettings('account', 'account-migration')}
                   onAnnouncementAction={(target) => {
                     if (target === 'speech-model') openSettings('interview', 'speech-model');

@@ -312,7 +312,7 @@ try {
     left: getComputedStyle(e).paddingLeft,
     height: Math.round(e.getBoundingClientRect().height),
   }));
-  assert.deepEqual(searchStyle, { left: '20px', height: 44 });
+  assert.deepEqual(searchStyle, { left: '20px', height: 36 });
   await search.fill('合成');
   const clear = page.getByRole('button', { name: '清除搜索', exact: true });
   const clearBox = await clear.boundingBox();

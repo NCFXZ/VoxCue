@@ -8,6 +8,7 @@ import { ProviderIdentity } from '../../src/components/ProviderIdentity';
 import { ModelReasoningControl } from '../../src/components/ReasoningEffortControl';
 import { t } from '../../src/i18n';
 import {
+  rememberServiceModel,
   resolveServiceModel,
   startServiceModelSwitch,
   serviceModelPreferenceKey,
@@ -100,6 +101,17 @@ it('groups the saved key, usage and links beneath the service header with a sepa
   expect(html).not.toMatch(/<input\b/);
 });
 
+it.each(apiProviderIds)('shows the same compact edit icon for both %s key input and replacement', provider => {
+  for (const saved of [undefined, { provider }]) {
+    const html = renderToStaticMarkup(<ApiProviderSettings provider={provider} saved={saved} expanded known
+      onExpand={vi.fn()} onChange={vi.fn()} />);
+    const label = saved ? '更换密钥' : '输入 API 密钥';
+    const action = [...html.matchAll(/<button\b[^>]*class="api-text-action"[^>]*>[\s\S]*?<\/button>/g)]
+      .find(([button]) => button.includes(label))?.[0];
+    expect(action).toMatch(/<svg\b[^>]*style="width:14px;height:14px;/);
+  }
+});
+
 it.each([
   ['13.35523', '13.36'], ['8', '8.00'], ['0', '0.00'], ['-0.005', '-0.01'],
   ['99999999999999999999.995', '100000000000000000000.00'],
@@ -190,6 +202,24 @@ it('keeps API and subscription choices separate even when the model ID is shared
   expect(
     resolveServiceModel('chat', 'chatgpt', [model], { modelId: model.id, effort: 'auto' })?.effort,
   ).toBe('high');
+});
+
+it.each(['chat', 'interview'] as const)('restores the self-hosted model after switching services in %s', (scope) => {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  rememberServiceModel(scope, 'self-hosted', { modelId: 'chosen', effort: 'auto' });
+  rememberServiceModel(scope, 'openai', { modelId: 'remote', effort: 'auto' });
+  expect(JSON.parse(values.get(serviceModelPreferenceKey(scope))!)).toMatchObject({
+    active: 'openai', 'self-hosted': { modelId: 'chosen', effort: 'auto' },
+  });
+  startServiceModelSwitch('self-hosted');
+  expect(resolveServiceModel(scope, 'self-hosted', [
+    { id: 'first', label: 'First', description: '' },
+    { id: 'chosen', label: 'Chosen', description: '' },
+  ], { modelId: 'remote', effort: 'auto' })).toEqual({ modelId: 'chosen', effort: 'auto' });
 });
 
 it('shows the API default without presenting it as an explicit thinking level', () => {

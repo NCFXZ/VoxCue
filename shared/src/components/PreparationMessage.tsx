@@ -12,9 +12,10 @@ import { ResponseProgress } from './ResponseProgress';
 import { ChatSources } from './ChatSources';
 import { UserMessage } from './UserMessage';
 import { ChatMessageActions } from './ChatMessageActions';
+import { isServerId } from '../../electron/contracts/selfHostedServers';
 
 export const PreparationMessage = memo(function PreparationMessage({
-  message, timestamp, copied, onCopied, retryDisabled, onRetry,
+  message, timestamp, copied, onCopied, retryDisabled, onRetry, onServerSettings,
 }: {
   message: ChatMessage;
   timestamp?: number;
@@ -22,8 +23,12 @@ export const PreparationMessage = memo(function PreparationMessage({
   onCopied(id: string | null): void;
   retryDisabled?: boolean;
   onRetry(id: string): Promise<void>;
+  onServerSettings?(serverId: string): void;
 }) {
   useGeneralSettings((state) => state.language);
+  const profileWarning = message.status === 'completed' ? message.profileWarning : undefined;
+  const serverId = typeof message.provider === 'object' && message.provider.id === 'self-hosted' && isServerId(message.provider.serverId)
+    ? message.provider.serverId : undefined;
   const emptyAnswer = message.role !== 'assistant' || message.content
     ? null
     : message.status === 'failed'
@@ -74,6 +79,23 @@ export const PreparationMessage = memo(function PreparationMessage({
             </InterviewReveal>
           </div>
           <ProfileProposal message={message} />
+          <InterviewReveal resizeKey={profileWarning ?? ''}>
+            {profileWarning ? (
+              <p className="message-warning" role="status">
+                {t(profileWarning)}
+                {serverId && onServerSettings && <>
+                  {t('若反复出现，可在')}
+                  <a className="api-text-action" href={'#server-settings-' + serverId} onClick={(event) => {
+                    event.preventDefault();
+                    onServerSettings(serverId);
+                  }}>
+                    {t('服务器设置')}
+                  </a>
+                  {t('中关闭资料修改提案。')}
+                </>}
+              </p>
+            ) : null}
+          </InterviewReveal>
           <InterviewReveal resizeKey={message.error ?? ''}>
             {message.error ? (
               <p className="message-error" role="alert">

@@ -181,6 +181,7 @@ it('retired ASR settings are ignored without losing audio devices or answer pref
     useInterviewSettings.getState().update(configuration);
     expect(JSON.parse(saved)).toEqual({
       speechModel: 'paraformer',
+      aliyunRegion: 'beijing',
       inferenceDevice: 'cuda',
       microphoneEnabled: false,
       system: 'speaker',
@@ -213,4 +214,37 @@ it('preserves explicit Metal and answer preferences when restoring Mac speech se
   } finally {
     vi.unstubAllGlobals();
   }
+});
+it.each(['gpt-transcribe', 'gpt-4o-mini-transcribe', 'gpt-live-transcribe'])(
+  'restores OpenAI %s as live transcription and persists the same service selection', async speechApiModel => {
+    const key = 'copilot-interview-settings-v1';
+    let saved = JSON.stringify({ speechModel: 'api', speechProvider: 'openai', speechApiModel,
+      microphoneEnabled: false, system: 'synthetic-speaker', inferenceDevice: 'cpu', modelId: 'answer', effort: 'high' });
+    const setItem = vi.fn((name: string, value: string) => { if (name === key) saved = value; });
+    vi.stubGlobal('localStorage', { getItem: (name: string) => name === key ? saved : null, setItem });
+    try {
+      vi.resetModules();
+      const { useInterviewSettings } = await import('../../src/stores/interviewSettings');
+      const configuration = useInterviewSettings.getState().configuration;
+      expect(configuration).toMatchObject({ modelId: 'answer', effort: 'high', options: {
+        sources: ['system'], system: 'synthetic-speaker', inferenceDevice: 'cpu', speechModel: 'api',
+        speechProvider: 'openai', speechApiModel: 'gpt-live-transcribe',
+      } });
+      expect(setItem).not.toHaveBeenCalled();
+      useInterviewSettings.getState().update(configuration);
+      expect(JSON.parse(saved)).toMatchObject({ speechModel: 'api', speechProvider: 'openai', speechApiModel: 'gpt-live-transcribe',
+        system: 'synthetic-speaker', modelId: 'answer', effort: 'high' });
+    } finally { vi.unstubAllGlobals(); }
+  },
+);
+it.each([
+  ['aliyun', 'paraformer-realtime-v2'], ['volcengine', 'volc.bigasr.sauc.duration'],
+])('restores the existing %s speech model without upgrading it', async (speechProvider, speechApiModel) => {
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'copilot-interview-settings-v1'
+    ? JSON.stringify({ speechModel: 'api', speechProvider, speechApiModel }) : null });
+  try {
+    vi.resetModules();
+    const { useInterviewSettings } = await import('../../src/stores/interviewSettings');
+    expect(useInterviewSettings.getState().configuration.options).toMatchObject({ speechModel: 'api', speechProvider, speechApiModel });
+  } finally { vi.unstubAllGlobals(); }
 });

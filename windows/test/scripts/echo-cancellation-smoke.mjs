@@ -25,20 +25,26 @@ if (process.argv.includes('--runtime-bundle')) {
     'shared/electron/backend/speech/worker.js',
     'shared/electron/backend/speech/engine.js',
     'shared/electron/backend/speech/qwen.js',
+    'shared/electron/backend/speech/qwenLegacyEndpoint.js',
     'shared/electron/backend/speech/buffer.js',
     'shared/electron/backend/speech/models.js',
     'shared/electron/backend/speech/recognition.js',
     'shared/electron/backend/speech/recognizer.js',
     'shared/electron/backend/speech/recognizer-worker.js',
+    'shared/electron/backend/speech/remote.js',
+    'shared/electron/backend/selfHosted/transcription.js',
+    'shared/electron/backend/boundedJson.js',
+    'shared/electron/backend/cancellable.js',
     'shared/electron/contracts/speechSettings.js',
     'shared/electron/contracts/components.js',
+    'shared/electron/contracts/speechApi.js',
     'windows/electron/speech/echoCancellation.js',
   ]) {
     const destination = path.join(input, 'dist-electron', file);
     await mkdir(path.dirname(destination), { recursive: true });
     await cp(path.join(runtime, 'dist-electron', file), destination);
   }
-  for (const name of ['@ennuicastr/webrtcaec3.js', 'sherpa-onnx-node', 'sherpa-onnx-win-x64']) {
+  for (const name of ['@ennuicastr/webrtcaec3.js', 'sherpa-onnx-node', 'sherpa-onnx-win-x64', 'ws']) {
     const source = path.dirname(workspace.platformRequire.resolve(name + '/package.json'));
     const destination = path.join(input, 'node_modules', name);
     await mkdir(path.dirname(destination), { recursive: true });
@@ -50,7 +56,7 @@ if (process.argv.includes('--runtime-bundle')) {
   const archive = path.join(testRoot, 'app.asar');
   await createPackageWithOptions(input, archive, {
     unpackDir:
-      '{node_modules,dist-electron/shared/electron/backend/speech,dist-electron/shared/electron/contracts,dist-electron/windows/electron/speech}',
+      '{node_modules,dist-electron/shared/electron/backend,dist-electron/shared/electron/contracts,dist-electron/windows/electron/speech}',
   });
   runtime = archive + '.unpacked';
 }

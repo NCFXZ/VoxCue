@@ -28,7 +28,11 @@ const localMetrics = [
   ['outputTokens', '输出 token'],
 ] as const;
 
-export function ApiUsageValues({ balance, local }: { balance?: string | ApiBalance[]; local?: AppUsage | string }) {
+export function ApiUsageValues({ balance, local, metrics }: {
+  balance?: string | ApiBalance[];
+  local?: AppUsage | string;
+  metrics?: readonly { label: string; value: string }[];
+}) {
   return (
     <dl className="api-usage-values">
       {balance !== undefined && (
@@ -50,6 +54,12 @@ export function ApiUsageValues({ balance, local }: { balance?: string | ApiBalan
         <div className="api-usage-line" key={field}>
           <dt>{t(label)}</dt>
           <dd>{typeof local === 'string' ? local : local[field].toLocaleString(uiLocale())}</dd>
+        </div>
+      ))}
+      {metrics?.map(({ label, value }) => (
+        <div className="api-usage-line" key={label}>
+          <dt>{t(label)}</dt>
+          <dd>{value}</dd>
         </div>
       ))}
     </dl>
@@ -222,7 +232,6 @@ export function ApiProviderSettings({
               label="移除密钥"
               warning="仅移除此设备保存的密钥"
               iconOnly={false}
-              iconSize={16}
               fixedWidth
               revision={saved}
               disabled={locked}
@@ -255,7 +264,7 @@ export function ApiProviderSettings({
                     disabled={locked}
                     onClick={configure}
                   >
-                    {saved && <Edit size={13} />}
+                    <Edit size={14} />
                     {t(saved ? '更换密钥' : '输入 API 密钥')}
                   </button>
                 </div>
@@ -268,7 +277,7 @@ export function ApiProviderSettings({
                     onClick={() => void run(() => apiConnections.open(provider, 'keys'))}
                   >
                     {t('获取密钥')}
-                    <ArrowUpRight size={12} />
+                    <ArrowUpRight size={14} />
                   </button>
                   <button
                     type="button"
@@ -278,7 +287,7 @@ export function ApiProviderSettings({
                     onClick={() => void run(() => apiConnections.open(provider, 'billing'))}
                   >
                     {t('官方账单')}
-                    <ArrowUpRight size={12} />
+                    <ArrowUpRight size={14} />
                   </button>
                 </div>
               </div>
