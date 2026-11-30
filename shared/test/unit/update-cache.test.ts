@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { lstatSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,10 @@ import { regionLookup } from '../../electron/backend/downloads';
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return { ...fs, lstatSync: vi.fn(fs.lstatSync) };
+});
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, unlink: vi.fn(fs.unlink) };
 });
 vi.mock('../../../shared/electron/backend/atomicFile', async (original) => {
   const fs = await original<typeof import('../../../shared/electron/backend/atomicFile')>();
@@ -116,6 +120,7 @@ class NativeFixture extends EventEmitter {
     await writeFile(destination, payload);
   });
   quitAndInstall = vi.fn();
+  executeDownload = (AppUpdater.prototype as any).executeDownload;
   setFeedURL(options: any) {
     this.provider = new options.updateProvider({}, this, {
       platform: 'win32',
@@ -138,25 +143,22 @@ class NativeFixture extends EventEmitter {
     return this.verified(file);
   }
   async downloadUpdate(token: any) {
-    const pending = this.helper.cacheDirForPendingUpdate;
-    if (this.hold) {
-      await mkdir(pending, { recursive: true });
-      await writeFile(path.join(pending, 'temp-' + name), 'partial');
-      this.started();
-      return new Promise<never>((_, reject) =>
-        token.onCancel(() => reject(Error('Stock cancelled'))),
-      );
-    }
     // Exercise the installed stock helper and executeDownload cache-hit path,
     // with an owned synthetic payload replacing only the native network task.
-    return (AppUpdater.prototype as any).executeDownload.call(this, {
+    return this.executeDownload({
       fileExtension: 'exe',
       fileInfo: this.provider.resolveFiles(this.info)[0],
       downloadUpdateOptions: {
         cancellationToken: token,
         updateInfoAndProvider: { info: this.info, provider: this.provider },
       },
-      task: this.task,
+      task: this.hold ? async (destination: string) => {
+        await writeFile(destination, 'partial');
+        this.started();
+        return new Promise<never>((_, reject) =>
+          token.onCancel(() => reject(Error('Stock cancelled'))),
+        );
+      } : this.task,
       done: async (event: unknown) => {
         this.installerRestored = true;
         this.emit('update-downloaded', event);
@@ -605,7 +607,10 @@ describe('Windows stock pending cache ownership', () => {
     await cache.beginDownload(info);
     const pending = path.join(root, 'stock', 'pending');
     await mkdir(pending, { recursive: true });
-    await writeFile(path.join(pending, 'temp-' + name), 'partial');
+    const temporary = path.join(pending, 'temp-' + name);
+    await writeFile(temporary, 'partial', { flag: 'wx' });
+    const owned = lstatSync(temporary, { bigint: true });
+    await cache.recordPartial([owned.dev, owned.ino, owned.birthtimeNs].join('/'));
     await writeFile(path.join(pending, 'keep.txt'), 'unrelated');
     const restarted = setup();
     await restarted.driver.checkForUpdates();
@@ -622,6 +627,172 @@ describe('Windows stock pending cache ownership', () => {
     expect(restarted.driver.isAutomaticDownloadAllowed?.()).toBe(true);
     await restarted.driver.dispose?.();
   });
+  it.each([false, true])('recovers from a same-name conflict, restores the signed cache, and preserves other files (replaced=%s)', async replaced => {
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await cache.latest(false, async () => info);
+    const fresh = setup();
+    const pending = fresh.updater.helper.cacheDirForPendingUpdate;
+    await mkdir(pending, { recursive: true });
+    const temporary = path.join(pending, 'temp-' + name);
+    await writeFile(temporary, 'legacy file');
+    await cache.beginDownload(info);
+    if (replaced) {
+      const owned = lstatSync(temporary, { bigint: true });
+      await cache.recordPartial([owned.dev, owned.ino, owned.birthtimeNs].join('/'));
+      await rename(temporary, temporary + '.old');
+      await writeFile(temporary, 'replacement');
+    }
+    const preserved = [name, '0-temp-' + name, name + '.blockmap', 'older-version.exe'];
+    for (const file of preserved) await writeFile(path.join(pending, file), file);
+    await fresh.driver.checkForUpdates();
+    await fresh.driver.downloadUpdate();
+    const cached = fresh.updater.installerPath!;
+    expect(path.basename(cached)).toMatch(/^voxcue-[a-f0-9]{32}-VoxCue-Setup-/);
+    expect(await readFile(cached)).toEqual(payload);
+    const method = vi.fn();
+    await fresh.driver.downloadUpdate(undefined, method);
+    expect(method.mock.calls).toEqual([['cached']]);
+    await fresh.driver.dispose?.();
+    const next = setup();
+    await next.driver.checkForUpdates();
+    await expect(next.driver.restoreDownloadedUpdate?.()).resolves.toBe(true);
+    expect(next.requests).not.toHaveBeenCalled();
+    await next.driver.quitAndInstall();
+    expect(next.updater.verified).toHaveBeenCalledWith(cached);
+    expect(next.updater.installerPath).toBe(cached);
+    expect(await readFile(temporary, 'utf8')).toBe(replaced ? 'replacement' : 'legacy file');
+    for (const file of preserved) expect(await readFile(path.join(pending, file), 'utf8')).toBe(file);
+    await next.driver.dispose?.();
+  });
+  it.each(['pending/current.blockmap', 'current.blockmap', 'pending/update-info.json'])('refuses a linked stock working file %s', async slot => {
+    const fresh = setup();
+    await fresh.driver.checkForUpdates();
+    const external = path.join(root, 'other-user-file');
+    await writeFile(external, 'preserve');
+    await mkdir(fresh.updater.helper.cacheDirForPendingUpdate, { recursive: true });
+    await link(external, path.join(fresh.updater.helper.cacheDir, slot));
+    await expect(fresh.driver.downloadUpdate()).rejects.toThrow('Unsafe native update working file');
+    expect(fresh.updater.task).not.toHaveBeenCalled();
+    expect(await readFile(external, 'utf8')).toBe('preserve');
+    await fresh.driver.dispose?.();
+  });
+  it('rejects a native metadata path before stock resolves it', async () => {
+    const fresh = setup();
+    await fresh.driver.checkForUpdates();
+    const pending = fresh.updater.helper.cacheDirForPendingUpdate;
+    await mkdir(pending, { recursive: true });
+    await writeFile(path.join(pending, 'update-info.json'),
+      JSON.stringify({ fileName: '../unrelated.exe', sha512: digest }));
+    const stock = vi.spyOn(fresh.updater.helper, 'validateDownloadedPath');
+    await expect(fresh.driver.downloadUpdate()).rejects.toThrow('Unsafe native update cache filename');
+    expect(stock).not.toHaveBeenCalled();
+    expect(fresh.updater.task).not.toHaveBeenCalled();
+  });
+  it.each(['missing', 'replaced'] as const)('offers a fresh download in the same session when the installer is %s', async condition => {
+    const { updater, driver } = setup();
+    const service = new UpdateService({
+      currentVersion: '1.0.0', autoDownload: false, driver,
+      isInterviewActive: () => false, prepareInstall: async () => true, emit() {},
+    });
+    try {
+      await service.start();
+      expect((await service.download()).phase).toBe('downloaded');
+      const original = updater.installerPath!;
+      if (condition === 'missing') await unlink(original);
+      else await writeFile(original, Buffer.alloc(payload.length));
+
+      expect(await service.install()).toMatchObject({ phase: 'available', progress: null });
+      expect(updater.quitAndInstall).not.toHaveBeenCalled();
+      expect((await service.download()).phase).toBe('downloaded');
+      expect(updater.task).toHaveBeenCalledTimes(2);
+      expect(await readFile(updater.installerPath!)).toEqual(payload);
+      if (condition === 'replaced') {
+        expect(updater.installerPath).not.toBe(original);
+        expect(await readFile(original)).toEqual(Buffer.alloc(payload.length));
+      }
+      updater.quitAndInstall.mockImplementationOnce(() => { throw Error('Handoff declined'); });
+      expect((await service.install()).phase).toBe('downloaded');
+      await service.install();
+      expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
+    } finally {
+      await service.dispose();
+    }
+  });
+  it('retires owned pending installers across consecutive upgrades while keeping the NSIS baseline and unknown files', async () => {
+    let installedVersion = '1.0.0';
+    const pending = path.join(root, 'stock/pending');
+    await mkdir(pending, { recursive: true });
+    const baseline = path.join(root, 'stock/installer.exe');
+    const oldBlockmap = path.join(root, 'stock/current.blockmap');
+    const legacy = path.join(pending, 'VoxCue-Setup-0.9.9-x64.exe');
+    for (const file of [baseline, oldBlockmap, legacy]) await writeFile(file, 'keep');
+    let previous: string | undefined;
+    for (const version of ['1.0.1', '1.0.2', '1.0.3']) {
+      const { driver, updater } = setup(async input => {
+        const source = new URL(String(input)).hostname === 'api.github.com' ? release : metadata;
+        return new Response(JSON.stringify(source).replaceAll('1.0.1', version));
+      });
+      updater.currentVersion = { version: installedVersion };
+      await driver.checkForUpdates(true);
+      if (previous) await expect(readFile(previous)).rejects.toMatchObject({ code: 'ENOENT' });
+      await driver.downloadUpdate();
+      previous = updater.installerPath!;
+      expect(await readFile(previous)).toEqual(payload);
+      expect((await state()).ownedInstallers).toHaveLength(1);
+      await driver.dispose?.();
+      installedVersion = version;
+    }
+    for (const file of [baseline, oldBlockmap, legacy]) expect(await readFile(file, 'utf8')).toBe('keep');
+  });
+  it('remembers a published installer after a crash before stock metadata was written', async () => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    const journal = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await journal.beginDownload(info);
+    const pending = path.join(root, 'stock/pending');
+    await mkdir(pending, { recursive: true });
+    const partial = path.join(pending, 'temp-' + name);
+    await writeFile(partial, payload);
+    const file = lstatSync(partial, { bigint: true });
+    await journal.recordPartial([file.dev, file.ino, file.birthtimeNs].join('/'));
+    const published = path.join(pending, name);
+    await rename(partial, published);
+    const next = setup();
+    await next.driver.checkForUpdates(true);
+    expect(await readFile(published)).toEqual(payload);
+    expect((await state()).ownedInstallers).toHaveLength(1);
+    const installed = setup();
+    installed.updater.currentVersion = { version: '1.0.1' };
+    await installed.driver.checkForUpdates(true);
+    await expect(readFile(published)).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const run of [first, next, installed]) await run.driver.dispose?.();
+  });
+  it.each(['busy file', 'byte-identical replacement', 'modified contents'] as const)(
+    'preserves a %s during installed-file collection', async condition => {
+      const first = setup();
+      await first.driver.checkForUpdates();
+      await first.driver.downloadUpdate();
+      const file = first.updater.installerPath!;
+      await first.driver.dispose?.();
+      if (condition === 'busy file') {
+        vi.mocked(unlink).mockRejectedValueOnce(Object.assign(Error('busy'), { code: 'EBUSY' }));
+      } else if (condition === 'byte-identical replacement') {
+        await rename(file, file + '.original');
+        await writeFile(file, payload);
+      } else await writeFile(file, Buffer.alloc(payload.length));
+      const next = setup();
+      next.updater.currentVersion = { version: '1.0.1' };
+      await next.driver.checkForUpdates(true);
+      expect(await readFile(file)).toEqual(condition === 'modified contents' ? Buffer.alloc(payload.length) : payload);
+      if (condition === 'busy file') {
+        expect((await state()).ownedInstallers).toHaveLength(1);
+        await next.driver.checkForUpdates(true);
+        await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      expect((await state()).ownedInstallers).toHaveLength(0);
+      await next.driver.dispose?.();
+    },
+  );
   it.each(['journal', 'pending directory'] as const)('retries a temporarily busy %s without restarting or skipping recovery', async busy => {
     const saved = new UpdateCache(cacheDirectory(), 'windows-x64');
     await saved.latest(false, async () => info);
@@ -661,12 +832,15 @@ describe('Windows stock pending cache ownership', () => {
     });
     const outcome = fixture.driver.downloadUpdate().catch((error: Error) => error);
     await started;
+    const unrelated = path.join(fixture.updater.helper.cacheDirForPendingUpdate, 'other.blockmap');
+    await writeFile(unrelated, 'other release');
     await fixture.driver.dispose?.();
     expect(((await outcome) as Error).name).toBe('AbortError');
     await expect(
       readFile(path.join(root, 'stock', 'pending', 'temp-' + name)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await state()).download).toBeUndefined();
+    expect(await readFile(unrelated, 'utf8')).toBe('other release');
     expect(setup().driver.isAutomaticDownloadAllowed?.()).toBe(false);
   });
   it('aborts a pending release read on dispose while preserving the durable failed-attempt throttle', async () => {

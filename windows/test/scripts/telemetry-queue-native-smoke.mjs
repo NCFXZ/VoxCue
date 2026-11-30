@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFile, readdir, copyFile } from 'node:fs/promises';
+import { readFile, readdir, copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +8,7 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import { probe, probeExecutable, holdExclusiveFiles } from './window-probe.mjs';
 assert.equal(probe('desktop').interactive, true);
-const { TelemetryQueue } = workspace.platformRequire(
+const { TelemetryQueue, telemetryQueueFile, telemetryDetailQueueFile } = workspace.platformRequire(
   path.join(
     workspace.platformRoot,
     'dist-electron/shared/electron/backend/telemetry/queue.js',
@@ -71,6 +71,38 @@ assert.equal((await readdir(testRoot)).filter((name) => name.endsWith('.tmp')).l
 console.log(
   'PASS actual Windows exclusive handle blocks atomic replacement, previous bytes survive, 101 concurrent saves merge without lost events, retry commits and temporary files clear',
 );
+
+const backend = path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend');
+const { eraseOwnerDeviceData } = workspace.platformRequire(path.join(backend, 'cloud/eraseOwnerDeviceData.js'));
+const { deferredOwnerRef } = workspace.platformRequire(path.join(backend, 'telemetry/identity.js'));
+const eraseRoot = path.join(testRoot, 'account-erasure');
+await mkdir(eraseRoot);
+const origin = 'https://accounts.example.test';
+const owner = randomUUID(), other = randomUUID();
+const erasureQueues = [[telemetryQueueFile, 2], [telemetryDetailQueueFile, 3]];
+const records = [owner, other].map(id => ({
+  id: randomUUID(), installationId, identityRef: deferredOwnerRef(origin, installationId, id),
+}));
+for (const [name, schemaVersion] of erasureQueues) {
+  await writeFile(path.join(eraseRoot, name), JSON.stringify({ schemaVersion, events: records }));
+}
+const orphan = path.join(eraseRoot, telemetryDetailQueueFile + '.' + randomUUID() + '.tmp');
+await writeFile(orphan, 'unfinished synthetic write');
+const releaseOrphan = await holdExclusiveFiles([orphan]);
+const erase = () => eraseOwnerDeviceData(eraseRoot, origin, owner);
+try {
+  await assert.rejects(erase(), error => ['EPERM', 'EACCES', 'EBUSY'].includes(error.code));
+  for (const [name] of erasureQueues)
+    assert.deepEqual(JSON.parse(await readFile(path.join(eraseRoot, name), 'utf8')).events, records);
+} finally {
+  await releaseOrphan();
+}
+await erase();
+await erase();
+await assert.rejects(readFile(orphan), { code: 'ENOENT' });
+for (const [name] of erasureQueues)
+  assert.deepEqual(JSON.parse(await readFile(path.join(eraseRoot, name), 'utf8')).events, [records[1]]);
+console.log('PASS account erasure retries after releasing a locked staging file and preserves the other owner in both queues');
 
 const isolatedExecutable=path.join(testRoot,'isolated-probe.exe');
 await copyFile(probeExecutable,isolatedExecutable);

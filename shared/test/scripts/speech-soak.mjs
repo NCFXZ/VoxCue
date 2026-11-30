@@ -64,8 +64,9 @@ const waves = ['chinese', 'english'].map((n) =>
   sherpa.readWave(path.join(fixtureRoot, `${n}.wav`), false),
 );
 let offsets = [0, 0];
-const origin = performance.now(),
+const started = performance.now(),
   cpu = process.cpuUsage();
+let captureStarted;
 try {
   await reply(
     {
@@ -76,8 +77,10 @@ try {
     (value) => value.ready,
     'ASR initialization',
   );
-  while (performance.now() - origin < seconds * 1000) {
-    const elapsed = performance.now() - origin;
+  // Capture starts when the worker is ready. Loading a model produces no audio packets.
+  captureStarted = performance.now();
+  while (performance.now() - captureStarted < seconds * 1000) {
+    const elapsed = performance.now() - captureStarted;
     if (elapsed >= nextProgress) {
       console.log(
         `Speech soak progress ${Math.floor(elapsed / 1000)}/${seconds}s queue=${queued}ms maxQueue=${maxQueued}ms errors=${errors.length}`,
@@ -118,7 +121,7 @@ try {
       });
     if (queued > 2000 || errors.length) throw Error('Speech queue/error bound failed');
     await new Promise((r) =>
-      setTimeout(r, Math.max(1, (sequence / 2) * 32 - (performance.now() - origin))),
+      setTimeout(r, Math.max(1, (sequence / 2) * 32 - (performance.now() - captureStarted))),
     );
   }
   await reply(
@@ -145,7 +148,8 @@ try {
   console.log(
     JSON.stringify(
       {
-        wallMs: performance.now() - origin,
+        wallMs: performance.now() - started,
+        initializationMs: captureStarted === undefined ? null : captureStarted - started,
         audioMs,
         inferenceMs,
         maxQueueMs: maxQueued,

@@ -111,7 +111,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '通过 OpenAI 兼容接口按句转写。': 'Transcribes each sentence through an OpenAI-compatible API.',
   '通过 FunASR 接口实时转写。': 'Transcribes speech in real time through a FunASR API.',
   'wss://主机:10095': 'wss://host:10095',
-  'http://主机:端口/v1': 'http://host:port/v1',
+  'https://主机:端口/v1': 'https://host:port/v1',
   '自建服务器返回的数据格式无效。': 'The self-hosted server returned invalid data.',
   '未使用 HTTPS，同一网络中的他人可能看到内容。': 'Not using HTTPS. Others on the same network may see the content.',
   '当前 WebSocket 连接未加密，音频将以明文传输': 'This WebSocket connection is unencrypted. Audio will be sent in plaintext.',

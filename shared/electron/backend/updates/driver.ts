@@ -1,13 +1,16 @@
 import { createReadStream, existsSync, type BigIntStats } from 'node:fs';
-import { lstat, readFile, realpath, unlink } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { lstat, open, readFile, realpath, unlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 import { storeUpdateMessage } from '../../contracts/updates';
 import type { UpdateDriver } from './service';
-import type { UpdateCheckSource } from '../../contracts/telemetryOperations';
+import type { UpdateCheckSource, UpdateDownloadMethod } from '../../contracts/telemetryOperations';
 import { compareVersions, releaseTarget } from './releases';
 import type { AppUpdater } from 'electron-updater';
+import type { DownloadExecutorTask } from 'electron-updater/out/AppUpdater';
+import type { DownloadedUpdateHelper } from 'electron-updater/out/DownloadedUpdateHelper';
 import { fetchPlatformUpdate, platformReleaseProvider, type ReleaseFetch } from './provider';
 import {
   UpdateCache,
@@ -20,12 +23,20 @@ interface DriverOptions {
   cacheDirectory?: string;
   mapInfo?: typeof platformUpdateInfo;
   validate?: typeof validatePlatformUpdate;
+  installEvents?: Pick<EventEmitter, 'once' | 'removeListener'>;
 }
 // Pinned electron-updater internals are confined to this adapter. Installation
 // still runs through its stock downloader, signature verifier and NSIS state.
 interface StockCacheAccess {
   readonly installerPath: string | null;
-  getOrCreateDownloadHelper(): Promise<{ cacheDir: string; cacheDirForPendingUpdate: string }>;
+  differentialDownloadInstaller?: (...args: any[]) => Promise<boolean>;
+  executeDownload(options: DownloadExecutorTask): Promise<string[]>;
+  getOrCreateDownloadHelper(): Promise<{
+    cacheDir: string;
+    cacheDirForPendingUpdate: string;
+    cleanCacheDirForPendingUpdate(): Promise<void>;
+    validateDownloadedPath: DownloadedUpdateHelper['validateDownloadedPath'];
+  }>;
   verifySignature(file: string): Promise<string | null>;
   httpExecutor: {
     download: (...args: any[]) => Promise<any>;
@@ -37,6 +48,19 @@ interface VerifiedInstaller {
   identity: string;
 }
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+const partialIdentity = (stat: BigIntStats) =>
+  stat.isFile() && stat.ino > 0n && stat.birthtimeNs > 0n
+    ? [stat.dev, stat.ino, stat.birthtimeNs].join('/')
+    : undefined;
+const installerIdentity = (file: string, info: PlatformUpdateInfo, stat: BigIntStats) =>
+  [file, info.sha512, stat.dev, stat.ino, stat.size, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs].join('\0');
+const stockName = (binary: string, slot?: string) => slot ? `voxcue-${slot}-${binary}` : binary;
+function matchesStockName(name: unknown, binary: string): name is string {
+  if (name === binary) return true;
+  if (typeof name !== 'string') return false;
+  const slot = /^voxcue-([a-f0-9]{32})-/.exec(name)?.[1];
+  return !!slot && name === stockName(binary, slot);
+}
 
 export function configurePlatformUpdates(
   updater: AppUpdater,
@@ -46,6 +70,7 @@ export function configurePlatformUpdates(
   options: DriverOptions = {},
 ): UpdateDriver {
   const lifetime = new AbortController();
+  const cacheEvents = new EventEmitter();
   const native = updater as unknown as StockCacheAccess;
   const validate = options.validate ?? validatePlatformUpdate;
   const mapInfo = options.mapInfo ?? platformUpdateInfo;
@@ -91,6 +116,9 @@ export function configurePlatformUpdates(
     if (path.dirname(pending) !== root || path.basename(pending) !== 'pending')
       throw Error('Invalid native update cache directory');
     try {
+      const parent = await lstat(root);
+      if (!parent.isDirectory() || parent.isSymbolicLink())
+        throw Error('Unsafe native update cache directory');
       const directory = await lstat(pending);
       if (
         !directory.isDirectory() ||
@@ -109,7 +137,11 @@ export function configurePlatformUpdates(
       const stat = await lstat(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096)
         throw Error('Unsafe native update cache metadata');
-      return JSON.parse(await readFile(file, 'utf8')) as { fileName?: unknown; sha512?: unknown };
+      const metadata = JSON.parse(await readFile(file, 'utf8')) as { fileName?: unknown; sha512?: unknown } | null;
+      if (metadata && typeof metadata.fileName === 'string' &&
+          (!/^[\w.-]+$/.test(metadata.fileName) || metadata.fileName === '.' || metadata.fileName === '..'))
+        throw Error('Unsafe native update cache filename');
+      return metadata;
     } catch (error) {
       if (absent(error) || error instanceof SyntaxError) return null;
       throw error;
@@ -124,10 +156,16 @@ export function configurePlatformUpdates(
     info = validate(info, target);
     signal?.throwIfAborted();
     const pending = await pendingDirectory();
-    const file = path.join(pending, info.selectedRelease.binary.name);
     const metadata = await cachedInfo(pending);
-    if (metadata?.fileName !== info.selectedRelease.binary.name || metadata.sha512 !== info.sha512)
+    if (!metadata || !matchesStockName(metadata.fileName, info.selectedRelease.binary.name) ||
+        metadata.sha512 !== info.sha512)
       return false;
+    return verifyInstallerFile(path.join(pending, metadata.fileName), info, signal, verifySignature, checked);
+  }
+  async function verifyInstallerFile(
+    file: string, info: PlatformUpdateInfo, signal?: AbortSignal, verifySignature = false,
+    checked?: VerifiedInstaller | false,
+  ) {
     let stat;
     try {
       stat = await lstat(file, { bigint: true });
@@ -137,9 +175,7 @@ export function configurePlatformUpdates(
     }
     if (!stat.isFile() || stat.isSymbolicLink()) throw Error('Unsafe cached update file');
     if (stat.size !== BigInt(info.selectedRelease.binary.size)) return false;
-    const identity = (s: BigIntStats) =>
-      [file, info.sha512, s.dev, s.ino, s.size, s.birthtimeNs, s.ctimeNs, s.mtimeNs].join('\0');
-    const observed = identity(stat);
+    const observed = installerIdentity(file, info, stat);
     if (checked && checked.identity === observed && stat.ino > 0n && stat.ctimeNs > 0n) {
       signal?.throwIfAborted();
       return checked;
@@ -154,40 +190,154 @@ export function configurePlatformUpdates(
       const after = await lstat(file, { bigint: true }).catch(error => {
         if (!absent(error)) throw error;
       });
-      if (!after?.isFile() || identity(after) !== observed) throw Error('Offline update cache changed');
+      if (!after?.isFile() || installerIdentity(file, info, after) !== observed) throw Error('Offline update cache changed');
     }
     signal?.throwIfAborted();
     return { file, identity: observed };
   }
+  async function collectInstalledFiles() {
+    if (!cache || !cache.ownedInstallers().length || target !== 'windows-x64') return;
+    const pending = await pendingDirectory();
+    const retired = new Set<string>();
+    for (const item of cache.ownedInstallers()) {
+      lifetime.signal.throwIfAborted();
+      if (compareVersions(item.info.version, updater.currentVersion.version) > 0) continue;
+      const file = path.join(pending, stockName(item.info.selectedRelease.binary.name, item.slot));
+      if (file === native.installerPath) continue;
+      try {
+        const before = await lstat(file, { bigint: true });
+        if (before.nlink === 1n && partialIdentity(before) === item.identity) {
+          const verified = await verifyInstallerFile(file, item.info, lifetime.signal);
+          if (verified) {
+            const after = await lstat(file, { bigint: true });
+            lifetime.signal.throwIfAborted();
+            if (file === native.installerPath) continue;
+            if (after.nlink === 1n && partialIdentity(after) === item.identity &&
+                installerIdentity(file, item.info, after) === verified.identity) await unlink(file);
+          }
+        }
+        retired.add(item.identity);
+      } catch (error) {
+        if (absent(error)) retired.add(item.identity);
+        // Keep the record on sharing violations or I/O failure for the next check.
+      }
+    }
+    await cache.forgetInstallers(retired);
+  }
   async function removePartial(info: PlatformUpdateInfo) {
     const pending = await pendingDirectory();
+    const { identity, slot } = cache?.partialIdentity() ?? {};
+    if (!identity) return;
+    const file = path.join(pending, 'temp-' + stockName(info.selectedRelease.binary.name, slot));
+    try {
+      const stat = await lstat(file, { bigint: true });
+      if (stat.isDirectory()) throw Error('Unsafe partial update file');
+      if (partialIdentity(stat) === identity) await unlink(file);
+    } catch (error) {
+      if (!absent(error)) throw error;
+    }
+  }
+
+  async function guardedDownload(
+    info: PlatformUpdateInfo,
+    signal: AbortSignal,
+    offline: VerifiedInstaller | false,
+    reportMethod?: (method: UpdateDownloadMethod) => void,
+  ) {
+    const run = () => stockDownload(signal, Boolean(offline), reportMethod);
+    if (target !== 'windows-x64' || !cache) return run();
+    const helper = await native.getOrCreateDownloadHelper();
+    const pending = await pendingDirectory();
     const binary = info.selectedRelease.binary.name;
-    const names = [
-      binary,
-      `temp-${binary}`,
-      `0-temp-${binary}`,
-      `1-temp-${binary}`,
-      `2-temp-${binary}`,
-    ];
-    const metadata = await cachedInfo(pending);
-    if (metadata?.fileName === binary && metadata.sha512 === info.sha512)
-      names.push('update-info.json');
-    for (const name of names) {
-      const file = path.join(pending, name);
+    const execute = native.executeDownload;
+    const clean = helper.cleanCacheDirForPendingUpdate;
+    // Stock writes these working files even on certain cache hits. Never let
+    // a link in an updater-owned slot redirect a write to someone else's file.
+    for (const file of [path.join(helper.cacheDir, 'current.blockmap'),
+      path.join(pending, 'current.blockmap'), path.join(pending, 'update-info.json')]) {
       try {
         const stat = await lstat(file);
-        if (!stat.isFile() && !stat.isSymbolicLink()) throw Error('Unsafe partial update file');
-        await unlink(file);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)
+          throw Error('Unsafe native update working file');
       } catch (error) {
         if (!absent(error)) throw error;
       }
+    }
+    // Stock clear() also resets its in-memory installer. Its emptyDir() would
+    // discard unrelated installers, blockmaps and user files on any failure.
+    helper.cleanCacheDirForPendingUpdate = async () => {};
+    native.executeDownload = async function (options) {
+      let slot: string | undefined;
+      const verified = await complete(info, signal, true, offline);
+      if (!verified && offline) throw Error('Offline update cache changed');
+      if (!verified) {
+        // Stock may unlink either destination. Keep an occupied legacy or
+        // user path intact and let the native cache metadata name the new slot.
+        for (const name of [binary, 'temp-' + binary]) {
+          try {
+            await lstat(path.join(pending, name));
+          } catch (error) {
+            if (absent(error)) continue;
+            throw error;
+          }
+          slot = randomUUID().replaceAll('-', '');
+          break;
+        }
+      }
+      const name = stockName(binary, slot);
+      let fileInfo = options.fileInfo;
+      if (slot) {
+        // executeDownload consults this URL for its local filename only. The
+        // NSIS task closes over the originally resolved remote URL and digest.
+        const url = new URL(fileInfo.url.href);
+        url.pathname = url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1) + name;
+        fileInfo = { ...fileInfo, url };
+      }
+      const validateDownloadedPath = helper.validateDownloadedPath;
+      helper.validateDownloadedPath = async () => {
+        if (!verified) return null;
+        // Stock's same-process fast path checks existence only. Supply the
+        // authenticated local path; stock done(false) restores its native state.
+        const hit = await complete(info, signal, true, verified);
+        if (!hit || hit.identity !== verified.identity) throw Error('Offline update cache changed');
+        reportMethod?.('cached');
+        return hit.file;
+      };
+      try {
+        return await execute.call(this, {
+          ...options,
+          fileInfo,
+          task: async (destination, ...args) => {
+            if (offline) throw Error('Offline update cache changed');
+            if (destination !== path.join(pending, 'temp-' + name))
+              throw Error('Unexpected stock update destination');
+            const handle = await open(destination, 'wx');
+            try {
+              const identity = partialIdentity(await handle.stat({ bigint: true }));
+              if (!identity) throw Error('Cannot identify the partial update file');
+              await cache.recordPartial(identity, slot);
+            } finally {
+              await handle.close();
+            }
+            return options.task(destination, ...args);
+          },
+        });
+      } finally {
+        helper.validateDownloadedPath = validateDownloadedPath;
+      }
+    };
+    try {
+      return await run();
+    } finally {
+      native.executeDownload = execute;
+      helper.cleanCacheDirForPendingUpdate = clean;
     }
   }
   function recover() {
     recovering ??= (async () => {
       const journal = cache?.journal();
       if (!journal) return;
-      if (await complete(journal)) await cache!.clearJournal();
+      if (await complete(journal)) await cache!.clearJournal(true);
       else await clearIncomplete(journal, true);
     })().catch(error => {
       recovering = undefined;
@@ -212,9 +362,25 @@ export function configurePlatformUpdates(
       failure ??= error;
     }
     if (failure) throw failure;
-    await cache!.clearJournal();
+    // Stock can rename the verified download just before crashing while it
+    // writes update-info.json. Retain ownership of that exact final inode too.
+    const partial = cache!.partialIdentity();
+    let published = false;
+    if (partial) {
+      const final = path.join(await pendingDirectory(), stockName(info.selectedRelease.binary.name, partial.slot));
+      try {
+        published = partialIdentity(await lstat(final, { bigint: true })) === partial.identity;
+      } catch (error) {
+        if (!absent(error)) throw error;
+      }
+    }
+    await cache!.clearJournal(published);
   }
-  async function stockDownload(signal: AbortSignal, offline = false) {
+  async function stockDownload(
+    signal: AbortSignal,
+    offline = false,
+    reportMethod?: (method: UpdateDownloadMethod) => void,
+  ) {
     signal.throwIfAborted();
     const { CancellationToken } = createRequire(require.resolve('electron-updater/package.json'))(
       'builder-util-runtime',
@@ -222,13 +388,28 @@ export function configurePlatformUpdates(
     const cancellation = new CancellationToken();
     const abort = () => cancellation.cancel();
     signal.addEventListener('abort', abort, { once: true });
-    const executor = offline ? native.httpExecutor : undefined;
+    const observe = target === 'windows-x64' && !offline && reportMethod;
+    const executor = offline || observe ? native.httpExecutor : undefined;
     const download = executor?.download,
       buffer = executor?.downloadToBuffer;
-    if (executor) {
+    const differential = observe && native.differentialDownloadInstaller;
+    let attemptedDelta = false;
+    if (offline && executor) {
       // Never fall through to network if a complete cache changes while restoring.
       executor.download = executor.downloadToBuffer = async () => {
         throw Error('Offline update cache changed');
+      };
+    } else if (observe && executor && differential) {
+      // Observe the pinned NSIS downloader at its actual transfer boundaries.
+      // The fallback counts only once NSIS starts the full installer transfer.
+      native.differentialDownloadInstaller = function (...args) {
+        attemptedDelta = true;
+        observe('delta');
+        return differential.apply(this, args);
+      };
+      executor.download = function (...args) {
+        observe(attemptedDelta ? 'full_fallback' : 'full');
+        return download!.apply(this, args);
       };
     }
     try {
@@ -244,6 +425,7 @@ export function configurePlatformUpdates(
         executor.download = download!;
         executor.downloadToBuffer = buffer!;
       }
+      if (differential) native.differentialDownloadInstaller = differential;
     }
   }
   return {
@@ -272,10 +454,12 @@ export function configurePlatformUpdates(
       updater.allowPrerelease = value;
     },
     on(event, listener) {
-      if (event !== 'download-invalidated') updater.on(event, listener);
+      if (event === 'download-invalidated') cacheEvents.on(event, listener);
+      else updater.on(event, listener);
     },
     removeListener(event, listener) {
-      if (event !== 'download-invalidated') updater.removeListener(event, listener);
+      if (event === 'download-invalidated') cacheEvents.removeListener(event, listener);
+      else updater.removeListener(event, listener);
     },
     checkForUpdates(force = false) {
       if (checking) return checking;
@@ -284,6 +468,8 @@ export function configurePlatformUpdates(
       checking = (async () => {
         lifetime.signal.throwIfAborted();
         await recover();
+        // Best effort. The NSIS differential baseline lives outside pending.
+        await collectInstalledFiles().catch(() => {});
         lifetime.signal.throwIfAborted();
         localComplete = undefined;
         const info = cache?.info();
@@ -309,7 +495,7 @@ export function configurePlatformUpdates(
       });
       return checking;
     },
-    downloadUpdate(signal) {
+    downloadUpdate(signal, reportMethod) {
       if (downloading) return downloading;
       checkedInstaller = false;
       const combined = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
@@ -320,12 +506,12 @@ export function configurePlatformUpdates(
         if (cache && !info) throw Error('Check updates before downloading');
         if (cache) await cache.beginDownload(info!);
         try {
-          const result = await stockDownload(combined);
-          if (cache) await cache.clearJournal();
+          const result = await guardedDownload(info!, combined, false, reportMethod);
+          if (cache) await cache.clearJournal(true);
           return result;
         } catch (error) {
           if (cache) {
-            if (await complete(info!)) await cache.clearJournal();
+            if (await complete(info!)) await cache.clearJournal(true);
             else await clearIncomplete(info!, disposed);
           }
           combined.throwIfAborted();
@@ -345,9 +531,10 @@ export function configurePlatformUpdates(
         await recover();
         combined.throwIfAborted();
         const info = selected ?? cache?.info();
-        if (target !== 'windows-x64' || !info || !(await complete(info, combined, true, checked)))
-          return false;
-        await stockDownload(combined, true);
+        if (target !== 'windows-x64' || !info) return false;
+        const verified = await complete(info, combined, true, checked);
+        if (!verified) return false;
+        await guardedDownload(info, combined, verified);
         return true;
       })().finally(() => {
         restoring = undefined;
@@ -357,14 +544,41 @@ export function configurePlatformUpdates(
     isAutomaticDownloadAllowed: () => !disposed && (cache?.automaticAllowed() ?? true),
     lastCheckedAt: () => (cache ? cache.lastCheckedAt() : checkedAt),
     lastCheckSource: () => checkSource,
-    quitAndInstall(silent, forceRun) {
+    reportsInstallHandoff: !!options.installEvents,
+    quitAndInstall(silent, forceRun, handedOff) {
       installation ??= (async () => {
-        const info = selected ?? cache?.info();
-        const verified = !disposed && info && (await complete(info, lifetime.signal, true));
-        if (!verified || (target === 'windows-x64' && native.installerPath !== verified.file))
-          throw Error('Authenticated update is unavailable or changed before installation');
         lifetime.signal.throwIfAborted();
-        updater.quitAndInstall(silent, forceRun);
+        try {
+          const info = selected ?? cache?.info();
+          const verified = info && await complete(info, lifetime.signal, true);
+          if (!verified || (target === 'windows-x64' && native.installerPath !== verified.file))
+            throw Error('Authenticated update is unavailable or changed before installation');
+        } catch (error) {
+          if (target === 'windows-x64' && !disposed) cacheEvents.emit('download-invalidated');
+          throw error;
+        }
+        lifetime.signal.throwIfAborted();
+        const events = options.installEvents;
+        if (!events) return updater.quitAndInstall(silent, forceRun);
+        let accepted = false;
+        const confirm = () => {
+          if (lifetime.signal.aborted) return;
+          accepted = true;
+          handedOff?.();
+        };
+        events.once('before-quit-for-update', confirm);
+        try {
+          updater.quitAndInstall(silent, forceRun);
+          // The pinned BaseUpdater queues this event with setImmediate only when
+          // install() accepts. Record it in the listener, before Electron quits.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          if (!accepted) {
+            lifetime.signal.throwIfAborted();
+            throw Error('The native updater did not accept the installation handoff');
+          }
+        } finally {
+          events.removeListener('before-quit-for-update', confirm);
+        }
       })().finally(() => {
         installation = undefined;
       });

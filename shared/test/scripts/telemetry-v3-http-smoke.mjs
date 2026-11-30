@@ -47,6 +47,7 @@ try {
   });
   assert.equal(result.ok, true);
   const batches = new Map();
+  const detailBatches = [];
   const observed = new Set();
   const capabilities = new Map();
   const disk = async () => JSON.parse(await readFile(path.join(root, 'telemetry-usage-v3.json'), 'utf8'));
@@ -72,6 +73,7 @@ try {
       if (endpoint.pathname.endsWith('/capabilities')) capabilities.set(endpoint.pathname, response.status);
       if (init.method === 'POST') {
         const request = JSON.parse(init.body);
+        if (request.schemaVersion === 3) detailBatches.push(init.body);
         assert.equal(new Headers(init.headers).has('authorization'), false);
         const receipt = await response.clone().json();
         assert.equal(response.status, 200, JSON.stringify(receipt));
@@ -164,6 +166,20 @@ try {
     assert.equal(calls.reduce((n, row) => n + row.outputTokens, 0), 2);
     assert.ok(report.data.updates.some(row =>
       row.targetVersion === '1.5.1' && row.result === 'available' && row.events === 1));
+    // Replay the exact Windows/macOS wire batches as after a lost HTTP receipt.
+    for (const body of detailBatches) {
+      const response = await fetch(new URL('/v3/telemetry/events', f.origin), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      });
+      assert.equal(response.status, 200);
+      const receipt = await response.json();
+      assert.deepEqual(receipt.rejected, []);
+      assert.deepEqual(receipt.acceptedIds.sort(), JSON.parse(body).events.map(event => event.id).sort());
+    }
+    const replay = await f.call('/admin/api/usage/details?days=1');
+    assert.equal(replay.status, 200);
+    for (const key of ['coverage', 'copilotCalls', 'updates', 'offerFunnel'])
+      assert.deepEqual(replay.data[key], report.data[key], key + ' changed after replay');
     console.log('Verified v2 and unified v3 receipts, account attribution, and deduplicated reports.');
   }
 } finally {

@@ -2,7 +2,7 @@
 
 Mac 正式包动态测试必须使用 `macos/test/scripts/package-guest-smoke.mjs`（`pnpm test:package`），固定工具、镜像、显式输入、SIP／Gatekeeper 和收尾门禁见 [Mac guest 准备](../../macos/docs/TEST_GUEST.md)。Owner 仅可运行 `package-smoke.mjs --static-only` 的零产品启动静态检查，退出 2 表示动态覆盖待执行。旧 `package-temporary-smoke.mjs`、AEC `--packaged` 和产品 `--online` 调试探针已退役；下文历史命令不覆盖此边界。功能、五档缩放与 Qwen 开发态入口保持串行 GUI／原生／推理规则，最终 ASAR 覆盖另外在 guest 执行。
 
-当前范围见根 `PROGRESS.md`，Windows 1.2.3 范围见[实施与发行说明](../docs/WINDOWS_1.2.3_RELEASE.md)。客户端集成须以 `VOXCUE_TEST_SERVER_ROOT` 指向干净的服务端 0.5.3／`3bceb615dbba900f669322c301fc4b5b473dfb15` 参考。另以同一变量指定干净的 0.6.1／`3440a2517ad3e4d2ee486c76023d229a0ec17fa8` 参考，在 Windows 目录运行 `node ../shared/test/scripts/account-erasure-receipt-smoke.mjs`，覆盖来源账号无会话验密及注销回执。两套入口均校验固定 HEAD 和受控文件无修改，使用临时合成资料与回环服务。UI 矩阵导出截图须位于 `os.tmpdir()` 内的自有目录，普通回归不导出图片。
+当前范围见根 `PROGRESS.md`。客户端联调默认读取相邻的 `VoxCue-server`，可用 `VOXCUE_TEST_SERVER_ROOT` 指定其他本机签出。服务端参考为 0.7.0（`9ba19505d113c995a298f5c6107c85c290742b39`），也接受仅 `OPERATIONS.md` 或 `PROGRESS.md` 有变化的干净后继提交。两端使用本平台的临时合成资料、回环服务与数据库。在平台目录运行 `node ../shared/test/scripts/account-erasure-receipt-smoke.mjs` 可验证无会话验密及注销回执。UI 矩阵导出截图须位于 `os.tmpdir()` 内的自有目录，普通回归不导出图片。
 
 宿主 Node 须符合固定服务端参考的 `>=24.19.0 <25` 要求；本轮固定使用 Node 24.22.1，与固定 Electron 44.10.0 内的 Node 版本一致，避免旧宿主 `TextDecoder` 的 Windows-1252 解码差异。此要求仅用于开发和测试环境，不改变应用依赖或解码策略。
 
@@ -160,9 +160,9 @@ Mac接续另运行`macos/test/scripts/telemetry-queue-native-smoke.mjs`验证POS
 
 0.6.3客户端统计专项：`telemetry.test.ts`和`desktop-ipc.test.ts`验证身份时点、时钟/有效场次、崩溃恢复、有界队列、回执/退避及IPC隐私边界；本平台执行`node ../shared/test/scripts/telemetry-smoke.mjs`，以主进程合成v2能力/归属/503背压端口、系统加密存储、合成账号及音频验证本地→登录、聊天/文件操作、面试保存和重启。普通夹具/开发运行关闭统计，专项在隔离入口注入真实统计类的合成传输，禁止访问线上统计接口。协议见[客户端统计](../docs/CLIENT_TELEMETRY.md)。
 
-本轮真实HTTP专项：设置VOXCUE_TEST_SERVER_ROOT指向只读独立0.5.3仓库，本平台运行node ../shared/test/scripts/telemetry-v2-http-smoke.mjs；仅临时合成数据库和loopback，真实登录、领取凭据、双身份、退出后补传、部分回执/幂等重传、空健康及管理查询。界面专项为chat-response-smoke.mjs、chat-progress-smoke.mjs、shimmer-smoke.mjs、knowledge-smoke.mjs；不同长度扫光用真实CSS帧验证1秒扫描、2.5秒停顿及最小窗口截断，并纳入五档DPI；不连接生产。
+本轮真实HTTP专项：设置VOXCUE_TEST_SERVER_ROOT指向只读独立0.7.0仓库，本平台运行node ../shared/test/scripts/telemetry-v2-http-smoke.mjs；仅临时合成数据库和loopback，真实登录、领取凭据、双身份、退出后补传、部分回执/幂等重传、空健康及管理查询。界面专项为chat-response-smoke.mjs、chat-progress-smoke.mjs、shimmer-smoke.mjs、knowledge-smoke.mjs；不同长度扫光用真实CSS帧验证1秒扫描、2.5秒停顿及最小窗口截断，并纳入五档DPI；不连接生产。
 
-统一 v3 的联调入口为 `node ../shared/test/scripts/telemetry-v3-http-smoke.mjs`。在平台目录设置 `VOXCUE_TEST_SERVER_ROOT` 指向应用完整 v3 补丁的本机签出，验证账号与本地事件、独立回执和调用去重。指向原版 v2 服务端 `ac89b06` 并加 `--v2-only`，验证旧服务器接收 v2 及 v3 明细保留待发。
+统一 v3 的联调入口为 `node ../shared/test/scripts/telemetry-v3-http-smoke.mjs`。在平台目录设置 `VOXCUE_TEST_SERVER_ROOT` 指向上述 0.7.0 本机签出，验证账号与本地事件、独立回执和调用去重。
 
 本平台目录运行`node ../shared/test/scripts/local-mode-smoke.mjs`：隔离合成账户/AI/存储端口，验证登录/跳过同尺寸、未登录云权限隔离、本机选择与草稿重启保留、返回登录、独立AI、真实临时三目录ZIP及取消、设置内精简本地账户信息/登录按钮、打开初始登录窗口再完成账号登录、取消导出无提示、同步/导出/注销顺序和容量摘要右对齐。Mac入口自行检查解锁控制台，GUI串行，临时产物退出清理；不以合成端口宣称真实账号或硬件验收。`local-mode.test.ts`验证原子持久化、损坏/失败和并发切换，desktop-ipc/contract验证新公开通道。
 
@@ -193,11 +193,11 @@ Mac接续另运行`macos/test/scripts/telemetry-queue-native-smoke.mjs`验证POS
 
 0.6.1追加云恢复与索引背压：`knowledge-smoke.mjs`用两库四文件的交错云端条目验证逐库下载、单文件落盘即索引及启动/开库补索引；`knowledge-reconcile.test.ts`覆盖80份原件的重复请求、交错多库队列、100次合并状态读取、删除/替换及退出取消。始终单任务索引，不等待尚未下载的同库文件；已排队文件按当前知识库优先。云容量条与图例不再有原生title悬停提示。Mac悬停夹具先聚焦精确的自有窗口，动画采样等待实际有限过渡完成，原颜色/圆角/透明度断言保持。以上仅说明入口与覆盖范围，执行结果不写入工作区。
 
-客户端完整矩阵在本平台目录执行 `node ../shared/test/scripts/functional-suite.mjs`，以 `--list` 输出的当前平台组为准（package另验）：邮箱主账号、ChatGPT/Copilot授权、聊天/资料/知识库/RAG/记录/更新/组件、功能与对抗、固定服务端0.5.3连接、云同步、免费服务及账号注销/资料导出、浅深色与窄窗口、20轮面试及10分钟双通道真实ASR。另在Windows执行 `node test/scripts/windows-suite.mjs --windows` 和 `node test/scripts/windows-suite.mjs --dpi`；后者覆盖100/125/150/175/200%缩放。可选Qwen公开组件的真实CPU/CUDA推理及下载/切换/释放另用 `node test/scripts/qwen-component-smoke.mjs`，需要设置 `VOXCUE_PYTHON` 为可用的Python完整路径。
+客户端完整矩阵在本平台目录执行 `node ../shared/test/scripts/functional-suite.mjs`，以 `--list` 输出的当前平台组为准（package另验）：邮箱主账号、ChatGPT/Copilot授权、聊天/资料/知识库/RAG/记录/更新/组件、功能与对抗、固定服务端0.7.0连接、云同步、免费服务及账号注销/资料导出、浅深色与窄窗口、20轮面试及10分钟双通道真实ASR。另在Windows执行 `node test/scripts/windows-suite.mjs --windows` 和 `node test/scripts/windows-suite.mjs --dpi`；后者覆盖100/125/150/175/200%缩放。可选Qwen公开组件的真实CPU/CUDA推理及下载/切换/释放另用 `node test/scripts/qwen-component-smoke.mjs`，需要设置 `VOXCUE_PYTHON` 为可用的Python完整路径。
 
 Windows 正式商店包由 `pnpm package:store` 构建后执行 `pnpm test:store:artifact` 和 `pnpm test:store:sandbox`。前者校验实际 APPX、图标和 ASAR 安全边界；后者要求已启用 Windows Sandbox、无其他活跃 Sandbox 及解锁控制台，在断网来宾中临时签名副本、安装并通过真实包身份检查应用版本和更新 IPC。测试证书及信任仅在可丢弃来宾内，宿主原包保持不变；缺少条件或无法建立真实 Store 上下文必须明确失败，不能改用普通 EXE 冒充。临时映射及结果退出清理；商店认证与分发仍以 Partner Center 状态为准。
 
-cloud-account、cloud-protocol、password-policy、account-erasure、telemetry-v2-http和server-connection通过客户端 `server-reference.mjs` 只读使用版本0.5.3、提交`3bceb615dbba900f669322c301fc4b5b473dfb15`的固定参考。默认检查相邻的`VoxCue-server`；它如已升级或含后续工作，设置`VOXCUE_TEST_SERVER_ROOT`指向另一个原样固定checkout，不能回退或覆盖现有仓库，旧`shared/server`也保持原样。入口核对版本、Git提交和受控文件无修改，仅由客户端夹具创建owner临时数据库、内存邮件和自有loopback，不执行后端套件，不操作生产。`server-connection-smoke.mjs`验证临时HTTP契约、未认证保护和客户端清理合成无效令牌，不发真实邮件。参考不进入客户端Git或包。通用UI夹具只在测试进程注入合成主账号和AI端口，正式包不包含夹具或旧登录界面；包内原生检查仍使用真实Worker、utilityProcess及固定公开模型。测试结果仅终端/对话，所有临时模型、截图、profile和副本退出清理。Windows结果不替代Mac原生、权限、DPI和实际账户/硬件验收。
+cloud-account、cloud-protocol、password-policy、account-transfer、account-erasure、account-erasure-receipt、telemetry-v2-http 和 server-connection 共用 `server-reference.mjs` 的 0.7.0 参考与干净工作区检查。各夹具独立创建临时数据库、内存邮件和回环服务。`server-connection-smoke.mjs` 验证临时 HTTP 契约、未认证保护和客户端清理合成无效令牌。通用 UI 夹具只在测试进程注入合成主账号和 AI 端口，包内原生检查使用真实 Worker、utilityProcess 和固定公开模型。运行结果仅输出至终端，临时资源退出时清理。两端的原生窗口、权限与缩放验收须分别在本机完成。
 
 0.6.0的云GUI在main导入前启用Chromium mock Keychain，并注入safeStorage端口、拒绝启动正式凭据助手（历史 VoxCue.Credentials／当前 native/VoxCue）；不能仅凭隔离userData声称隔离了Keychain。原生助手另由credential-upgrade使用专属临时Keychain验证，不读取真实账号加密项。
 

@@ -67,6 +67,17 @@ export function validatePlatformUpdate(value: unknown, target: ReleaseTarget): P
   return platformUpdateInfo({ ...selected, ...(candidate.source ? { source: candidate.source } : {}) }, value);
 }
 
+interface DownloadFileIdentity {
+  identity: string;
+  slot?: string;
+}
+interface OwnedInstaller extends DownloadFileIdentity {
+  info: PlatformUpdateInfo;
+}
+const validIdentity = (value?: DownloadFileIdentity) =>
+  typeof value?.identity === 'string' && /^\d+\/\d+\/\d+$/.test(value.identity) &&
+  (value.slot === undefined || (typeof value.slot === 'string' && /^[a-f0-9]{32}$/.test(value.slot)));
+
 interface CacheState {
   schemaVersion: 1;
   target: ReleaseTarget;
@@ -76,6 +87,9 @@ interface CacheState {
   notBefore: number;
   info?: PlatformUpdateInfo;
   download?: PlatformUpdateInfo;
+  /** Identity of the exclusively created stock temp file for this download. */
+  partial?: DownloadFileIdentity;
+  ownedInstallers?: OwnedInstaller[];
   completed?: PlatformUpdateInfo;
 }
 const validTime = (value: unknown): value is number =>
@@ -144,8 +158,18 @@ export class UpdateCache {
         notBefore: value.notBefore,
         ...(value.info ? { info: this.validate(value.info, target) } : {}),
         ...(value.download ? { download: this.validate(value.download, target) } : {}),
+        ...(value.download && validIdentity(value.partial) ? { partial: value.partial } : {}),
         ...(value.completed ? { completed: this.validate(value.completed, target) } : {}),
       };
+      if (target === 'windows-x64' && Array.isArray(value.ownedInstallers) && value.ownedInstallers.length <= 64) {
+        this.state.ownedInstallers = [];
+        for (const item of value.ownedInstallers) {
+          if (!validIdentity(item)) continue;
+          try {
+            this.state.ownedInstallers.push({ identity: item.identity, slot: item.slot, info: this.validate(item.info, target) });
+          } catch { /* An untrusted cleanup record grants no ownership. */ }
+        }
+      }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -217,6 +241,7 @@ export class UpdateCache {
   async completeDownload(info: PlatformUpdateInfo) {
     const state = { ...this.state, completed: this.validate(info, this.target) };
     delete state.download;
+    delete state.partial;
     await this.save(state);
     this.state = state;
   }
@@ -225,16 +250,44 @@ export class UpdateCache {
   }
   async beginDownload(info: PlatformUpdateInfo) {
     this.state.download = this.validate(info, this.target);
+    delete this.state.partial;
+    await this.save();
+  }
+  partialIdentity() {
+    return this.state.partial;
+  }
+  async recordPartial(identity: string, slot?: string) {
+    if (!this.state.download) throw Error('Missing update download journal');
+    this.state.partial = { identity, slot };
     await this.save();
   }
   async deferAutomaticDownload() {
     this.state.notBefore = Math.max(this.state.notBefore, Date.now() + updateInterval);
     await this.save();
   }
-  async clearJournal() {
+  ownedInstallers(): readonly OwnedInstaller[] {
+    return this.state.ownedInstallers ?? [];
+  }
+  async forgetInstallers(retired: Set<string>) {
+    if (!retired.size) return;
+    const retained = this.ownedInstallers().filter(item => !retired.has(item.identity));
+    await this.save({ ...this.state, ownedInstallers: retained });
+    this.state.ownedInstallers = retained;
+  }
+  async clearJournal(rememberInstaller = false) {
     const state = { ...this.state };
+    if (rememberInstaller && this.target === 'windows-x64' && state.download && state.partial) {
+      const item = { ...state.partial, info: state.download };
+      const previous = this.ownedInstallers().filter(entry =>
+        entry.info.path !== item.info.path || entry.slot !== item.slot);
+      // Only a newly created, journaled transfer can enter this inventory.
+      if (previous.length < 64) state.ownedInstallers = [...previous, item];
+    }
     delete state.download;
+    delete state.partial;
     await this.save(state);
+    this.state.ownedInstallers = state.ownedInstallers;
     delete this.state.download;
+    delete this.state.partial;
   }
 }

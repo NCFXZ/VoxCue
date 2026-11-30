@@ -229,14 +229,16 @@ try {
       });
       const messages = [];
       updater.logger = { info() {}, warn() {}, debug: null, error: message => messages.push(String(message)) };
+      const delivery = [];
       const updates = new UpdateService({ currentVersion: version, autoDownload: false, driver,
+        captureOperations: () => ({ record: event => { if (event.type === 'update_delivery') delivery.push(event); } }),
         isInterviewActive: () => false, prepareInstall: async () => { throw Error('Installation forbidden'); }, emit() {} });
       globalThis.activeDifferentialUpdates = updates;
       const timer = setTimeout(() => void updates.dispose(), deadline);
       try {
         await updates.start();
         const state = await updates.download();
-        return { state, installer: updater.installerPath, messages, installAttempts,
+        return { state, installer: updater.installerPath, messages, installAttempts, delivery,
           autoInstall: updater.autoInstallOnAppQuit, differentialDisabled: updater.disableDifferentialDownload };
       } finally {
         clearTimeout(timer);
@@ -260,13 +262,24 @@ try {
     const directory = path.join(testRoot, downloadSource + '-' + mode);
     await mkdir(path.join(directory, 'cache'), { recursive: true });
     if (mode !== 'missing-base') await copyFile(from.binary, path.join(directory, 'cache/installer.exe'));
+    const preserved = !mirror && downloadSource === 'cnb' && mode === 'incremental'
+      ? path.join(directory, 'cache/pending', 'temp-' + to.name) : undefined;
+    if (preserved) {
+      await mkdir(path.dirname(preserved));
+      await writeFile(preserved, 'synthetic pre-existing file');
+    }
     const result = await app.evaluate((_electron, directory) => globalThis.runDifferentialCase(directory), directory);
     assert.equal(result.state.phase, 'downloaded', JSON.stringify(result));
     assert.ok(path.resolve(result.installer).startsWith(directory + path.sep));
     assert.equal(await hash(result.installer), to.metadata.sha512, 'Assembled/fallback installer must match the signed release');
+    if (preserved) assert.equal(await readFile(preserved, 'utf8'), 'synthetic pre-existing file');
     assert.equal(result.autoInstall, false);
     assert.equal(result.installAttempts, 0);
     assert.equal(result.differentialDisabled, false);
+    assert.deepEqual(result.delivery.filter(event => event.stage === 'download'), [{
+      type: 'update_delivery', stage: 'download', result: 'success',
+      method: mode === 'incremental' ? 'delta' : 'full_fallback', targetVersion: to.metadata.version,
+    }]);
     assert.equal(counts.region, 1);
     assert.equal(counts.releases, 1);
     assert.equal(counts.manifests, 1);

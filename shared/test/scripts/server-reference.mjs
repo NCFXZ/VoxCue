@@ -10,15 +10,18 @@ const root = process.env.VOXCUE_TEST_SERVER_ROOT
   ? path.resolve(process.env.VOXCUE_TEST_SERVER_ROOT)
   : path.join(workspace.repositoryRoot, '..', 'VoxCue-server');
 export const serverRoot = root;
-const revision = '3bceb615dbba900f669322c301fc4b5b473dfb15';
+const revision = '9ba19505d113c995a298f5c6107c85c290742b39';
+const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+export const serverVersion = '0.7.0';
 const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
 if (
-  JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version !== '0.5.3' ||
-  git('rev-parse', 'HEAD') !== revision ||
-  git('status', '--porcelain', '--untracked-files=no')
+  manifest.name !== 'voxcue-account-server' || manifest.version !== serverVersion ||
+  git('merge-base', revision, 'HEAD') !== revision ||
+  git('diff', '--name-only', revision, 'HEAD', '--', '.', ':(exclude)OPERATIONS.md', ':(exclude)PROGRESS.md') ||
+  git('status', '--porcelain', '--untracked-files=normal')
 )
   throw Error(
-    'Client integration requires the unchanged 0.5.3 server 3bceb61 reference. Set VOXCUE_TEST_SERVER_ROOT to that checkout; do not modify the server.',
+    'Set VOXCUE_TEST_SERVER_ROOT to the clean 0.7.0 server release (9ba1950) or a descendant changing only OPERATIONS.md and PROGRESS.md.',
   );
 const load = (name) => import(pathToFileURL(path.join(root, 'src', name + '.ts')).href);
 export const { Store } = await load('store');

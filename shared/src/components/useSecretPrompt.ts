@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { ApiKeyField } from '../../electron/contracts/apiConnections';
 import { apiConnections } from '../services/apiConnections';
 import { userError } from '../services/errors';
+import { dialogViewport } from './ui/dialogViewport';
 
 export type SecretPromptResult = boolean | { inputError: string };
 
@@ -62,12 +63,20 @@ export function useSecretPrompt(
       if (disposed || !dialog.open || (last && active.current !== requestId)) return;
       const { left, top, width, height } = node.getBoundingClientRect();
       if (width <= 0 || height <= 0) return;
+      const viewport = dialogViewport(node, dialog);
+      const visible = {
+        left: Math.max(0, viewport.left - left), top: Math.max(0, viewport.top - top),
+        right: Math.min(width, viewport.right - left), bottom: Math.min(height, viewport.bottom - top),
+      };
+      const hidden = visible.right <= visible.left || visible.bottom <= visible.top;
+      const clipped = visible.left > 0 || visible.top > 0 || visible.right < width || visible.bottom < height;
       const style = getComputedStyle(node.closest('.api-key-input-frame')!);
-      const field = {
-        x: Math.round(left),
-        y: Math.round(top),
-        width: Math.round(width),
-        height: Math.round(height),
+      const field: ApiKeyField = {
+        x: hidden ? Math.max(0, left) : left,
+        y: hidden ? Math.max(0, top) : top,
+        width,
+        height,
+        ...(clipped ? { clip: hidden ? { left: 0, top: 0, right: 0, bottom: 0 } : visible } : {}),
         dark: document.documentElement.classList.contains('dark'),
         background: opaqueColor(style.backgroundColor),
         foreground: opaqueColor(style.color),
@@ -90,6 +99,8 @@ export function useSecretPrompt(
         field.y !== last.y ||
         field.width !== last.width ||
         field.height !== last.height ||
+        field.clip?.left !== last.clip?.left || field.clip?.right !== last.clip?.right ||
+        field.clip?.top !== last.clip?.top || field.clip?.bottom !== last.clip?.bottom ||
         field.dark !== last.dark ||
         field.background !== last.background ||
         field.foreground !== last.foreground
@@ -104,6 +115,8 @@ export function useSecretPrompt(
     const resize = new ResizeObserver(schedule);
     resize.observe(node);
     resize.observe(dialog);
+    const scroll = node.closest('.dialog-scroll');
+    if (scroll) resize.observe(scroll);
     const theme = new MutationObserver(schedule);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', schedule);

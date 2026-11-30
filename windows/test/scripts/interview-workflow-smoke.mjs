@@ -321,7 +321,7 @@ try {
   floating.setDefaultTimeout(15000);
   floating.on('pageerror', (e) => errors.push(e.message));
   await floating.getByRole('button', { name: '结束面试', exact: true }).waitFor();
-  await size(floating, 1060, 682);
+  await size(floating, 1060, 686);
   const config = await floating.evaluate(() => window.desktop.interviewState());
   assert.equal(config.configuration.effort, 'high');
   assert.equal(config.configuration.options.microphone, 'fixture-mic');
@@ -468,7 +468,7 @@ try {
   assert.ok(Math.abs(original.top - collapsed.top) <= 1);
   await floating.screenshot({});
   await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
-  await size(floating, 1060, 682);
+  await size(floating, 1060, 686);
   const restored = await toolbarPosition();
   assert.ok(Math.abs(original.center - restored.center) <= 1);
   assert.ok(Math.abs(original.top - restored.top) <= 1);
