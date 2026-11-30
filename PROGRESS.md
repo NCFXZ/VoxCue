@@ -2,14 +2,14 @@
 
 ## 当前版本与范围
 
-- Windows 1.5.2 正在发行验收，Store 对应 2.5.2.0。相对 1.5.1 的界面文案改动是自建 AI 服务器与语音「按句上传」的服务地址占位符改用 `https://主机:端口/v1`，英文为 `https://host:port/v1`。发布说明见[双语更新日志](shared/docs/1.5.2_UPDATE.md)，跨平台改动、验收入口和更新窗口不透明度调至 20% 的 Mac 本机任务见 [macOS 1.5.2 交接](shared/docs/MACOS_1.5.2_HANDOFF.md)。
-- Windows 新版公开并完成下载核验后，按本次授权撤下 GitHub、CNB 的 1.5.0 和 1.5.1 发行及对应索引条目。Mac 1.5.2 发布前，公开 Mac 下载将回到 1.3.6；缺少本地 1.5.0 blockmap 的 Windows 客户端使用全量更新。
+- Windows 1.5.2 已在 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.2) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.2) 发布，源码标签指向 `5fd7b58`。Microsoft Store 2.5.2.0 已提交，Submission 16 已进入认证流程。自建 AI 服务器与语音「按句上传」的地址占位符改为 `https://主机:端口/v1`，英文为 `https://host:port/v1`。详见[双语更新日志](shared/docs/1.5.2_UPDATE.md)和 [macOS 1.5.2 逐项交接](shared/docs/MACOS_1.5.2_HANDOFF.md)，其中包含更新窗口不透明度调至 20% 的 Mac 本机任务。
+- GitHub 已将 1.5.0 和 1.5.1 的发行撤回为草稿。CNB 已删除这两个发行并更新 `main/releases.json`。公开下载的最新完整 Mac 版本暂为 1.3.6。已装 1.5.1 的 Mac 等待下一版更新。Windows 1.5.0 在本地保有升级基线时使用差分，缺少旧 blockmap 时使用经签名清单校验的全量更新。发行机在 `windows/release/1.5.2/` 保留本次 Windows 原件。
 - 发行回归修复了两个更新缓存问题：安装前再次验证发现文件失效时，可在当前窗口重新下载；新版运行后按下载记录和摘要回收自己的已安装 EXE，保留差分基线与用户替换件。Windows 入口为 `update-cache.test.ts` 和实际安装包的差分／全量回退验收。共享账号、注销及迁移集成已统一使用服务端 0.7.0 的发布源码；语音长稳在识别线程就绪后开始按实时节拍送入公开样本。
 - 自建 AI 与语音服务器弹窗滚动时，原生令牌输入框按字段实际可见区域裁剪，缩放后仍可操作页脚按钮，滚回可继续编辑草稿。定向入口为 `api-key-dialog-native.mjs --server --zoom=2`。Mac 的 AppKit 适配和验收见交接第 22 项。
 - Windows 1.5.1 基线已对齐 macOS `v1.5.1`。当前联调以私有 VoxCue-server `0.7.0`（SQLite schema 14）为服务端，沿用已发布的 macOS v2/v3 契约。设置 `VOXCUE_TEST_SERVER_ROOT` 指向新版服务端，从 `windows/` 执行 `node ../shared/test/scripts/telemetry-v3-http-smoke.mjs` 可核对实际 HTTP 回执、离线事件归属、重复投递及后台汇总。管理前端接续见服务端根目录的 `ADMIN_FRONTEND_0.7.0_HANDOFF.md`。
 - Windows 原生卸载器先完整枚举两棵数据目录，再按用户选择清理。NTFS 权限、枚举中断及 junction 的隔离入口为 `windows/test/scripts/installer-data-smoke.mjs`。浮窗展开尺寸沿用共享 1060 × 686。两种正式包的隔离升级以 Windows 1.5.0 为基线，入口为 `store-sandbox-smoke.mjs --nsis-upgrade-1.5.0` 和 `--appx-upgrade-1.5.0`。Mac 1.5.1 的正式 DMG、ZIP、清单和增量计划保存在发行机的 `windows/release/1.5.1/macos-arm64/`。
 - Windows 更新驱动使用实际缓存恢复、差分及全量传输路径填写 v3 下载方式，只有差分尝试后的全量传输计入 `full_fallback`。NSIS 更新器接受安装后发出 `before-quit-for-update`，此时记录安装交接，下次启动独立记录实际运行版本。中断下载按文件身份清理，遇到同名的既有安装包或临时文件时保留原件。定向入口为 `update-cache.test.ts`、`updates-native-smoke.mjs` 和 `updates-differential-smoke.mjs`。
-- macOS arm64 正式版 `v1.5.1`（`d82975d`）已在 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.1) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.1) 发布。CNB 的 `main/releases.json` 已收录 macOS 1.5.1，Windows 正式版仍为 1.5.0。Mac 增量升级基线为 1.3.6，共享功能基线和发行文案沿用 Windows `v1.5.0`（`3465ba8`）。
+- macOS arm64 的 1.5.1 源码基线是 `d82975d`，该版增量升级基线是 1.3.6，共享功能与发行文案源自 Windows `v1.5.0`（`3465ba8`）。
 - macOS 1.5.1 兼容已发布的 v2 统计协议，面试、Copilot 实际调用与失败次数、语音检查点、发送分钟和目标版本更新漏斗统一为 v3。两个版本独立协商、排队与重试。凭据暂不可用时按原归属和发生时间补传。验证入口为 `telemetry.test.ts`、`telemetry-ai.test.ts`、`speech-measurements.test.ts`、`copilot.test.ts` 和 `telemetry-v3-http-smoke.mjs`。
   - 私有 VoxCue-server 0.7.0 已上线，发布源码为 `9ba1950`。离线 GeoIP 和独立安全证据归档按服务端部署启用。账号归属和 v2/v3 双协议的约定见[服务端适配交接](shared/docs/TELEMETRY_V3_SERVER_HANDOFF.md)。
   - 删除账号时等待在途的相关原子写入，并清理强制退出留下的队列、票据和会话临时文件。Windows 独占句柄释放后的重试、两个账号在 v2/v3 队列中的数据隔离，使用 `windows/test/scripts/telemetry-queue-native-smoke.mjs` 复核。
@@ -24,7 +24,7 @@
   - 音频构建准备独立 Silero，系统权限说明区分本机转写与远程音频去向。打包及 ASAR 音频夹具核对物理解包依赖，`echo-cancellation-smoke.mjs --runtime-bundle` 使用本机合成 HTTP／WebSocket 服务。
   - 自建服务器的资料开关按当前字体的标签留白对齐，英文面试浮窗在默认宽度保留单行状态标签。共享界面入口为 `provider-ui-smoke.mjs` 的 `--servers`、`--speech-api`、`--speech-save-error`、`--profile-warning`、`--scrollbars` 和 `--interview-close`，以及 `mobile-ui-smoke.mjs --scrollbars`、`language-smoke.mjs` 和 `interview-badge-layout-smoke.mjs`。升级基线与执行方法见 [Mac 正式包隔离验收](macos/docs/TEST_GUEST.md)。
 
-- Windows 桌面 1.5.0 已在两个下载渠道发布，Microsoft Store 2.5.0.0 已提交审核。macOS 本机从正式 1.3.6 接续全部功能、等效原生行为与发行验收。
+- Windows 桌面 1.5.0 和 Store 2.5.0.0 作为本次 Windows 升级验收基线。macOS 1.5.2 从已发布的 Mac 1.5.1 继续适配。
 - 本版的[中英文更新说明](shared/docs/1.5.1_UPDATE.md)用于发行渠道。[相对 Windows 1.5.0 的差异与本机验收](shared/docs/WINDOWS_1.5.1_HANDOFF.md)供 Windows 接续。[macOS 1.3.6 → 1.5.0 逐项交接](shared/docs/MACOS_1.5.0_HANDOFF.md)列出共享功能、界面变化、本轮修复及 Mac 本机待办。
 - macOS 1.3.6 已完成本机回归、最终签名包安装／升级验收，并将原始 DMG、ZIP、增量计划和清单发布到 GitHub `NCFXZ/VoxCue` 与 CNB 的现有 `v1.3.6`；CNB `main/releases.json` 已在附件完整并核验后同步。源码已推送 `main`，本轮 Mac 实现提交为 `6615878`；现有版本标签、Windows 资产及更新说明内容保持，不另设平台发行。
 - Mac 原生密钥字段在主题、字体、位置和布局就绪后显示；补齐真实弹窗、崩溃清理、Google 光学／实际缩放检查与失败诊断，以及资料面板、账号状态异步等待的测试同步。真实 1.3.5 升级基线已登记，区分保留分库 revision 与更早布局重建，并覆盖旧版签名缓存 offer。详细实现与入口见 [Mac 交接](shared/docs/MACOS_1.3.6_HANDOFF.md)。
