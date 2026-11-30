@@ -2,7 +2,7 @@
 
 ## 当前版本与范围
 
-- macOS 1.5.1 的共享功能基线是 Windows 正式版 `v1.5.0`（`3465ba8`）。发行文案沿用 1.5.0，两端差异及 Windows 接续单独交接。macOS 升级基线为已发行的 1.3.6，正式安装包的发行渠道为 GitHub `NCFXZ/VoxCue` 与 CNB `voxcue-release/voxcue-release`。
+- macOS arm64 正式版 `v1.5.1`（`d82975d`）已在 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.1) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.1) 发布。CNB 的 `main/releases.json` 已收录 macOS 1.5.1，Windows 正式版仍为 1.5.0。Mac 增量升级基线为 1.3.6，共享功能基线和发行文案沿用 Windows `v1.5.0`（`3465ba8`）。
 - macOS 1.5.1 兼容已发布的 v2 统计协议，面试、Copilot 实际调用与失败次数、语音检查点、发送分钟和目标版本更新漏斗统一为 v3。两个版本独立协商、排队与重试。凭据暂不可用时按原归属和发生时间补传。验证入口为 `telemetry.test.ts`、`telemetry-ai.test.ts`、`speech-measurements.test.ts`、`copilot.test.ts` 和 `telemetry-v3-http-smoke.mjs`。
   - 私有 VoxCue-server 基线为 `ac89b06`，对应一份完整 v3 补丁。从正式 schema 12 升至 13，生产需配置容量告警、GeoIP、独立安全归档、水位和日志出口。安全证据支持事务结果补写、案件时间窗及归档恢复。Windows 原生验收留待本机。详见[服务端适配交接](shared/docs/TELEMETRY_V3_SERVER_HANDOFF.md)。
   - 删除账号时等待在途的相关原子写入，并清理强制退出留下的队列、票据和会话临时文件。Windows 本机需复核文件占用后的重试及其他账号已提交数据的保留。
