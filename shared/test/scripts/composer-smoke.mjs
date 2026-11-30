@@ -690,19 +690,7 @@ try {
     );
   }
   await page.evaluate(() => document.documentElement.classList.remove('dark'));
-  // Mac glyph masks receive a fresh React ID on remount. Compare the actual
-  // symbol/bitmap rather than that incidental ID; Fluent SVG markup stays exact.
-  const toggleIcon = () =>
-    user
-      .locator('.user-message-toggle svg')
-      .evaluate((node) =>
-        node.hasAttribute('data-sf-symbol')
-          ? JSON.stringify([
-              node.getAttribute('data-sf-symbol'),
-              node.querySelector('image')?.getAttribute('href'),
-            ])
-          : node.innerHTML,
-      );
+  const toggleIcon = () => user.locator('.user-message-toggle svg').evaluate(node => node.innerHTML);
   const collapsedIcon = await toggleIcon();
   assert.ok(bubble.attachmentOutsideClamp);
   assert.equal(bubble.attachmentText, '附件：project.md');

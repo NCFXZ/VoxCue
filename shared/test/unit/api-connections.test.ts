@@ -23,7 +23,9 @@ it('validates before replacing credentials and keeps browser cancellation isolat
   };
   const discover = vi.fn(async () => [{ id: 'm', label: 'm', description: '' }]);
   const stream = vi.fn();
+  const record = vi.fn();
   const api = new ProfileApiConnections(store, {
+    captureOperations: () => ({ record }),
     chat: () => ({
       models: discover,
       invalidateModels: vi.fn(),
@@ -70,6 +72,9 @@ it('validates before replacing credentials and keeps browser cancellation isolat
   expect(store.save).toHaveBeenCalledTimes(1);
   expect(keys.get('deepseek')?.key).toBe('synthetic-new');
   await api.remove('deepseek');
+  expect(record.mock.calls.flat()).toEqual([['validate', 'failure'], ['validate', 'failure'], ['validate', 'success'],
+    ['configure', 'success'], ['remove', 'success']].map(([action, outcome]) =>
+    ({ type: 'service_configuration', target: 'ai_deepseek', action, outcome })));
   expect(await api.session('deepseek')).toBeNull();
   const failure = Object.assign(Error('无法打开合成测试路径'), { path: '合成测试路径' });
   vi.spyOn(store, 'list').mockRejectedValueOnce(failure);

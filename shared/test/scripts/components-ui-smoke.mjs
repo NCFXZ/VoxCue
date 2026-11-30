@@ -683,22 +683,20 @@ try {
         true,
       );
     }
-    if (process.platform === 'darwin') {
-      await app.evaluate(() => {
-        const service = globalThis.uiComponents;
-        service.value.items[0].phase = 'verifying';
-        service.publish('verifying');
-      });
-      const verifying = rows.first().locator('.download-ring');
-      await verifying.waitFor();
-      assert.equal(await verifying.getAttribute('aria-valuenow'), null);
-      assert.equal(await verifying.getAttribute('aria-valuetext'), '校验中');
-      await page.mouse.move(1, 1);
-      await assertLoadingIcon(page, verifying);
-      await captureRequested(rows.first().locator('.download-button'), 'component-verifying', {
-        animations: 'allow',
-      });
-    }
+    await app.evaluate(() => {
+      const service = globalThis.uiComponents;
+      service.value.items[0].phase = 'verifying';
+      service.publish('verifying');
+    });
+    const verifying = rows.first().locator('.download-ring');
+    await verifying.waitFor();
+    assert.equal(await verifying.getAttribute('aria-valuenow'), null);
+    assert.equal(await verifying.getAttribute('aria-valuetext'), '校验中');
+    await page.mouse.move(1, 1);
+    await assertLoadingIcon(page, verifying);
+    await captureRequested(rows.first().locator('.download-button'), 'component-verifying', {
+      animations: 'allow',
+    });
     await app.evaluate(() => {
       const service = globalThis.uiComponents;
       for (const item of service.value.items) {
@@ -1208,6 +1206,13 @@ try {
       .getByRole('button', { name: '前往设置', exact: true })
       .click();
     await modelSettings.waitFor();
+    const recognition = modelSettings.getByRole('group', { name: '语音识别', exact: true });
+    // Hardware readiness mounts the CPU notice after navigation. Its paragraph
+    // has its full height while the enclosing grid is still opening.
+    const warning = recognition.locator('.interview-reveal[data-open="true"]:has(.speech-model-notices[role="alert"])');
+    await warning.evaluate(async reveal => {
+      await Promise.all(reveal.getAnimations().map(animation => animation.finished));
+    });
     await page.waitForFunction(() => {
       const control = document.activeElement?.closest('[data-settings-target]');
       const region = control?.closest('[data-settings-highlight-group][data-location-highlight]');
@@ -1216,7 +1221,6 @@ try {
       const area = region.closest('.settings-content-body').getBoundingClientRect();
       return rect.top >= area.top - 1 && rect.bottom <= area.bottom + 1;
     });
-    const recognition = modelSettings.getByRole('group', { name: '语音识别', exact: true });
     await assertSettingsHighlight(recognition);
     assert.ok(await recognition.evaluate(region => {
       const box = region.getBoundingClientRect();
@@ -1224,7 +1228,7 @@ try {
       const children = [
         region.querySelector('[data-settings-target="speech-model"]'),
         region.querySelector('[data-settings-target="speech-device"]'),
-        region.querySelector('.speech-model-notices'),
+        region.querySelector('.speech-model-notices[role="alert"]'),
       ];
       return style.borderTopStyle === 'solid' && parseFloat(style.borderTopWidth) > 0 &&
         style.borderBottomStyle === 'solid' && parseFloat(style.borderBottomWidth) > 0 &&

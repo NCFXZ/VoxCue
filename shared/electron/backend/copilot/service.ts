@@ -14,14 +14,15 @@ import {
   type TokenUsage,
 } from '../../contracts/chat';
 import { mergeActivityLog, type ChatActivity } from '../../contracts/activity';
-import type { AIChatService, ChatCompletion } from '../chat/ports';
+import { copilotCallLimit, copilotCallRoute } from '../../contracts/telemetryAi';
+import type { AIChatService, ChatCompletion, ChatUsageObserver } from '../chat/ports';
 import type { UsageLedger } from '../chat/usage';
 import { validateRequest, validSource, sourceKey } from '../chat/validation';
 import { copilotAttachmentMime, copilotAttachments } from './attachments';
 import { profileFormat, profileContext, ProfileAnswerStream } from '../chat/profile';
 import { ProfilePreviews } from '../chat/profilePreviews';
 import { verifySkillProposal } from '../chat/proposal';
-import { ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
+import { chatCompletionWarnings, ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
 import { ModelCatalog } from '../chat/modelCatalog';
 import { advertisedEfforts, invalidCatalog, modelId, modelLabel, record } from '../chat/models';
 import { isolatedSession } from './runtime';
@@ -196,13 +197,14 @@ export class CopilotChatService implements AIChatService {
   async resetUsage() {
     return this.dependencies.ledger.reset((await this.dependencies.access()).account);
   }
-  stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal) {
-    return this.run(request, emit, this.catalog.signal(signal));
+  stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
+    return this.run(request, emit, this.catalog.signal(signal), observer);
   }
   private async run(
     value: ChatRequest,
     emit: (event: ChatEvent) => void,
     signal: AbortSignal,
+    observer?: ChatUsageObserver,
   ): Promise<ChatCompletion> {
     const request = validateRequest(value);
     const timeout = new AbortController();
@@ -225,6 +227,7 @@ export class CopilotChatService implements AIChatService {
     const messages = new Map<string, string>();
     const calls = new Map<string, string>();
     const usageIds = new Set<string>();
+    const callAliases = new Map<string, string>();
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let profile = request.profile ? new ProfileAnswerStream() : undefined;
     let profileMessageId: string | undefined;
@@ -421,33 +424,42 @@ export class CopilotChatService implements AIChatService {
               publish({ id: request.id, type: 'sources', sources: [...sourceMap.values()] });
             }
           }
-          if (event.type === 'assistant.usage') {
-            const data = event.data;
-            const id = data.apiCallId ?? event.id;
-            if (
-              usageIds.has(id) ||
-              !Number.isSafeInteger(data.inputTokens) ||
-              !Number.isSafeInteger(data.outputTokens) ||
-              data.inputTokens! < 0 ||
-              data.outputTokens! < 0
-            )
+          if (event.type === 'assistant.usage' || event.type === 'model.call_failure') {
+            // SDK updates can add a completion ID to an earlier provider request, or replay the same event.
+            const ids = [event.data.apiCallId, event.data.providerCallId, event.id].filter((id): id is string => !!id);
+            const id = ids.map(alias => callAliases.get(alias)).find(known => known !== undefined) ?? ids[0];
+            for (const alias of ids) {
+              if (id.length <= 512 && alias.length <= 512 && callAliases.size < 3 * copilotCallLimit) callAliases.set(alias, id);
+            }
+            const actual = copilotCallRoute(event.data.model, event.data.reasoningEffort, !!event.data.byokKind);
+            if (event.type === 'model.call_failure') {
+              // The SDK can retry the user answer after a model attempt fails.
+              observer?.copilotCall?.(id, actual, undefined, true);
               return;
-            usageIds.add(id);
-            const tokens = {
-              inputTokens: data.inputTokens!,
-              outputTokens: data.outputTokens!,
-              totalTokens: data.inputTokens! + data.outputTokens!,
-            };
-            usage.inputTokens += tokens.inputTokens;
-            usage.outputTokens += tokens.outputTokens;
-            usage.totalTokens += tokens.totalTokens;
-            usageWrites.push(
-              this.dependencies.ledger.add(account, id, tokens).catch(() => {
-                warning = '回答已接收，但本机用量保存失败。';
-              }),
-            );
-            if (data.finishReason === 'length' || data.contentFilterTriggered)
-              throw new CopilotError('Copilot 回答未完整返回，已保留收到的内容，请重试。');
+            }
+            const data = event.data;
+            const total = data.inputTokens! + data.outputTokens!;
+            const tokens = Number.isSafeInteger(data.inputTokens) && Number.isSafeInteger(data.outputTokens) &&
+                data.inputTokens! >= 0 && data.outputTokens! >= 0 && Number.isSafeInteger(total)
+              ? { inputTokens: data.inputTokens!, outputTokens: data.outputTokens!, totalTokens: total } : undefined;
+            observer?.copilotCall?.(id, actual, tokens);
+            if (!usageIds.has(id) && tokens) {
+              usageIds.add(id);
+              usage.inputTokens += tokens.inputTokens;
+              usage.outputTokens += tokens.outputTokens;
+              usage.totalTokens += tokens.totalTokens;
+              observer?.tokens(id, tokens);
+              const previousId = data.apiCallId ?? event.id;
+              const write = id === previousId ? this.dependencies.ledger.add(account, id, tokens)
+                : this.dependencies.ledger.add(account, id, tokens, previousId);
+              usageWrites.push(write.catch(() => {
+                warning = chatCompletionWarnings.usageWrite;
+              }));
+            }
+            if (data.contentFilterTriggered || data.finishReason === 'content_filter')
+              throw new CopilotError('Copilot 回答未完整返回，已保留收到的内容，请重试。', { code: 'content_filter' });
+            if (data.finishReason === 'length')
+              throw new CopilotError('Copilot 回答未完整返回，已保留收到的内容，请重试。', { code: 'length' });
           }
           if (event.type === 'session.error') rejectIdle(copilotFailure(event.data));
           if (event.type === 'session.idle') resolveIdle();
@@ -473,12 +485,15 @@ export class CopilotChatService implements AIChatService {
       };
       const activeSession = session;
       await abortable(
-        this.sdk(() => activeSession.send(message), deadline),
+        this.sdk(() => {
+          observer?.dispatched(copilotProvider.id);
+          return activeSession.send(message);
+        }, deadline),
         deadline,
       );
       await abortable(idle, deadline);
       if (callbackError) throw callbackError;
-      if (!finalText.trim()) throw new CopilotError('GitHub Copilot 未返回完整回答，请重试。');
+      if (!finalText.trim()) throw new CopilotError('GitHub Copilot 未返回完整回答，请重试。', { code: 'empty_response' });
       previews?.flush();
       // Proposal validation messages are application-authored; never report them as connection failures.
       const validated = <T>(check: () => T) => {

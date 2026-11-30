@@ -35,14 +35,15 @@ try {
   );
   assert.equal(await base.locator('select').count(), 0);
   const marker = randomUUID();
+  const handover = seal => ({
+    name: 'handover.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from(
+      `## Q001. Where is the archive handover receipt stored?\n\nThe archive handover receipt is in locker ${seal}.\n\n### 追问 1：怎样核对交接？\n\n核对两份回执上的交接编号 ${seal}。`,
+    ),
+  });
   const files = [
-    {
-      name: 'handover.md',
-      mimeType: 'text/markdown',
-      buffer: Buffer.from(
-        `## Q001. Where is the archive handover receipt stored?\n\nThe archive handover receipt is in locker ${marker}.\n\n### 追问 1：怎样核对交接？\n\n核对两份回执上的交接编号 ${marker}。`,
-      ),
-    },
+    handover(marker),
     { name: 'labels.pdf', mimeType: 'application/pdf', buffer: fixtures.pdf([`Ceramic label batch ${marker}.`]) },
     { name: 'receipt.doc', mimeType: 'application/msword',
       buffer: fixtures.doc(`合成发货收据的内部编号是 ${marker}。`) },
@@ -75,7 +76,7 @@ try {
   assert.equal(await base.getByText(/索引完成/).count(), files.length);
   // The manual search/preview UI was retired. Keep real indexed retrieval
   // coverage at its public IPC port; import/status/persistence remain UI checks.
-  async function checkEvidence(mode) {
+  async function checkEvidence(mode, seal = marker) {
     const result = await page.evaluate(async (mode) => {
       const status = await window.desktop.knowledge({ op: 'status' });
       if (!status.ok) throw Error(status.error);
@@ -100,8 +101,8 @@ try {
       if (!item.ok) throw Error(item.error);
       return item.value;
     }, mode);
-    assert.ok(result.rootContent.includes(`locker ${marker}`));
-    assert.ok(result.followUps.some(item => item.parentId === result.itemId && item.content.includes(`交接编号 ${marker}`)));
+    assert.ok(result.rootContent.includes(`locker ${seal}`));
+    assert.ok(result.followUps.some(item => item.parentId === result.itemId && item.content.includes(`交接编号 ${seal}`)));
     assert.match(result.source.revision, /^[a-f0-9]{64}$/);
     return result.source.revision;
   }
@@ -136,10 +137,29 @@ try {
   assert.deepEqual(originals, Object.fromEntries(files.map(file => [
     file.name, createHash('sha256').update(file.buffer).digest('hex'),
   ])));
-  await page
-    .getByRole('dialog', { name: 'RAG 本地集成', exact: true })
-    .getByRole('button', { name: '关闭对话框', exact: true })
-    .click();
+  const reopened = page.getByRole('dialog', { name: 'RAG 本地集成', exact: true });
+  const newSeal = randomUUID();
+  const replacement = handover(newSeal);
+  const hash = createHash('sha256').update(replacement.buffer).digest('hex');
+  await reopened.getByLabel('导入知识库文档').setInputFiles(replacement);
+  const replaced = await waitForAsync(page, indexStatus, undefined, {
+    timeout: 120000,
+    matches: r => r.ok && r.value.documents.length === files.length &&
+      r.value.documents.some(doc => doc.name === replacement.name && doc.contentHash === hash && doc.available !== false),
+  });
+  assert.notEqual(await checkEvidence('hybrid', newSeal), revision);
+  const doc = replaced.value.documents.find(doc => doc.name === replacement.name);
+  await reopened.getByRole('button', { name: '删除文档 handover.md', exact: true }).click();
+  await reopened.getByRole('button', { name: '确认删除：文档：handover.md', exact: true }).click();
+  await reopened.getByText(replacement.name, { exact: true }).waitFor({ state: 'detached' });
+  const remaining = await page.evaluate(baseId => window.desktop.knowledge({
+    op: 'search', requestId: crypto.randomUUID(), baseId,
+    query: 'Where is the archive handover receipt stored?', mode: 'hybrid', topK: 5,
+  }), doc.baseId);
+  assert.ok(remaining.ok);
+  assert.ok(remaining.value.every(hit => hit.documentId !== doc.documentId));
+  assert.equal(await reopened.locator('.document-row').count(), files.length - 1);
+  await reopened.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await page.getByRole('button', { name: '用户菜单', exact: true }).click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
   await page
@@ -175,6 +195,8 @@ try {
       'whole QA plus follow-up',
       'restart persistence',
       'original preservation',
+      'same-name replacement updates retrieval and citation revision',
+      'confirmed UI deletion removes the document from retrieval',
     ],
     liveAccount: false,
   };

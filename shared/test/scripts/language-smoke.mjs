@@ -38,6 +38,7 @@ try {
     .getByRole('button', { name: '通用', exact: true })
     .click();
   await page.getByRole('button', { name: '语言', exact: true }).click();
+  assert.deepEqual(await page.getByRole('menuitemradio').allTextContents(), ['简体中文', 'English']);
   await page.getByRole('menuitemradio', { name: 'English', exact: true }).click();
   await page.getByRole('heading', { name: 'General', exact: true }).waitFor();
   const audit = async (name, target = page) => {
@@ -223,6 +224,14 @@ try {
   await page.locator('.page-toolbar').getByText('Interview preparation', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Profile', exact: true }).click();
   await audit('Personal information');
+  await page.getByRole('button', { name: 'Interview language', exact: true }).click();
+  assert.deepEqual(await page.getByRole('menuitemradio').allTextContents(), [
+    '简体中文', '繁體中文', 'English', '日本語', '한국어', 'Deutsch', 'Français', 'Español', 'Português', 'Русский',
+  ]);
+  await page.getByRole('menuitemradio', { name: 'Français', exact: true }).click();
+  await page.locator('.personal-panel').getByRole('button', { name: 'Save', exact: true }).click();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('copilot-personal-info-v1'))?.language === 'Français');
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   const knowledgeDisclosure = page.locator('.personal-panel details[aria-label="Interview knowledge base"] > summary');
   await knowledgeDisclosure.click();
   await audit('Expanded profile knowledge selector');

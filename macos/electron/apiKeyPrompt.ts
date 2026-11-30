@@ -3,8 +3,8 @@ import path from 'node:path';
 import type { ApiKeyField, ApiKeyPromptCommand } from '../../shared/electron/contracts/apiConnections';
 
 interface NativeInput {
-  begin(handle: Buffer, label: string, notify: (action: 'tab' | 'backtab' | 'submit' | 'cancel') => void): void;
-  layout(x: number, y: number, width: number, height: number, font: number, dark: boolean): void;
+  begin(handle: Buffer, label: string, notify: (action: 'focus' | 'tab' | 'backtab' | 'submit' | 'cancel') => void): void;
+  layout(x: number, y: number, width: number, height: number, font: number, dark: boolean, foreground: number): void;
   command(action: 'submit'): string;
   command(action: 'focus' | 'close' | 'mask' | 'reveal'): void;
   certificatePassword(handle: Buffer, english: boolean, result: (value: string | null) => void): void;
@@ -18,7 +18,7 @@ export function controlApiKey(owner: BrowserWindow, command: ApiKeyPromptCommand
   active.get(owner)?.(command);
 }
 export async function promptApiKey(owner: BrowserWindow, name: string, language: string, signal: AbortSignal,
-  field: ApiKeyField, tab?: (backwards: boolean) => void): Promise<string | null> {
+  field: ApiKeyField, tab?: (backwards: boolean) => void, focused?: () => void): Promise<string | null> {
   signal.throwIfAborted();
   if (owner.isDestroyed() || active.has(owner)) throw Error('无法打开 API 密钥输入窗口。');
   const native = nativeInput();
@@ -41,18 +41,21 @@ export async function promptApiKey(owner: BrowserWindow, name: string, language:
       if (settled) return;
       try {
         if (command.action === 'layout') {
-          const { x, y, width, height, dark } = command.field;
+          const { x, y, width, height, dark, foreground } = command.field;
           const zoom = owner.webContents.getZoomFactor();
-          native.layout(x * zoom, y * zoom, width * zoom, height * zoom, 14 * zoom, dark);
+          native.layout(x * zoom, y * zoom, width * zoom, height * zoom, 14 * zoom, dark,
+            foreground ? Number.parseInt(foreground.slice(1), 16) : -1);
         } else if (command.action === 'visibility') native.command(command.visible ? 'reveal' : 'mask');
         else if (command.action === 'focus') native.command('focus');
-        else finish(command.action === 'submit' ? native.command('submit') : null);
+        else if (command.action === 'submit') finish(native.command('submit'));
+        else if (command.action === 'cancel') finish(null);
       } catch (error) { finish(null, error); }
     }
     try {
       native.begin(owner.getNativeWindowHandle(), service, action => {
         if (settled || owner.isDestroyed()) return;
-        if (action === 'tab' || action === 'backtab') {
+        if (action === 'focus') focused?.();
+        else if (action === 'tab' || action === 'backtab') {
           owner.webContents.focus();
           tab?.(action === 'backtab');
         } else send({ action });
@@ -63,7 +66,7 @@ export async function promptApiKey(owner: BrowserWindow, name: string, language:
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) return abort();
       send({ action: 'layout', field });
-      send({ action: 'focus' });
+      if (field.focus !== false) send({ action: 'focus' });
     } catch (error) { finish(null, error); }
   });
 }

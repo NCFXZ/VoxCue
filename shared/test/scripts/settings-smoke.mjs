@@ -65,7 +65,7 @@ try {
                 node.hasAttribute('name') ||
                 node.hasAttribute('autofocus'),
             ).length,
-            masks: masks.length,
+            iconPaths: menu.querySelectorAll('svg[data-ui-icon] path[d]').length,
             brokenMasks: masks.filter((node) => {
               const id = node.getAttribute('mask')?.match(/^url\(#(.+)\)$/)?.[1];
               const resource = id && document.getElementById(id);
@@ -459,7 +459,7 @@ try {
             frame.identities === 0 &&
             frame.brokenMasks === 0 &&
             !frame.duplicateIds &&
-            (process.platform !== 'darwin' || frame.masks > 0) &&
+            frame.iconPaths > 0 &&
             frame.opacity >= 0 &&
             frame.opacity <= 1 &&
             (frame.revealed <= 0.12 || frame.opacity === 1) &&

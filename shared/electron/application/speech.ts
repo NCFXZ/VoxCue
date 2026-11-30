@@ -269,11 +269,11 @@ export class SpeechCoordinator {
       this.target = 'interview';
     });
   }
-  private async startInterview(options: SpeechOptions, inputState?: InterviewInputState) {
+  private async startInterview(options: SpeechOptions, inputState?: InterviewInputState, reconnect = false) {
     this.startingInterview = options;
     const session = this.confirmed;
     try {
-      const status = await this.selectRecognizer({ op: 'start', options, inputState });
+      const status = await this.selectRecognizer({ op: 'start', options, inputState, ...(reconnect ? { reconnect: true } : {}) });
       if (session === this.confirmed && status.state === 'running') this.captured = true;
       return status;
     } finally {
@@ -357,7 +357,7 @@ export class SpeechCoordinator {
       if (this.confirmed !== configuration || attempt !== this.reconnectAttempt)
         return { status: idle() };
       this.target = 'interview';
-      const status = await this.startInterview(options, inputState);
+      const status = await this.startInterview(options, inputState, true);
       if (this.confirmed !== configuration || attempt !== this.reconnectAttempt) {
         this.port.stop();
         return { status: idle() };

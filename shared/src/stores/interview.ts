@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { isApiProvider } from '../../electron/contracts/apiConnections';
 import { useShallow } from 'zustand/react/shallow';
+import { telemetryUuid } from '../../electron/contracts/telemetry';
 import type { Answer, Transcript } from '../services/contracts';
 import { mockAI, createMockSpeech } from '../services/mock';
 import { useHistory } from './history';
@@ -138,6 +139,9 @@ let durableDraft: ReturnType<typeof startInterviewDraft>;
 const automaticQuestion = new AutomaticQuestionGate();
 let automaticQuestionReady = false;
 const questions = new QuestionBuffer();
+// Only the array freshly allocated for this automatic submission may carry its trigger.
+// A manual retry can reuse the archived array after ask has consumed this one-shot association.
+const automaticSubmissions = new WeakMap<string[], string | null>();
 const answerScreenshots = new Map<string, string[]>();
 let screenshotEpoch = 0;
 const submittedInterim = new Set<string>();
@@ -408,9 +412,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
         await get().ask('', undefined, screenshotIds);
         return;
       }
+      const finalIds = questions.ids(source);
       const sourceTranscriptIds = [
         ...new Set([
-          ...questions.ids(source),
+          ...finalIds,
           ...get()
             .transcripts.filter(
               (row) =>
@@ -428,6 +433,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
         if (row.source === source && !row.final)
           submittedInterim.add(row.id);
       set({ pendingQuestion: '', draftQuestion: '' });
+      if (automatic) {
+        const finalId = finalIds.at(-1);
+        automaticSubmissions.set(sourceTranscriptIds, telemetryUuid(finalId) ? finalId : null);
+      }
       await get().ask(question, sourceTranscriptIds, screenshotIds);
     } catch (error) {
       set({ error: (error as Error).message });
@@ -1164,6 +1173,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
     });
   },
   async ask(question, sourceTranscriptIds = [], screenshotIds = [], source = questionSource(get().inputMode)) {
+    const automaticTranscriptId = automaticSubmissions.get(sourceTranscriptIds);
+    automaticSubmissions.delete(sourceTranscriptIds);
     if (get().updatingModel || (!question.trim() && !screenshotIds.length)) return;
     if (get().status === 'ended') {
       get().reset();
@@ -1283,6 +1294,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
                 ),
               }));
           },
+          automaticTranscriptId,
         );
         controller.signal.throwIfAborted();
         answerScreenshots.delete(answerId);

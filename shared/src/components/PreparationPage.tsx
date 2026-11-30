@@ -57,7 +57,7 @@ import { preparationActions, preparationStep } from '../services/preparationGuid
 import { PersonalInfoPanel } from './PersonalInfoPanel';
 import { FollowLatestButton } from './FollowLatestButton';
 import { localKnowledge } from '../services/knowledge';
-import { readDroppedFiles, effortLabels } from '../services/chatOptions';
+import { readDroppedFiles, effortLabels, missingModelLabel } from '../services/chatOptions';
 import { useChatConnection } from '../stores/chatConnection';
 import { apiConnections } from '../services/apiConnections';
 import { accountUsageSummaryParts } from '../services/accountUsageSummary';
@@ -732,7 +732,7 @@ export function PreparationPage({
                   <dd>
                     <span className="interview-start-summary-value">
                       {interviewConfiguration.aiEnabled
-                        ? (interviewModel?.label ?? t('模型不可用'))
+                        ? (interviewModel?.label ?? t(missingModelLabel(connection.loading, connection.catalogVerified)))
                         : t('未选择模型')}
                     </span>
                     <span
@@ -821,8 +821,19 @@ export function PreparationPage({
               ) : null}
             </InterviewReveal>
             <InterviewReveal>
-              {connection.live && !connection.loading && connection.models.length > 0 && !interviewModel ? (
-                <p role="alert" className="danger-text">{t('所选模型当前不可用，请重新选择模型。')}</p>
+              {connection.live && !connection.loading && !interviewModel && interviewConfiguration.aiEnabled &&
+              (connection.catalogVerified || connection.error) ? (
+                <>
+                  <p role="alert" className="danger-text">
+                    {t(connection.error ?? '所选模型当前不可用，请重新选择模型。')}
+                  </p>
+                  {!connection.catalogVerified && (
+                    <Button variant="outline" onClick={() => void connection.load(true, true)}>
+                      <Refresh size={16} />
+                      {t('重新加载模型')}
+                    </Button>
+                  )}
+                </>
               ) : null}
             </InterviewReveal>
             <InterviewReveal resizeKey={interviewError ?? ''}>

@@ -1,3 +1,4 @@
+import { assertUiIcon } from '../../../shared/test/scripts/assert-ui-icon.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -46,8 +47,8 @@ try {
     const names = await buttons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.textContent));
     assert.deepEqual(names, ['全选云端', '全选本地', '关闭对话框']);
     assert.equal(await header.locator('button.ui-button').count(), 3);
-    assert.deepEqual(await buttons.locator('svg[aria-hidden="true"]').evaluateAll(icons =>
-      icons.map(icon => icon.getAttribute('data-sf-icon'))), ['CloudDone', 'Monitor', 'X']);
+    for (const [i, icon] of ['CloudCheckmark24Regular', 'Desktop24Regular', 'Dismiss24Regular'].entries())
+      await assertUiIcon(buttons.nth(i), icon, 16);
     const [dialog, title, subtitle, cloud, local, close] = await Promise.all([
       list.boundingBox(), header.getByRole('heading').boundingBox(),
       header.getByText('选择需要保留的资料。', { exact: true }).boundingBox(),
@@ -82,7 +83,8 @@ try {
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
     assert.equal(await trigger.getAttribute('aria-busy'), 'true');
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
-    const icon = trigger.locator('svg[data-sf-icon="CloudSync"]');
+    const icon = trigger.locator('svg[data-ui-icon]');
+    await assertUiIcon(trigger, 'CloudSync24Regular', 16);
     for (const reducedMotion of ['no-preference', 'reduce']) {
       await page.emulateMedia({ reducedMotion });
       assert.equal(await icon.evaluate(el => getComputedStyle(el).animationName),
@@ -136,7 +138,7 @@ try {
     const action = el.querySelector('button').getBoundingClientRect();
     return heading.top < subtitle.top && heading.left === subtitle.left && subtitle.right <= action.left + 1;
   }));
-  assert.equal(await button.locator('svg[data-sf-symbol]').count(), 1);
+  assert.equal(await button.locator('svg[data-ui-icon]').count(), 1);
   const material = el => {
     const style = getComputedStyle(el, '::before');
     return [style.backgroundColor, style.backdropFilter];

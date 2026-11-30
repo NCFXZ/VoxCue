@@ -82,11 +82,13 @@ it('聊天路由拒绝合法窗口的子 frame 与缺失 frame', async () => {
   const sender = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() };
   const models = vi.fn(async () => []),
     openLink = vi.fn(async () => {});
+  const requireWindow = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== sender) throw Error('Unauthorized window');
+  };
   registerChatIpc({
     chat: { models } as any,
-    requireMain: (e) => {
-      if (e.sender !== sender) throw Error('Unauthorized window');
-    },
+    requireMain: requireWindow,
+    requireLinkWindow: requireWindow,
     isDemo: () => false,
     openLink,
   });
@@ -129,6 +131,7 @@ it('重载取消立即释放聊天槽；忽略取消的旧服务迟到结果不�
   const lifecycle = registerChatIpc({
     chat: { stream } as any,
     requireMain: () => {},
+    requireLinkWindow: () => {},
     isDemo: () => false,
     openLink: async () => {},
   });

@@ -3,6 +3,7 @@ import { controlApiKey, promptApiKey } from './apiKeyPrompt';
 import { createRemoteTls } from './remoteTls';
 import { accountFetch } from './accountNetwork';
 import { codexLoginStatus } from './codexLoginStatus';
+import { prepareMainWindowCursor } from './mainWindowCursor';
 
 // Apple Silicon native and packaged resource strategy.
 export const macos: DesktopPlatform = {
@@ -16,6 +17,7 @@ export const macos: DesktopPlatform = {
   updateDriverFile: 'macos/electron/updates/driver.js',
   iconFile: 'public/voxcue.png',
   mainWindowOptions: { vibrancy: 'sidebar', visualEffectState: 'followWindow' },
+  prepareMainWindowCursor,
   presentation: {
     frostedTransparency: true,
     nativeTheme: true,

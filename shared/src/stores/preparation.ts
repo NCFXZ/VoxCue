@@ -514,7 +514,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
             ? '请先连接模型服务。'
             : connection.loading
               ? '正在加载模型，请稍候。'
-              : unavailableModel),
+              : (connection.catalogVerified || connection.models.length > 0) ? unavailableModel : '暂时无法验证模型'),
       });
       return;
     }
@@ -957,15 +957,20 @@ function chatSelection(
 useChatConnection.subscribe((connection, previous) => {
   if (connection.models === previous.models && connection.service === previous.service) return;
   const state = usePreparation.getState();
+  const previousCatalogError = state.error !== null && (
+    state.error === previous.error || state.error === '暂时无法验证模型' || state.error === '正在加载模型，请稍候。'
+  );
   if (!connection.models.length) {
-    if (previous.service !== connection.service && state.error === unavailableModel)
+    const obsoleteSelection = state.error === unavailableModel &&
+      (!connection.catalogVerified || previous.service !== connection.service);
+    if (previousCatalogError || obsoleteSelection)
       usePreparation.setState({ error: null });
     return;
   }
   // On startup the old unscoped preference may still be in IndexedDB. Do not
   // record the first catalog item before the legacy selection has been read.
   if (connection.service && !state.chatsReady) return;
-  const selected = chatSelection(state, state.error);
+  const selected = chatSelection(state, previousCatalogError ? null : state.error);
   if (state.modelId !== selected.modelId || state.effort !== selected.effort || state.error !== selected.error)
     usePreparation.setState(selected);
 });

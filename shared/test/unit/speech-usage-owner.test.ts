@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import type { SpeechEvent } from '../../electron/contracts/speech';
+import { SpeechMeasurements } from '../../electron/backend/speech/measurements';
 
 // Exercise the actual main-process assembly callback without starting Electron,
 // opening windows or making a credential request.
@@ -40,7 +41,7 @@ function fixture() {
       setOwner: value => { owner = value; },
       leave: () => { leavingAccount = true; }, erase: () => { erasingAccount = true; } };
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const port = new Function('initial', 'sendDesktop', 'contextEvent', code)(profile, sendDesktop, contextEvent) as {
+  const port = new Function('initial', 'sendDesktop', 'contextEvent', 'speechMeasurements', code)(profile, sendDesktop, contextEvent, new SpeechMeasurements()) as {
     event(event: SpeechEvent): void;
     replace(next: typeof profile | undefined): void;
     setOwner(value: string): void;

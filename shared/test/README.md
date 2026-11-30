@@ -162,6 +162,8 @@ Mac接续另运行`macos/test/scripts/telemetry-queue-native-smoke.mjs`验证POS
 
 本轮真实HTTP专项：设置VOXCUE_TEST_SERVER_ROOT指向只读独立0.5.3仓库，本平台运行node ../shared/test/scripts/telemetry-v2-http-smoke.mjs；仅临时合成数据库和loopback，真实登录、领取凭据、双身份、退出后补传、部分回执/幂等重传、空健康及管理查询。界面专项为chat-response-smoke.mjs、chat-progress-smoke.mjs、shimmer-smoke.mjs、knowledge-smoke.mjs；不同长度扫光用真实CSS帧验证1秒扫描、2.5秒停顿及最小窗口截断，并纳入五档DPI；不连接生产。
 
+统一 v3 的联调入口为 `node ../shared/test/scripts/telemetry-v3-http-smoke.mjs`。在平台目录设置 `VOXCUE_TEST_SERVER_ROOT` 指向应用完整 v3 补丁的本机签出，验证账号与本地事件、独立回执和调用去重。指向原版 v2 服务端 `ac89b06` 并加 `--v2-only`，验证旧服务器接收 v2 及 v3 明细保留待发。
+
 本平台目录运行`node ../shared/test/scripts/local-mode-smoke.mjs`：隔离合成账户/AI/存储端口，验证登录/跳过同尺寸、未登录云权限隔离、本机选择与草稿重启保留、返回登录、独立AI、真实临时三目录ZIP及取消、设置内精简本地账户信息/登录按钮、打开初始登录窗口再完成账号登录、取消导出无提示、同步/导出/注销顺序和容量摘要右对齐。Mac入口自行检查解锁控制台，GUI串行，临时产物退出清理；不以合成端口宣称真实账号或硬件验收。`local-mode.test.ts`验证原子持久化、损坏/失败和并发切换，desktop-ipc/contract验证新公开通道。
 
 `account-erasure-smoke.mjs`沿用原隔离固定服务端参考；导出在账号设置独立操作，删除弹窗仅保留删除保护。旧版文字/模态框布局按对应历史版本理解。
@@ -222,7 +224,7 @@ Windows `test:ui:dpi` 按 `windows-suite.mjs --dpi` 当前固定清单完整执�
 
 面试新增interview-motion和interview-chrome共用专项，检查动画圆角、快速切换、减少动态效果及草稿/滚动保留；chrome用高对比合成文字证明标题、返回最新圆形箭头和输入框不被正文穿透，并验证末行可读。web-materials核对共用网页材质、菜单、顶部及浅深色。侧边栏之外已统一聊天输入框材质，本轮局部系统绑定及interview-backdrop测试已移除；Windows无需局部原生模糊适配，但实际界面/DPI仍须本机验收。
 
-Mac图标最新使用SF Symbols；build:shared自动生成资源，pnpm test:icons检查61项资源及登录/主窗/设置/面试浅深色图标。Mac功能矩阵已加入icons；内部控件/材质仍共用。
+macOS 和 Windows 桌面共用 Fluent 图标及登录、退出登录图形。Mac 的 `pnpm test:icons` 在临时合成账户中核对登录页、主窗、设置和面试浮窗的图形与尺寸，并检查浅深主题。移动页面使用共享移动图标，入口为 `mobile-ui-smoke.mjs` 和 `mobile-bundle-smoke.mjs`。
 
 Mac 运行与 Windows 相同的产品 Renderer；旧原生展示探针及其入口已删除。下文标有历史日期的 Liquid Glass/AppKit 专项记录保留供追溯，不再执行。
 

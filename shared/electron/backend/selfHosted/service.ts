@@ -151,7 +151,7 @@ export function createServerChatService(
     },
     usage: async () => ledger.get(accountOf(await access())),
     resetUsage: async () => ledger.reset(accountOf(await access())),
-    async stream(value, emit: (event: ChatEvent) => void, caller: AbortSignal) {
+    async stream(value, emit: (event: ChatEvent) => void, caller: AbortSignal, observer) {
       const request = validateRequest(value);
       const signal = catalog.signal(caller);
       signal.throwIfAborted();
@@ -174,6 +174,7 @@ export function createServerChatService(
             headers: headers(server, { 'content-type': 'application/json', accept: 'text/event-stream' }),
             body,
           };
+          observer?.dispatched(owner.id);
           const response = await requestResponse(fetcher, url, init, deadline);
           check(response);
           const requestStructure = async (answerText: string, limit: AbortSignal) => {
@@ -188,7 +189,7 @@ export function createServerChatService(
           // Deployed models may not follow the profile protocol: one bounded follow-up, then keep the answer.
           const result = await receiveMessages(response, attempt, publish, deadline,
             (id, tokens) => ledger.add(accountOf(server), id, tokens),
-            { label: server.config.name, requestStructure, lenientStructure: { idleTimeoutMs: structureFollowUpMs } });
+            { label: server.config.name, onUsage: observer?.tokens, requestStructure, lenientStructure: { idleTimeoutMs: structureFollowUpMs } });
           deadline.throwIfAborted();
           return { ...result, provider: owner };
         }, 'preview', deepSeekProfileRecovery);

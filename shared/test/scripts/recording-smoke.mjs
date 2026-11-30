@@ -1,5 +1,5 @@
 import { evaluateHistory } from './stored-history-fixture.mjs';
-import { assertSystemSymbol } from './assert-system-symbol.mjs';
+import { assertUiIcon } from './assert-ui-icon.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
@@ -94,15 +94,13 @@ try {
   });
   const protectedButton = floating.getByRole('button', { name: '关闭截图保护', exact: true, pressed: true });
   const visibleButton = floating.getByRole('button', { name: '开启截图保护', exact: true, pressed: false });
-  const protectionIcon = (button) => process.platform === 'darwin'
-    ? button.locator('.button-morph-idle svg').getAttribute('data-sf-symbol')
-    : button.locator('.button-morph-idle svg path').getAttribute('d');
+  const protectionIcon = button => button.locator('.button-morph-idle svg path').getAttribute('d');
   const original = await protectionIcon(protectedButton);
-  if (process.platform === 'darwin') await assertSystemSymbol(protectedButton.locator('.button-morph-idle'), 'EyeOff', 'eye.slash', 16);
+  await assertUiIcon(protectedButton.locator('.button-morph-idle'), 'EyeOff24Regular', 16);
   await showInterviewWindow(floating);
   const unprotected = await protectionIcon(visibleButton);
   assert.notEqual(unprotected, original);
-  if (process.platform === 'darwin') await assertSystemSymbol(visibleButton.locator('.button-morph-idle'), 'Eye', 'eye', 16);
+  await assertUiIcon(visibleButton.locator('.button-morph-idle'), 'Eye24Regular', 16);
   await visibleButton.click();
   assert.equal(await protectionIcon(protectedButton), original);
   await floating.emulateMedia({ reducedMotion: 'no-preference' });
@@ -262,7 +260,7 @@ try {
     throw Error('Recording did not start or synchronize: ' + JSON.stringify(media), { cause });
   });
   const locate = player.getByRole('button', { name: '定位到当前位置' });
-  if (process.platform === 'darwin') await assertSystemSymbol(locate, 'Locate', 'scope', 16);
+  await assertUiIcon(locate, 'MyLocation24Regular', 16);
   const rows = main.locator('.record-transcript-row');
   const tints = await main.evaluate(() => {
     const probe = document.createElement('span');
@@ -393,14 +391,11 @@ try {
   const submit = selection.getByRole('button', { name: '导出录音', exact: true });
   assert.equal(await selection.getByRole('checkbox').count(), 3);
   assert.equal(await all.isChecked(), true);
-  if (process.platform === 'darwin') {
-    const marks = await all.evaluate(input => ['::before', '::after'].map(pseudo => {
-      const style = getComputedStyle(input, pseudo);
-      return [style.maskImage, style.borderTopWidth];
-    }));
-    assert.ok(marks.every(([mask, border]) => mask.startsWith('url(') && border === '0px'));
-    assert.notEqual(marks[0][0], marks[1][0]);
-  }
+  const marks = await all.evaluate(input => ['::before', '::after'].map(pseudo => {
+    const style = getComputedStyle(input, pseudo);
+    return [style.width, style.height];
+  }));
+  assert.deepEqual(marks, [['5px', '8px'], ['8px', '2px']]);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   assert.equal(await toggle.getAttribute('aria-controls'), await list.getAttribute('id'));
   await toggle.hover();

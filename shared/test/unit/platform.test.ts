@@ -154,9 +154,9 @@ describe('桌面平台边界', () => {
     if (role === 'interview')
       expect(options).toMatchObject({
         width: 1060,
-        height: 682,
+        height: 686,
         minWidth: 805,
-        minHeight: 557,
+        minHeight: 561,
         hasShadow: false,
         transparent: true,
         alwaysOnTop: true,

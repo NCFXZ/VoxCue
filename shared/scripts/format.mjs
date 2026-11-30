@@ -10,7 +10,6 @@ const targets = [
   `../${platformName}/scripts/*.mjs`,
   `../${platformName}/test/{unit,scripts,fixtures}/**/*.{ts,tsx,mjs,cjs}`,
 ];
-if (platformName === 'macos') targets.push('../macos/src/icons.tsx', '../macos/src/symbols.json');
 if (process.argv.includes('--list'))
   console.log(JSON.stringify({ platform: platformName, targets }));
 else {

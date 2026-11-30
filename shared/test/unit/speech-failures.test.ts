@@ -63,6 +63,50 @@ function controller(start = async () => {}, stop = async () => {},
   return instance;
 }
 const begin = { op: 'start' as const, options: { sources: ['microphone' as const] } };
+it('隔离不可信时钟期间的句尾，后续已恢复的原生时间可用于新的句子', async () => {
+  const finals: { startMs: number; uncertainEndpointClock?: true }[] = [];
+  let packet!: Parameters<CaptureAdapter['create']>[3];
+  const ctl = new SpeechController('model', 'helper', event => {
+    if (event.type === 'segment' && event.segment.final) finals.push(event.segment);
+  }, {
+    devices: async () => [{ id: 'mic', source: 'microphone', name: 'Synthetic', default: true }],
+    create: (_helper, _source, _id, receive) => {
+      packet = receive;
+      return { start: async () => {}, stop: async () => {} };
+    },
+  });
+  controllers.push(ctl);
+  await ctl.call({ ...begin, measurementId: 'meter' });
+  const now = Date.now();
+  const notify = (startMs: number) => runtime.workers[0].emit('message', {
+    event: { type: 'segment', segment: { id: crypto.randomUUID(), source: 'microphone', final: true, text: 'test', startMs, endMs: startMs + 20 } },
+  });
+  packet({ rate: 16000, samples: new Float32Array(320), timestamp: now, flags: 4 });
+  notify(now - 20);
+  await vi.advanceTimersByTimeAsync(20);
+  packet({ rate: 16000, samples: new Float32Array(320), timestamp: now + 20, flags: 0 });
+  notify(now); // A delayed result spanning the invalid packet remains unknown.
+  notify(now + 20);
+  expect(finals.map(s => s.uncertainEndpointClock)).toEqual([true, true, undefined]);
+});
+it('同一官方语音配置暂停恢复只更新新句归属，换凭据仍重建识别线程', async () => {
+  const service = controller();
+  const start = (measurementId: string, token = 'synthetic') => service.call({
+    ...begin, measurementId, inputState: { inputMode: 'transcription', microphoneMuted: false },
+    options: { ...begin.options, speechModel: 'api', speechProvider: 'openai', speechApiModel: defaultSpeechApiModel('openai') },
+    server: { protocol: 'openai', url: 'https://synthetic.invalid', token, usage: { session: 'owner', provider: 'openai', measurementId } },
+  });
+  await start('first');
+  const previous = runtime.workers[0];
+  const messages = vi.spyOn(previous, 'postMessage');
+  await service.call({ op: 'pause' });
+  await start('second');
+  expect(runtime.workers).toEqual([previous]);
+  expect(messages.mock.calls.some(([msg]) => (msg as any).op === 'prepare' && (msg as any).measurementId === 'second')).toBe(true);
+  await service.call({ op: 'pause' });
+  await start('third', 'changed-synthetic');
+  expect(runtime.workers).toHaveLength(2);
+});
 it.each(['dictation', 'audio-test'])('空闲后回收 %s 模型，连续听写复用 Worker', async kind => {
   const service = controller();
   const sessions = new SpeechCoordinator({ call: call => service.call(call), stop: () => {} });

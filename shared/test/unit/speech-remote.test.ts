@@ -126,16 +126,14 @@ describe('FunASR 2pass stream', () => {
   });
   it('completes earlier offline results on the mode-less terminal acknowledgement after finish', async () => {
     const offline = Promise.withResolvers<void>();
+    const endMarker = Promise.withResolvers<WebSocket>();
     const partials: string[] = [];
     let bytes = 0;
     await listen(socket => socket.on('message', (data, binary) => {
-      if (binary) { bytes += (data as Buffer).length; return; }
-      const message = JSON.parse(String(data));
-      if (message.is_speaking === true) {
-        // The real FunASR server may finish VAD segments before the client ends audio.
-        socket.send(JSON.stringify({ mode: '2pass-offline', text: '已经完成的句子。', is_final: false }));
-        socket.send(JSON.stringify({ is_final: true, text: '', wav_name: 'voxcue' }));
-      } else socket.send(JSON.stringify({ is_final: true, text: '', wav_name: 'voxcue' }));
+      if (binary) {
+        if (bytes === 0) socket.send(JSON.stringify({ mode: '2pass-offline', text: '已经完成的句子。', is_final: false }));
+        bytes += (data as Buffer).length;
+      } else if (JSON.parse(String(data)).is_speaking === false) endMarker.resolve(socket);
     }));
     const stream = openRemoteStream(access('funasr'), text => {
       partials.push(text);
@@ -146,9 +144,14 @@ describe('FunASR 2pass stream', () => {
       await offline.promise;
       stream.push(tone());
       const timeout = new Promise<never>((_resolve, reject) => setTimeout(() => reject(Error('terminal ACK was ignored')), 500));
-      await expect(Promise.race([stream.finish(), timeout])).resolves.toBe('已经完成的句子。');
-      expect(partials).toEqual(['已经完成的句子。']);
+      let settled = false;
+      const result = stream.finish().then(text => { settled = true; return text; });
+      const socket = await Promise.race([endMarker.promise, timeout]);
       expect(bytes).toBe(16000);
+      expect(settled).toBe(false);
+      socket.send(JSON.stringify({ is_final: true, text: '', wav_name: 'voxcue' }));
+      await expect(Promise.race([result, timeout])).resolves.toBe('已经完成的句子。');
+      expect(partials).toEqual(['已经完成的句子。']);
     } finally { stream.abort(); }
   });
   it('accepts an explicitly acknowledged empty sentence without promoting an online draft', async () => {
@@ -247,6 +250,8 @@ describe('Model Studio stream', () => {
   });
   it('maps a refused handshake to a credential message', async () => {
     await listen(() => {}, () => false);
+    const stream = openRemoteStream(access('dashscope', { model: 'fun-asr-realtime' }), () => {}, new AbortController().signal);
+    await expect(stream.finish()).rejects.toMatchObject({ speechFailure:'auth' });
     await expect(verifyRemoteSpeech(access('dashscope', { model: 'fun-asr-realtime' }), new AbortController().signal))
       .rejects.toThrow('未接受密钥');
   });

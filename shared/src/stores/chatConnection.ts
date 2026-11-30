@@ -14,6 +14,7 @@ interface State extends UsageState {
   service: AIService | null;
   live: boolean;
   models: ChatModel[];
+  catalogVerified: boolean;
   loading: boolean;
   error: string | null;
   savedUsage: Partial<Record<AccountService, UsageState>>;
@@ -29,18 +30,20 @@ let usageRevision = 0;
 let catalogCheckedAt: number | undefined;
 const savedUsageRevision = { chatgpt: 0, copilot: 0 };
 
-async function readModels(force: boolean): Promise<Pick<State, 'models' | 'error'>> {
+async function readModels(force: boolean): Promise<Pick<State, 'models' | 'error' | 'catalogVerified'>> {
   try {
     if (!window.desktop) throw new Error('请在桌面应用中连接模型服务。');
     const result = await window.desktop.chatModels(force);
     if (!result.ok) throw new Error(failureText(result.error));
     return {
       models: result.models,
+      catalogVerified: true,
       error: result.models.length ? null : '服务商的目录未返回 VoxCue 支持的对话模型。请尝试刷新模型列表。',
     };
   } catch (error) {
     return {
       models: [],
+      catalogVerified: false,
       error: error instanceof Error ? error.message : '模型加载失败，请重试。',
     };
   }
@@ -50,6 +53,7 @@ export const useChatConnection = create<State>((set, get) => ({
   service: null,
   live: false,
   models: [],
+  catalogVerified: false,
   usage: null,
   loading: false,
   error: null,
@@ -67,6 +71,7 @@ export const useChatConnection = create<State>((set, get) => ({
         service: null,
         live: false,
         models: mode === 'demo' ? [...chatModels] : [],
+        catalogVerified: mode === 'demo',
         usage: null,
         loading: false,
         error: null,
@@ -76,7 +81,7 @@ export const useChatConnection = create<State>((set, get) => ({
     }
     // Refreshes keep their service. A switch publishes its identity together with the empty catalog.
     const service = mode && mode !== 'demo' ? mode : get().service;
-    set({ service, live: true, loading: true, error: null, usageError: null, models: [], usage: null });
+    set({ service, live: true, loading: true, catalogVerified: false, error: null, usageError: null, models: [], usage: null });
     const catalog = await readModels(force);
     if (current !== generation) return;
     catalogCheckedAt = Date.now();

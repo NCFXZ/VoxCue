@@ -1,31 +1,42 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { CopilotCallUsage } from './copilotCalls';
+import { aiUsageRoute, isAiUsageProvider, usageTokenCounts, type AiErrorCategory, type AiRequestDetail } from '../../contracts/telemetryAi';
+import type { ReasoningEffort, TokenUsage } from '../../contracts/chat';
+import type { SpeechRecognitionSource } from '../../contracts/telemetrySpeech';
+import type { ChatUsageObserver } from '../chat/ports';
 import {
   telemetryUuid,
   telemetryTimestamp,
   validTelemetryEvent,
   type TelemetryData,
-  type TelemetryEvent,
-  type TelemetryWireEvent,
   type TelemetryIdentity,
+  type TelemetrySchema,
   type TelemetryFeature,
   type TelemetryStage,
   type InterviewMetrics,
 } from '../../contracts/telemetry';
-import { atomicJson, TelemetryQueue, telemetryQueueFile } from './queue';
+import { validTelemetryDetailEvent, type TelemetryDetail } from '../../contracts/telemetryDetails';
+import { atomicJson, TelemetryQueue, TelemetryDetailQueue, telemetryQueueFile, telemetryDetailQueueFile } from './queue';
 
 import { boundedJson } from '../boundedJson';
 import {
   TelemetryProofs,
+  isDeferredOwnerRef,
   storedTelemetryProofs,
   type TelemetryProofVault,
   type TelemetryIdentityProvider,
 } from './identity';
-import { receiptIds, retryAfter, telemetryRoute, validCapabilities } from './protocol';
+import { receiptIds, retryAfter, telemetryRoute, telemetryDetailRoute, validCapabilities } from './protocol';
 export { telemetryRoute } from './protocol';
 type AnswerOutcome = 'success' | 'failure' | 'cancelled';
-type AnswerMetric = { first(): void; finish(outcome: AnswerOutcome): void };
+type AnyQueue = TelemetryQueue | TelemetryDetailQueue;
+type AnswerMetric = ChatUsageObserver & {
+  first(): void;
+  finish(outcome: AnswerOutcome, result?: { usage?: TokenUsage | null; error?: AiErrorCategory; completedAnswer?: boolean }): void;
+};
+type AnswerOptions = { modelId: string; effort?: ReasoningEffort; automaticTranscriptId?: string | null; speech?: SpeechRecognitionSource };
 type Interview = {
   metrics: InterviewMetrics;
   identity: TelemetryIdentity;
@@ -33,10 +44,12 @@ type Interview = {
   at: number;
   saved?: boolean;
   lastStage?: TelemetryStage;
-  seen: Set<string>;
+  seen: Map<string, { at: number; speech?: SpeechRecognitionSource; speechEndToFinalMs?: number } | null>;
 };
 export class Telemetry {
   private queue: TelemetryQueue;
+  private detailQueue: TelemetryDetailQueue;
+  private queues: Record<TelemetrySchema, AnyQueue>;
   private installation = { installationId: randomUUID() as string, firstSeenAt: 0, sequence: 0 };
   private identity: TelemetryIdentity = { accountMode: 'signed_out' };
   private readonly runId = randomUUID();
@@ -49,17 +62,21 @@ export class Telemetry {
   private suspended = false;
   private timer?: ReturnType<typeof setInterval>;
   private saving?: ReturnType<typeof setTimeout>;
-  private upload?: Promise<void>;
-  private controller?: AbortController;
+  private uploads = new Map<TelemetrySchema, Promise<void>>();
+  private controllers = new Set<AbortController>();
   private proofs?: TelemetryProofs;
-  private pendingRecords = new Set<Promise<void>>();
+  private pendingRecords = { 2: new Set<Promise<void>>(), 3: new Set<Promise<void>>() };
   private stopping = false;
   private capabilities = false;
+  private detailNegotiated = false;
   private negotiation?: Promise<void>;
-  private transmissionSave?: Promise<void>;
+  private transmissionSaves = new Set<Promise<void>>();
   private negotiationController?: AbortController;
   private negotiateAt = 0;
   private pendingAnswers = new Map<AnswerMetric, string | undefined>();
+  // An in-flight download or retiring recognizer can still observe its original
+  // owner's result after logout. Its recorder keeps that owner's ticket usable.
+  private capturedOwners = new Map<string, WeakRef<TelemetryIdentity>>();
   private closed = false;
   constructor(
     private options: {
@@ -70,6 +87,7 @@ export class Telemetry {
       enabled?: boolean;
       fetcher?: typeof fetch;
       proofVault?: TelemetryProofVault;
+      blockedErasureOwner?(userId: string): boolean;
       identityProvider?: TelemetryIdentityProvider;
       storageReady?: Promise<void>;
       now?: () => number;
@@ -78,6 +96,8 @@ export class Telemetry {
   ) {
     this.enabled = options.enabled !== false;
     this.queue = new TelemetryQueue(path.join(options.root, telemetryQueueFile));
+    this.detailQueue = new TelemetryDetailQueue(path.join(options.root, telemetryDetailQueueFile));
+    this.queues = { 2: this.queue, 3: this.detailQueue };
     this.ready = (options.storageReady ? options.storageReady.then(() => this.initialize()) : this.initialize()).catch(() => {
       this.enabled = false;
     });
@@ -117,8 +137,8 @@ export class Telemetry {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       await atomicJson(file, this.installation);
     }
-    await this.queue.load(this.now());
-    this.installation.sequence = Math.max(this.installation.sequence, this.queue.sequence);
+    await Promise.all(Object.values(this.queues).map(q => q.load(this.now(), this.installation.installationId)));
+    if (this.queue.available) this.installation.sequence = Math.max(this.installation.sequence, this.queue.sequence);
     this.proofs = new TelemetryProofs({
       installationId: this.installation.installationId,
       origin: this.options.origin ?? '',
@@ -132,21 +152,14 @@ export class Telemetry {
           }
         : undefined,
     });
-    await this.proofs.load();
-    const before = this.queue.events.length;
-    this.queue.events = this.queue.events.filter(
-      (e) => e.installationId === this.installation.installationId,
-    );
-    this.queue.drop(before - this.queue.events.length);
-    if (this.queue.active?.installationId !== this.installation.installationId)
-      this.queue.active = undefined;
+    void this.proofs.load();
     // A checkpoint never includes time while the application was not running.
     const previous = this.queue.active;
     if (previous?.data.type === 'interview_progress') {
       if (
         previous.data.sequence < Number.MAX_SAFE_INTEGER &&
         (previous.accountMode !== 'account' ||
-          this.proofs.proof(previous.identityRef!, previous.occurredAt))
+          !this.proofs.readable || this.proofs.proof(previous.identityRef!, previous.occurredAt))
       )
         this.queue.add({
           ...previous,
@@ -158,13 +171,13 @@ export class Telemetry {
             outcome: previous.data.startedAt === null ? 'failed' : 'interrupted',
             stage: 'process',
           },
-        });
+        }, this.now());
       else {
         this.queue.drop();
         this.queue.lastFailure = 'checkpoint_unverifiable';
       }
       this.queue.active = undefined;
-      await this.queue.save();
+      await this.queue.save().catch(() => { this.queue.available = false; });
     }
     this.timer = setInterval(() => {
       if (this.interview) this.checkpoint();
@@ -181,29 +194,52 @@ export class Telemetry {
     if (userId && this.enabled && !this.closed && !this.stopping)
       void this.ready.then(() => this.proofs?.warm(userId, fresh)).catch(() => {});
   }
+  captureDetail(scope: 'operation' | 'interview' = 'operation') {
+    if (!this.enabled || this.closed || this.stopping || !this.detailQueue.available) return;
+    const interview = scope === 'interview' ? this.interview : undefined;
+    let identity = interview?.identity ?? this.identity;
+    if (identity.userId) {
+      const live = this.capturedOwners.get(identity.userId)?.deref();
+      if (live) identity = live;
+      else this.capturedOwners.set(identity.userId, new WeakRef(identity));
+    }
+    return {
+      interviewId: interview?.metrics.interviewId,
+      record: (data: TelemetryDetail) => this.recordDetail(data, identity),
+    };
+  }
+  recordDetail(data: TelemetryDetail, identity = this.identity) {
+    this.enqueue(data, identity, undefined, 3);
+  }
   private record(data: TelemetryData, identity = this.identity, checkpoint?: Interview) {
+    this.enqueue(data, identity, checkpoint, 2);
+  }
+  private enqueue(data: TelemetryData | TelemetryDetail, identity: TelemetryIdentity, checkpoint: Interview | undefined, version: TelemetrySchema) {
     if (!this.enabled || this.closed || this.stopping) return;
-    if (this.pendingRecords.size >= 2000) {
-      this.queue.drop();
+    const queue = this.queues[version];
+    if (!queue.available) return;
+    const pending = this.pendingRecords[version];
+    if (pending.size >= 2000) {
+      queue.drop();
       return;
     }
     const subject = { ...identity };
     const occurredAt = this.now();
     const work = this.ready
       .then(async () => {
-        if (!this.enabled || this.closed) return;
+        if (!this.enabled || this.closed || !queue.available) return;
         const identityRef =
           subject.accountMode === 'account'
             ? await this.proofs?.reference(subject.userId!, occurredAt, this.identity.userId)
             : undefined;
         if (subject.accountMode === 'account' && !identityRef) {
-          this.queue.lastFailure = 'identity_unverifiable';
-          this.queue.drop();
+          queue.lastFailure = 'identity_unverifiable';
+          queue.drop();
           this.persistSoon();
           return;
         }
-        const event: TelemetryEvent = {
-          schemaVersion: 2,
+        const event = {
+          schemaVersion: version,
           id: randomUUID(),
           installationId: this.installation.installationId,
           firstSeenAt: this.installation.firstSeenAt,
@@ -215,10 +251,9 @@ export class Telemetry {
           ...(identityRef ? { identityRef } : {}),
           data,
         };
-        if (!validTelemetryEvent(event)) {
-          this.queue.drop();
-          this.queue.lastFailure = 'invalid_local_event';
-        } else {
+        if (version === 3 && validTelemetryDetailEvent(event)) {
+          this.detailQueue.add(event);
+        } else if (version === 2 && validTelemetryEvent(event)) {
           this.queue.add(event);
           if (
             checkpoint &&
@@ -228,23 +263,29 @@ export class Telemetry {
               this.queue.active.data.sequence < event.data.sequence)
           )
             this.queue.active = event;
+        } else {
+          queue.drop();
+          queue.lastFailure = 'invalid_local_event';
         }
         this.persistSoon();
       })
       .catch(() => {
-        this.queue.drop();
-        this.queue.lastFailure = 'storage_unavailable';
+        queue.drop();
+        queue.lastFailure = 'storage_unavailable';
       })
-      .finally(() => this.pendingRecords.delete(work));
-    this.pendingRecords.add(work);
+      .finally(() => pending.delete(work));
+    pending.add(work);
   }
   private persistSoon() {
     if (this.saving) return;
     this.saving = setTimeout(() => {
       this.saving = undefined;
-      void this.queue.save().catch(() => {});
+      void this.saveQueues().catch(() => {});
     }, 250);
     this.saving.unref();
+  }
+  private async saveQueues() {
+    await Promise.all(Object.values(this.queues).filter(q => q.version === 2 || q.events.length || q.healthPending || q.sequence || q.dropped).map(q => q.save()));
   }
   usable() {
     if (this.appReady) return;
@@ -295,7 +336,7 @@ export class Telemetry {
       identity: { ...this.identity },
       running: false,
       at: this.mono(),
-      seen: new Set(),
+      seen: new Map(),
     };
     this.activity('interview');
     this.record({ type: 'interview_attempt', interviewId: metrics.interviewId });
@@ -347,10 +388,10 @@ export class Telemetry {
     this.suspended = suspended;
     this.checkpoint();
   }
-  transcript(id: string) {
+  transcript(id: string, speech?: SpeechRecognitionSource, speechEndToFinalMs?: number) {
     const i = this.interview;
     if (!i || i.metrics.startedAt === null || i.seen.has(id) || i.seen.size >= 5000) return;
-    i.seen.add(id);
+    i.seen.set(id, { at: this.mono(), speech, speechEndToFinalMs });
     i.metrics.transcriptCount++;
   }
   manualQuestion() {
@@ -408,35 +449,92 @@ export class Telemetry {
       })
       .catch(() => {});
   }
-  answer(context: 'chat' | 'interview'): AnswerMetric {
-    if (!this.enabled || this.closed) return { first() {}, finish() {} };
+  answer(context: 'chat' | 'interview', options?: AnswerOptions): AnswerMetric {
+    if (!this.enabled || this.closed) return { dispatched() {}, tokens() {}, first() {}, finish() {} };
     const started = this.mono();
-    const identity = { ...this.identity };
     const i = context === 'interview' ? this.interview : undefined;
+    const identity = { ...(i?.identity ?? this.identity) };
+    const transcript = options?.automaticTranscriptId ? i?.seen.get(options.automaticTranscriptId) : undefined;
+    if (transcript && options?.automaticTranscriptId) i?.seen.set(options.automaticTranscriptId, null);
+    let route: ReturnType<typeof aiUsageRoute> | undefined;
+    let copilotCalls: CopilotCallUsage | undefined;
+    const seenUsage = new Set<string>();
+    let reported: TokenUsage | undefined;
+    let usageOverflow = false;
     let firstAnswerMs: number | undefined;
+    let speechFinalToFirstAnswerMs: number | undefined;
     let finished = false;
     const metric: AnswerMetric = {
-      first: () => {
-        if (!finished && firstAnswerMs === undefined)
-          firstAnswerMs = Math.max(0, Math.floor(this.mono() - started));
+      dispatched(provider) {
+        if (!finished && options && isAiUsageProvider(provider)) route = aiUsageRoute(provider, options.modelId);
+        if (route?.provider === 'copilot' && !finished) copilotCalls ??= new CopilotCallUsage();
       },
-      finish: (outcome) => {
+      copilotCall(id, actual, usage, failed) {
+        if (!finished && route?.provider === 'copilot') copilotCalls?.observe(id, actual, usage, failed);
+      },
+      tokens(id, usage) {
+        if (finished || !route || usageOverflow || !usageTokenCounts(usage)) return;
+        if (id) {
+          const key = createHash('sha256').update(id).digest('hex');
+          if (seenUsage.has(key)) return;
+          if (seenUsage.size >= 1024) { usageOverflow = true; return; }
+          seenUsage.add(key);
+        }
+        reported = {
+          inputTokens: (reported?.inputTokens ?? 0) + usage.inputTokens,
+          outputTokens: (reported?.outputTokens ?? 0) + usage.outputTokens,
+          totalTokens: (reported?.totalTokens ?? 0) + usage.totalTokens,
+        };
+      },
+      first: () => {
+        if (finished || firstAnswerMs !== undefined) return;
+        const now = this.mono();
+        firstAnswerMs = Math.max(0, Math.floor(now - started));
+        if (transcript) speechFinalToFirstAnswerMs = Math.max(0, Math.floor(now - transcript.at));
+      },
+      finish: (outcome, result) => {
         if (finished) return;
         finished = true;
         this.pendingAnswers.delete(metric);
         if (i && this.interview === i && outcome === 'success') i.metrics.answerCount++;
+        const requestId = randomUUID();
+        const timing = {
+          elapsedMs: Math.max(0, Math.floor(this.mono() - started)),
+          ...(firstAnswerMs === undefined ? {} : { firstAnswerMs }),
+        };
         this.record(
           {
             type: 'ai_request',
-            requestId: randomUUID(),
+            requestId,
             context,
             outcome,
             ...(i ? { interviewId: i.metrics.interviewId } : {}),
-            elapsedMs: Math.max(0, Math.floor(this.mono() - started)),
-            ...(firstAnswerMs === undefined ? {} : { firstAnswerMs }),
+            ...timing,
           },
           identity,
         );
+        // Background titles and intent lookups do not receive the user request's observer.
+        if (route && options) {
+          const automatic = options.automaticTranscriptId !== undefined;
+          const speech = automatic ? transcript?.speech : options.speech;
+          // v2 treats any application warning as a failure, even after a complete provider answer.
+          const modelOutcome = result?.completedAnswer && outcome === 'failure' ? 'success' : outcome;
+          const detail: AiRequestDetail = {
+            type: 'ai_service_usage', requestId, context, ...route, ...timing,
+            ...(i ? { interviewId: i.metrics.interviewId } : {}),
+            trigger: transcript ? 'speech_auto' : automatic ? 'unknown' : 'manual',
+            effort: options.effort ?? 'auto', outcome: modelOutcome,
+            ...(modelOutcome === 'failure' ? { errorCategory: result?.error ?? 'other' } : {}),
+            ...(!usageOverflow ? usageTokenCounts(reported ?? result?.usage) : undefined),
+            ...(speech ? { speech } : {}),
+            ...(speechFinalToFirstAnswerMs === undefined ? {} : { speechFinalToFirstAnswerMs }),
+            ...(speechFinalToFirstAnswerMs === undefined || transcript?.speechEndToFinalMs === undefined ? {} :
+              { speechEndToFirstAnswerMs: transcript.speechEndToFinalMs + speechFinalToFirstAnswerMs }),
+          };
+          this.recordDetail(detail, identity);
+          if (route.provider === 'copilot' && copilotCalls)
+            this.recordDetail(copilotCalls.detail(requestId), identity);
+        }
       },
     };
     this.pendingAnswers.set(metric, identity.userId);
@@ -444,22 +542,40 @@ export class Telemetry {
   }
   async flush() {
     await this.ready;
-    await Promise.all([...this.pendingRecords]);
-    if (
-      !this.enabled ||
-      this.closed ||
-      this.stopping ||
-      !this.options.origin ||
-      this.upload ||
-      this.now() < this.queue.nextAttemptAt
-    )
-      return this.upload;
-    this.upload = this.send()
-      .catch(() => {})
-      .finally(() => {
-        this.upload = undefined;
-      });
-    return this.upload;
+    if (!this.enabled || this.closed || this.stopping || !this.options.origin) return;
+    await Promise.all(Object.values(this.queues).map(async queue => {
+      if (!queue.available || this.now() < queue.nextAttemptAt) return;
+      if (this.proofs?.readable || !queue.events.some(event => event.accountMode !== 'account'))
+        await Promise.all(this.pendingRecords[queue.version]);
+      if (!this.proofs?.readable && queue.events.some(event => event.accountMode === 'account')) {
+        const loading = this.proofs?.load();
+        // Wait before claiming the upload slot. A later flush can still send new
+        // anonymous records from this same spool while the system vault is busy.
+        if (queue.events.every(event => event.accountMode === 'account')) await loading;
+      }
+      if (this.closed || this.stopping || !queue.available || this.now() < queue.nextAttemptAt) return;
+      const uploading = this.uploads.get(queue.version);
+      if (uploading) return uploading;
+      const job = this.send(queue).catch(() => {}).finally(() => this.uploads.delete(queue.version));
+      this.uploads.set(queue.version, job);
+      await job;
+    }));
+  }
+  private async capabilityRetryAt(version: TelemetrySchema, signal: AbortSignal) {
+    const response = await (this.options.fetcher ?? fetch)(
+      this.options.origin + `/v${version}/telemetry/capabilities`,
+      { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal },
+    );
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      // Older servers return 401 for unrecognized anonymous routes.
+      const unavailable = [404, 405, 501].includes(response.status) || (version === 3 && response.status === 401);
+      const delay = unavailable
+        ? 86400000
+        : Math.max(60000, retryAfter(response, this.now()));
+      return this.now() + delay;
+    }
+    return validCapabilities(await boundedJson(response), version) ? 0 : this.now() + 86400000;
   }
   private async negotiate() {
     if (this.capabilities) return;
@@ -470,28 +586,8 @@ export class Telemetry {
     const timeout = setTimeout(() => controller.abort(), 8000);
     timeout.unref();
     this.negotiation = (async () => {
-      const response = await (this.options.fetcher ?? fetch)(
-        this.options.origin + '/v2/telemetry/capabilities',
-        {
-          method: 'GET',
-          credentials: 'omit',
-          cache: 'no-store',
-          redirect: 'error',
-          signal: controller.signal,
-        },
-      );
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        const delay = [404, 405, 501].includes(response.status)
-          ? 86400000
-          : Math.max(60000, retryAfter(response, this.now()));
-        this.negotiateAt = this.now() + delay;
-        throw Error('Protocol unavailable');
-      }
-      if (!validCapabilities(await boundedJson(response))) {
-        this.negotiateAt = this.now() + 86400000;
-        throw Error('Unsupported protocol');
-      }
+      this.negotiateAt = await this.capabilityRetryAt(2, controller.signal);
+      if (this.negotiateAt) throw Error('Protocol unavailable');
       if (controller.signal.aborted || this.closed) throw Error('Closed');
       this.capabilities = true;
     })().finally(() => {
@@ -501,80 +597,103 @@ export class Telemetry {
     });
     return this.negotiation;
   }
-  private async send() {
-    this.queue.prune(this.now());
-    const wire: TelemetryWireEvent[] = [];
-    const events: TelemetryEvent[] = [];
+  private async send(queue: AnyQueue) {
+    queue.prune(this.now());
+    const selected = [];
     const unusable = new Set<string>();
+    const currentUser = this.identity.userId;
+    const currentDeferred = currentUser && this.proofs?.deferredRef(currentUser);
+    let warmCurrent = false;
     let bytes = 2048; // Bound the full envelope, including a maximum-size health snapshot.
-    for (const event of this.queue.events) {
+    for (const event of queue.events) {
       const { identityRef, ...publicEvent } = event;
+      const owner = identityRef && this.proofs?.owner(identityRef);
+      if (owner && this.options.blockedErasureOwner?.(owner)) continue;
       const proof = identityRef && this.proofs?.proof(identityRef, event.occurredAt);
       if (event.accountMode === 'account' && !proof) {
-        unusable.add(event.id);
+        if (identityRef && isDeferredOwnerRef(identityRef)) {
+          if (this.proofs?.readable && identityRef === currentDeferred && event.occurredAt >= this.now() - 300000)
+            warmCurrent = true;
+        } else if (this.proofs?.readable) unusable.add(event.id);
         continue;
       }
       const item = { ...publicEvent, ...(proof ? { identityProof: proof } : {}) };
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-      if (events.length >= 50 || bytes + size > 131072) break;
+      if (selected.length >= 50 || bytes + size > 131072) break;
       bytes += size;
-      wire.push(item);
-      events.push(event);
+      selected.push({ owner, item });
     }
+    if (warmCurrent && currentUser) void this.proofs?.warm(currentUser).catch(() => {});
     if (unusable.size) {
-      this.queue.events = this.queue.events.filter((e) => !unusable.has(e.id));
-      this.queue.drop(unusable.size);
-      this.queue.lastFailure = 'identity_unverifiable';
+      queue.removeIds(unusable);
+      queue.drop(unusable.size);
+      queue.lastFailure = 'identity_unverifiable';
     }
-    if (!events.length && !this.queue.healthPending) return;
+    if (!selected.length && !queue.healthPending) return;
     const controller = new AbortController();
-    this.controller = controller;
+    this.controllers.add(controller);
     const timeout = setTimeout(() => controller.abort(), 8000);
     timeout.unref();
     let retryMs = 60000;
     try {
-      await this.negotiate();
+      if (queue.version === 2) {
+        await this.negotiate();
+      } else if (!this.detailNegotiated) {
+        const retryAt = await this.capabilityRetryAt(queue.version, controller.signal);
+        if (retryAt) {
+          retryMs = retryAt - this.now();
+          throw Error('Details unavailable');
+        }
+        this.detailNegotiated = true;
+      }
       if (this.closed || this.stopping || controller.signal.aborted) return;
       if (
-        this.installation.sequence >= Number.MAX_SAFE_INTEGER ||
-        this.queue.attempts >= Number.MAX_SAFE_INTEGER
+        (queue.version === 2 ? this.installation.sequence : queue.sequence) >= Number.MAX_SAFE_INTEGER ||
+        queue.attempts >= Number.MAX_SAFE_INTEGER
       ) {
-        this.enabled = false;
-        this.queue.lastFailure = 'counter_exhausted';
+        queue.available = false;
+        queue.lastFailure = 'counter_exhausted';
         return;
       }
-      this.queue.sequence = ++this.installation.sequence;
-      this.queue.attempts++;
-      this.queue.healthPending = true;
-      this.transmissionSave = (async () => {
-        await atomicJson(
+      queue.sequence = queue.version === 2 ? ++this.installation.sequence : queue.sequence + 1;
+      queue.attempts++;
+      queue.healthPending = true;
+      const saving = (async () => {
+        if (queue.version === 2) await atomicJson(
           path.join(this.options.root, 'telemetry-installation.json'),
           this.installation,
         );
-        await this.queue.save(); // Both identities and health sequence are durable before transmission.
+        await queue.save(); // Both identities and health sequence are durable before transmission.
       })();
-      await this.transmissionSave;
+      this.transmissionSaves.add(saving);
+      try { await saving; } finally { this.transmissionSaves.delete(saving); }
       if (this.closed || this.stopping || controller.signal.aborted) return;
+      const droppedAtSend = queue.dropped;
+      const pendingAtSend = queue.events.length;
+      // A delete intent may have become durable while negotiating or saving this batch.
+      const events = selected.filter(({ owner }) => !owner || !this.options.blockedErasureOwner?.(owner))
+        .map(({ item }) => item);
       const body = JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: queue.version,
         installationId: this.installation.installationId,
         runId: this.runId,
         sentAt: this.now(),
-        events: wire,
+        events,
         health: {
-          counterId: this.queue.counterId,
-          sequence: this.queue.sequence,
-          attempts: this.queue.attempts,
-          failures: this.queue.failures,
-          pendingEvents: this.queue.events.length,
-          oldestPendingAt: this.queue.events.length
-            ? Math.min(...this.queue.events.map((e) => e.occurredAt))
+          counterId: queue.counterId,
+          sequence: queue.sequence,
+          attempts: queue.attempts,
+          failures: queue.failures,
+          pendingEvents: pendingAtSend,
+          oldestPendingAt: queue.events.length
+            ? Math.min(...queue.events.map((e) => e.occurredAt))
             : null,
-          droppedEvents: this.queue.dropped,
+          droppedEvents: droppedAtSend,
         },
       });
       if (Buffer.byteLength(body) > 131072) throw Error('Body limit');
-      const response = await (this.options.fetcher ?? fetch)(this.options.origin + telemetryRoute, {
+      const route = queue.version === 2 ? telemetryRoute : telemetryDetailRoute;
+      const response = await (this.options.fetcher ?? fetch)(this.options.origin + route, {
         method: 'POST',
         redirect: 'error',
         credentials: 'omit',
@@ -586,54 +705,58 @@ export class Telemetry {
       retryMs = Math.max(retryMs, retryAfter(response, this.now()));
       if ([400, 404, 405, 413, 415, 422, 501].includes(response.status)) retryMs = 86400000;
       if (!response.ok) {
-        this.queue.lastFailure = 'http_' + response.status;
+        if (queue.version === 3 && [404, 405, 501].includes(response.status)) this.detailNegotiated = false;
+        queue.lastFailure = 'http_' + response.status;
         void response.body?.cancel().catch(() => {});
         throw Error('Unavailable');
       }
-      const { accepted, rejected } = receiptIds(await boundedJson(response), events);
+      const { accepted, rejected } = receiptIds(await boundedJson(response), events, queue.version);
       if (this.closed || this.stopping) return;
-      const present = new Set(this.queue.events.map((e) => e.id));
-      this.queue.events = this.queue.events.filter(
-        (e) => !accepted.has(e.id) && !rejected.has(e.id),
-      );
-      this.queue.drop([...rejected].filter((id) => present.has(id)).length);
-      this.queue.healthPending = events.length > 0;
-      this.queue.lastFailure = rejected.size ? 'event_rejected' : undefined;
-      this.queue.retryFailures = 0;
-      this.queue.nextAttemptAt = this.now() + 30000;
+      const present = new Set(queue.events.map((e) => e.id));
+      queue.removeIds(new Set([...accepted, ...rejected]));
+      queue.drop([...rejected].filter((id) => present.has(id)).length);
+      queue.healthPending = events.length > 0 || queue.dropped !== droppedAtSend || queue.events.length !== pendingAtSend;
+      queue.lastFailure = rejected.size ? 'event_rejected' : undefined;
+      queue.retryFailures = 0;
+      queue.nextAttemptAt = this.now() + 30000;
       const references = new Set(
-        this.queue.events.flatMap((e) => (e.identityRef ? [e.identityRef] : [])),
+        Object.values(this.queues).flatMap(q => q.events.flatMap(e => e.identityRef ? [e.identityRef] : [])),
       );
       if (this.queue.active?.identityRef) references.add(this.queue.active.identityRef);
       const users = new Set([...this.pendingAnswers.values()].filter((id): id is string => !!id));
+      for (const [userId, owner] of this.capturedOwners) {
+        if (owner.deref()) users.add(userId);
+        else this.capturedOwners.delete(userId);
+      }
       if (this.identity.userId) users.add(this.identity.userId);
       if (this.interview?.identity.userId) users.add(this.interview.identity.userId);
-      if (!this.pendingRecords.size) await this.proofs?.prune(references, users);
+      if (Object.values(this.queues).every(q => q.available) && Object.values(this.pendingRecords).every(records => !records.size))
+        await this.proofs?.prune(references, users);
     } catch {
       if (!this.closed && !this.stopping) {
-        this.queue.failures = Math.min(this.queue.attempts, this.queue.failures + 1);
-        const failures = (this.queue.retryFailures = Math.min(this.queue.retryFailures + 1, 6));
+        queue.failures = Math.min(queue.attempts, queue.failures + 1);
+        const failures = (queue.retryFailures = Math.min(queue.retryFailures + 1, 6));
         const backoff = Math.min(3600000, 60000 * 2 ** failures) * (0.8 + Math.random() * 0.4);
-        this.queue.nextAttemptAt = Math.max(
-          this.negotiateAt,
+        queue.nextAttemptAt = Math.max(
+          queue.version === 2 ? this.negotiateAt : 0,
           this.now() + Math.max(retryMs, Math.floor(backoff)),
         );
-        this.queue.lastFailure ??= 'transport_unavailable';
+        queue.lastFailure ??= 'transport_unavailable';
       }
     } finally {
       clearTimeout(timeout);
-      if (this.controller === controller) this.controller = undefined;
-      if (!this.closed) await this.queue.save().catch(() => {});
+      this.controllers.delete(controller);
+      if (!this.closed) await queue.save().catch(() => {});
     }
   }
   /** Flush disk only; shutdown never waits for the network. */
   async settle() {
     await this.ready;
     if (!this.enabled || this.closed) return;
-    await Promise.all([...this.pendingRecords]);
+    await Promise.all(Object.values(this.pendingRecords).flatMap(records => [...records]));
     clearTimeout(this.saving);
     this.saving = undefined;
-    await this.queue.save();
+    await this.saveQueues();
   }
   async close() {
     if (this.closed) return;
@@ -641,16 +764,16 @@ export class Telemetry {
     this.finishInterview(false);
     this.stopping = true;
     this.negotiationController?.abort();
-    this.controller?.abort();
+    for (const controller of this.controllers) controller.abort();
     await this.ready;
     await this.proofs?.close();
-    await Promise.all([...this.pendingRecords]);
-    await this.transmissionSave?.catch(() => {});
+    await Promise.all(Object.values(this.pendingRecords).flatMap(records => [...records]));
+    await Promise.allSettled(this.transmissionSaves);
     this.closed = true;
     clearInterval(this.timer);
     clearTimeout(this.saving);
     this.saving = undefined;
-    this.controller?.abort();
-    if (this.enabled) await this.queue.save().catch(() => {});
+    for (const controller of this.controllers) controller.abort();
+    if (this.enabled) await this.saveQueues().catch(() => {});
   }
 }

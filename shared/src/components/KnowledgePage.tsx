@@ -97,7 +97,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
               </p>
             ) : null}
           </InterviewReveal>
-          <AnimatedCollection className="knowledge-grid" enabled={gridReady} wrapped waitForDialogExit>
+          <AnimatedCollection className="knowledge-grid" enabled={gridReady} wrapped waitForDialogExit="remove">
             {!state.bases.length ? [
               <div className="management-empty" key="empty">
                 <Database size={36} />

@@ -17,8 +17,6 @@
     ]
   },
   "include": [
-    "../shared/src",
-    "src/icons.tsx",
-    "src/mobile/MobileIcon.tsx"
+    "../shared/src"
   ]
 }

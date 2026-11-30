@@ -1,12 +1,20 @@
-import type { AppUsage, ChatEvent, ChatModel, ChatRequest, ChatResult } from '../../contracts/chat';
+import type { AppUsage, ChatEvent, ChatModel, ChatRequest, ChatResult, TokenUsage } from '../../contracts/chat';
 import type { AccountUsage } from '../../contracts/accountUsage';
+import type { CopilotCallRoute } from '../../contracts/telemetryAi';
 
 export type ChatCompletion = Omit<Extract<ChatResult, { ok: true }>, 'ok'>;
+/** Main-only observation at the provider's answer dispatch, after model and attachment preparation. */
+export type ChatUsageObserver = {
+  dispatched(providerId: string): void;
+  tokens(responseId: string | undefined, usage: TokenUsage): void;
+  copilotCall?(callId: string, actual: CopilotCallRoute, usage?: TokenUsage, failed?: boolean): void;
+};
 export interface ChatRequestScope {
   stream(
     request: ChatRequest,
     emit: (event: ChatEvent) => void,
     signal: AbortSignal,
+    observer?: ChatUsageObserver,
   ): Promise<ChatCompletion>;
   dispose(): void;
 }
@@ -22,5 +30,6 @@ export interface AIChatService {
     request: ChatRequest,
     emit: (event: ChatEvent) => void,
     signal: AbortSignal,
+    observer?: ChatUsageObserver,
   ): Promise<ChatCompletion>;
 }

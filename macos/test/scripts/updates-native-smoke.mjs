@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { checkMacUpdateCache } from './update-cache-checks.mjs';
+import { sparkleTools } from '../../scripts/sparkle-tools.mjs';
 import os from 'node:os';
 const require = createRequire(import.meta.url);
 const { installFeed } = require(
@@ -143,7 +144,8 @@ await writeFile(
   Buffer.from(privateKey.export({ format: 'jwk' }).d, 'base64url').toString('base64'),
   { mode: 0o600 },
 );
-const tools = path.join(workspace.platformRoot, '.tools/sparkle/2.10.0');
+await using sparkle = await sparkleTools(nativeRoot);
+const tools = sparkle.path;
 async function bundle(destination, version, main) {
   await cp(
     path.join(workspace.platformRoot, 'node_modules/electron/dist/Electron.app'),

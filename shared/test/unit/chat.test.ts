@@ -101,11 +101,14 @@ describe('原生 ChatGPT 请求与用量', () => {
     });
     const service = new ChatGPTService({ access: async () => codexAccess(), fetch: transport, ledger: await ledger() });
     const cancel = new AbortController();
+    const observer = { dispatched: vi.fn(), tokens: vi.fn() };
     await expect(service.stream(input, event => {
       if (event.type === 'provider') setImmediate(() => cancel.abort());
-    }, cancel.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    }, cancel.signal, observer)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(observer.dispatched).not.toHaveBeenCalled();
     expect(transport).toHaveBeenCalledTimes(1);
-    await expect(service.stream(input, vi.fn(), new AbortController().signal)).resolves.toMatchObject({ answerText: 'ok' });
+    await expect(service.stream(input, vi.fn(), new AbortController().signal, observer)).resolves.toMatchObject({ answerText: 'ok' });
+    expect(observer.dispatched.mock.calls).toEqual([['chatgpt']]);
   });
   it('大附件分段后仍是完整 JSON，保持内容转义、多轮顺序、字节偏移和末尾填充', async () => {
     const source = new Uint8Array(4 * 1024 * 1024 + 10);

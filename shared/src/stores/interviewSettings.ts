@@ -8,9 +8,23 @@ import type { ComponentState } from '../../electron/contracts/components';
 import type { InterviewInputMode } from '../services/interviewInput';
 import { rememberServiceModel, resolveServiceModel, serviceModelPreferenceKey } from '../services/serviceModelPreferences';
 import { useChatConnection } from './chatConnection';
+import { speechConfigurationTarget } from '../../electron/contracts/telemetryOperations';
+import { signalTelemetry } from '../services/telemetry';
 
 const settingsKey = 'copilot-interview-settings-v1';
 const inputModeKey = 'copilot-interview-input-mode-v1';
+function recordSpeechSelection(previous: SpeechOptions, next: SpeechOptions) {
+  const target = (options: SpeechOptions) => options.speechModel === 'server' ? 'speech_server' :
+    options.speechModel === 'api' && options.speechProvider ? speechConfigurationTarget(options.speechProvider) : undefined;
+  const before = target(previous), after = target(next);
+  if (before !== after) {
+    if (before) signalTelemetry({ type: 'speech_service_selection', target: before, action: 'disable' });
+    if (after) signalTelemetry({ type: 'speech_service_selection', target: after, action: 'enable' });
+  } else if (after && (after === 'speech_server' && previous.speechServer !== next.speechServer ||
+    after === 'speech_aliyun' && resolveSpeechApiRegion('aliyun', previous.speechApiRegion) !== resolveSpeechApiRegion('aliyun', next.speechApiRegion))) {
+    signalTelemetry({ type: 'speech_service_selection', target: after, action: 'select' });
+  }
+}
 function readInputMode(): InterviewInputMode {
   try {
     return localStorage.getItem(inputModeKey) === 'transcription' ? 'transcription' : 'remote';
@@ -124,6 +138,7 @@ export const useInterviewSettings = create<{
       )
         rememberServiceModel('interview', service, { modelId: configuration.modelId, effort: configuration.effort });
       set({ configuration, aliyunRegion, error: null });
+      recordSpeechSelection(previous.options, configuration.options);
     } catch {
       set({ error: '面试设置保存失败，请检查本地存储空间。' });
     }

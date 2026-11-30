@@ -133,6 +133,7 @@ export async function interviewAnswer(
   onProvider?: (provider: import('../../electron/contracts/chat').ModelProvider) => void,
   screenshotIds?: string[],
   onRetry?: (attempt: number, limit: number) => void,
+  automaticTranscriptId?: string | null,
 ) {
   const desktop = window.desktop;
   if (!desktop) throw Error('真实回答需要桌面应用。');
@@ -160,6 +161,7 @@ export async function interviewAnswer(
       id,
       ...(question.trim() ? { question } : {}),
       ...(screenshotIds?.length ? { screenshotIds } : {}),
+      ...(automaticTranscriptId !== undefined ? { automaticTranscriptId } : {}),
       modelId,
       ...(effort === 'auto' ? {} : { effort }),
     });

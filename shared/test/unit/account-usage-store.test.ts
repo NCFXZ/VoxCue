@@ -4,6 +4,34 @@ import { copilotAccountUsage } from '../../electron/backend/copilot/quota';
 import { CHAT_MODEL_CATALOG_TTL_MS, type ChatModel } from '../../electron/contracts/chat';
 const catalog = (id: string) => ({ ok: true, models: [{ id, label: id, description: '' }] });
 
+it('keeps a slow or failed catalog unverified until an explicit retry succeeds, including an empty result', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn()
+    .mockResolvedValueOnce(catalog('confirmed'))
+    .mockImplementationOnce(() => new Promise(resolve => setTimeout(() =>
+      resolve({ ok: false, error: { message: '等待模型服务超时，请稍后重试。' } }), 20_000)))
+    .mockResolvedValueOnce({ ok: true, models: [] })
+    .mockResolvedValueOnce(catalog('recovered'));
+  vi.stubGlobal('window', { desktop: { chatModels: read } });
+  try {
+    const { load } = useChatConnection.getState();
+    await load(true, false, 'openai');
+    expect(useChatConnection.getState().catalogVerified).toBe(true);
+    const pending = load(true, true);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(useChatConnection.getState()).toMatchObject({ loading: true, catalogVerified: false, models: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(useChatConnection.getState()).toMatchObject({ loading: false, catalogVerified: false, models: [], error: expect.stringContaining('超时') });
+    await load(true, true);
+    expect(useChatConnection.getState()).toMatchObject({ catalogVerified: true, models: [], error: expect.stringContaining('目录未返回') });
+    await load(true, true);
+    expect(useChatConnection.getState()).toMatchObject({ catalogVerified: true, models: catalog('recovered').models, error: null });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('reads an inactive account quota without changing the active service or sidebar usage', async () => {
   const usage = copilotAccountUsage({ planTier: 'edu' });
   const read = vi.fn(async () => ({ ok: true, usage }));

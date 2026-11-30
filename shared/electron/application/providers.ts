@@ -1,4 +1,4 @@
-import type { AIChatService } from '../backend/chat/ports';
+import type { AIChatService, ChatUsageObserver } from '../backend/chat/ports';
 import type { ChatEvent, ChatRequest } from '../contracts/chat';
 
 /** Select once per request; model IDs never determine the authentication route. */
@@ -16,7 +16,7 @@ export class SelectedChatService implements AIChatService {
   resetUsage() {
     return this.selected().resetUsage();
   }
-  stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal) {
-    return this.selected().stream(request, emit, signal);
+  stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
+    return this.selected().stream(request, emit, signal, observer);
   }
 }

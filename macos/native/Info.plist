@@ -3,6 +3,6 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.voxcue.audio</string>
 <key>CFBundleName</key><string>VoxCue Audio</string>
-<key>NSMicrophoneUsageDescription</key><string>VoxCue 在你开始语音输入或面试后在本机转写麦克风，仅在你启用面试录音时将音频保存在本机，不上传音频。</string>
-<key>NSAudioCaptureUsageDescription</key><string>VoxCue 在你开始面试后在本机转写所选播放设备的系统音频，仅在你启用面试录音时将音频保存在本机，不上传音频。</string>
+<key>NSMicrophoneUsageDescription</key><string>VoxCue 在语音输入或面试中使用麦克风。本机模型在此 Mac 上转写。选择远程语音服务时，音频会发送给所选服务。仅在启用面试录音时将录音保存在本机。</string>
+<key>NSAudioCaptureUsageDescription</key><string>VoxCue 在面试中使用所选设备的系统音频。本机模型在此 Mac 上转写。选择远程语音服务时，音频会发送给所选服务。仅在启用面试录音时将录音保存在本机。</string>
 </dict></plist>

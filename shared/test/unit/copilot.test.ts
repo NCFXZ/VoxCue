@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import dns from 'node:dns/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
   CopilotAuthService,
   copilotAuthorizationUrl,
 } from '../../../shared/electron/backend/copilot/auth';
 import { CopilotChatService } from '../../../shared/electron/backend/copilot/service';
+import { UsageLedger } from '../../electron/backend/chat/usage';
+import { CopilotCallUsage } from '../../electron/backend/telemetry/copilotCalls';
+import { isCopilotCallUsageDetail } from '../../electron/contracts/telemetryAi';
 import { webPermission } from '../../electron/backend/copilot/webPermission';
 import { SelectedChatService } from '../../../shared/electron/application/providers';
 import type { AuthSession } from '../../../shared/electron/contracts/auth';
@@ -384,7 +390,7 @@ function chat(
   const ledger = {
     get: vi.fn(async () => ({})),
     reset: vi.fn(async () => ({})),
-    add: vi.fn(async () => {}),
+    add: vi.fn(async (..._args: Parameters<UsageLedger['add']>) => {}),
   };
   const service = new CopilotChatService({
     client: async () => client as any,
@@ -403,6 +409,85 @@ function answer(emit: (type: string, data: any) => void, content = '合成回答
   emit('session.idle', {});
 }
 describe('Copilot 服务适配与本机资料边界', () => {
+  it('counts failed retry attempts, merges provider IDs and preserves a previously recorded event in the local ledger', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-copilot-ledger-'));
+    const ledger = new UsageLedger(directory);
+    const tokens = { inputTokens: 8, outputTokens: 2, totalTokens: 10 };
+    const account = 'copilot:synthetic';
+    try {
+      // The previous client stored this SDK event ID because there was no apiCallId.
+      await ledger.add(account, 'event-4', tokens);
+      const f = chat(emit => {
+        const first = { model: 'gpt-5.4', providerCallId: 'failed-0', reasoningEffort: 'high', retryAttempt: 0 };
+        emit('model.call_failure', first);
+        emit('model.call_failure', { ...first, apiCallId: 'first-completion' });
+        emit('model.call_failure', { ...first, providerCallId: 'failed-1', retryAttempt: 1 });
+        const used = { model: 'claude-sonnet-4.6', providerCallId: 'succeeded', reasoningEffort: 'low', ...tokens };
+        emit('assistant.usage', used);
+        emit('assistant.usage', { ...used, apiCallId: 'new-completion' });
+        emit('assistant.usage', { ...used, providerCallId: undefined, apiCallId: 'new-completion' });
+        answer(emit);
+      });
+      f.ledger.add.mockImplementation((...args) => ledger.add(...args));
+      const calls = new CopilotCallUsage();
+      const observer = { dispatched: vi.fn(), tokens: vi.fn(), copilotCall: calls.observe.bind(calls) };
+      expect((await f.service.stream(request, () => {}, new AbortController().signal, observer)).usage).toEqual(tokens);
+      expect(observer.tokens.mock.calls).toEqual([['succeeded', tokens]]);
+      expect(f.ledger.add.mock.calls).toEqual([[account, 'succeeded', tokens, 'event-4']]);
+      const detail = calls.detail(randomUUID());
+      expect(detail.calls).toEqual([
+        { model: 'gpt-5.4', effort: 'high', count: 2, failedCount: 2, tokenCount: 0 },
+        { model: 'claude-sonnet-4.6', effort: 'low', count: 1, failedCount: 0, tokenCount: 1, ...tokens },
+      ]);
+      expect(isCopilotCallUsageDetail(detail)).toBe(true);
+      const { failedCount, ...missingCount } = detail.calls[0];
+      expect(isCopilotCallUsageDetail({ ...detail, calls: [missingCount] })).toBe(false);
+      for (const bad of [{ failedCount: 3 }, { failedCount: -1 }, { failedCount: 0.5 }, { model: 'private' }, { providerCallId: 'private' }])
+        expect(isCopilotCallUsageDetail({ ...detail, calls: [{ ...detail.calls[0], ...bad }] })).toBe(false);
+      await ledger.dispose();
+      const reopened = new UsageLedger(directory);
+      try {
+        await reopened.add(account, 'succeeded', tokens);
+        expect(await reopened.get(account)).toMatchObject({ ...tokens, requests: 1 });
+      } finally { await reopened.dispose(); }
+    } finally { await ledger.dispose(); await rm(directory, { recursive: true, force: true }); }
+  });
+  it('observes actual calls in auto mode even with missing tokens and protects custom endpoints', async () => {
+    const f = chat(emit => {
+      emit('assistant.usage', { apiCallId:'first', model:'gpt-5.4', reasoningEffort:'high' });
+      emit('assistant.usage', { apiCallId:'first', model:'gpt-5.4', reasoningEffort:'high', inputTokens:8, outputTokens:1 });
+      emit('assistant.usage', { providerCallId:'next', model:'claude-sonnet-4.6', reasoningEffort:'medium' });
+      emit('assistant.usage', { apiCallId:'own', model:'gpt-5.4', byokKind:'remote_user', reasoningEffort:'private-effort' });
+      answer(emit);
+    });
+    const model = (await f.client.rpc.models.list()).models[0];
+    f.client.rpc.models.list.mockResolvedValue({ models:[{ ...model, id:'auto' }] });
+    const observer = { dispatched:vi.fn(), tokens:vi.fn(), copilotCall:vi.fn() };
+    const result = await f.service.stream({ ...request, modelId:'auto' }, () => {}, new AbortController().signal, observer);
+    expect(result.usage).toEqual({ inputTokens:8, outputTokens:1, totalTokens:9 });
+    expect(observer.dispatched).toHaveBeenCalledExactlyOnceWith('copilot');
+    expect(observer.copilotCall.mock.calls).toEqual([
+      ['first',{ model:'gpt-5.4', effort:'high' },undefined],
+      ['first',{ model:'gpt-5.4', effort:'high' },result.usage],
+      ['next',{ model:'claude-sonnet-4.6', effort:'medium' },undefined],
+      ['own',{ model:'other', effort:'unknown' },undefined],
+    ]);
+  });
+  it.each([false, true])('classifies empty, truncated and filtered completions independently of token reporting (%s)', async tokens => {
+    for (const [code, terminal] of [
+      ['length', { finishReason:'length' }], ['content_filter', { contentFilterTriggered:true }], ['empty_response', {}],
+    ] as const) {
+      const f = chat(emit => {
+        if (code !== 'empty_response') emit('assistant.message', { messageId:'m', content:'Partial.' });
+        // The provider can enrich a previously received usage event with its terminal reason.
+        if (tokens) emit('assistant.usage', { apiCallId:'same', model:'gpt-5.4', inputTokens:9, outputTokens:2 });
+        emit('assistant.usage', { apiCallId:'same', model:'gpt-5.4', ...terminal });
+        emit('session.idle', {});
+      });
+      await expect(f.service.stream(request, () => {}, new AbortController().signal)).rejects.toMatchObject({ detail:{ code } });
+      expect(f.ledger.add).toHaveBeenCalledTimes(tokens ? 1 : 0);
+    }
+  });
   it('checks both DNS results and literal addresses against current connected networks', async () => {
     const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
     const delayed = Promise.withResolvers<{ address: string; family: number }[]>();

@@ -4,8 +4,8 @@ export { buildInput } from './input';
 import { mergeActivityLog, type ChatActivity } from '../../contracts/activity';
 import { chatGPTProvider } from '../../contracts/chat';
 import type { ChatEvent, ChatSource, ModelProvider, TokenUsage } from '../../contracts/chat';
-import type { AIChatService } from './ports';
-import { apiError, ChatServiceError, invalidatesModelCatalog, networkFailure } from './errors';
+import type { AIChatService, ChatUsageObserver } from './ports';
+import { chatCompletionWarnings, apiError, ChatServiceError, invalidatesModelCatalog, networkFailure } from './errors';
 import { validateRequest, validSource, sourceKey } from './validation';
 export { apiError, publicFailure, ChatServiceError } from './errors';
 export { validateRequest, validSource } from './validation';
@@ -145,20 +145,20 @@ export class ChatGPTService implements AIChatService {
     const { account } = await this.dependencies.access();
     return this.dependencies.ledger.get(account);
   }
-  async stream(value: unknown, emit: (event: ChatEvent) => void, signal: AbortSignal) {
+  async stream(value: unknown, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
     const scope = this.catalog.signal(signal);
     try {
       if (this.dependencies.provider)
         return await recoverApiProfileOutput(validateRequest(value), emit, scope,
-          (request, publish, attemptSignal) => this.run(request, publish, attemptSignal),
+          (request, publish, attemptSignal) => this.run(request, publish, attemptSignal, observer),
           this.dependencies.apiKeyEndpoint?.profileRecovery);
-      return await this.run(value, emit, scope);
+      return await this.run(value, emit, scope, observer);
     } catch (error) {
       if (!scope.aborted && invalidatesModelCatalog(error)) this.catalog.expire();
       throw error;
     }
   }
-  private async run(value: unknown, emit: (event: ChatEvent) => void, signal: AbortSignal) {
+  private async run(value: unknown, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
     const request = validateRequest(value);
     signal.throwIfAborted();
     const connection = await this.connection(AbortSignal.any([signal, AbortSignal.timeout(20000)]));
@@ -237,6 +237,7 @@ export class ChatGPTService implements AIChatService {
       });
       const body = attachments.length ? await encodeAttachmentBody(json, attachments, deadline) : json;
       deadline.throwIfAborted();
+      observer?.dispatched(provider.id);
       const response = await this.checked(
         await requestResponse(
           this.dependencies.fetch ?? fetch,
@@ -441,11 +442,12 @@ export class ChatGPTService implements AIChatService {
           )
             completedWebSearch = true;
           usage = parseUsage(terminal?.usage);
+          if (usage) observer?.tokens(typeof terminal.id === 'string' ? terminal.id : undefined, usage);
           if (usage && typeof terminal.id === 'string') {
             try {
               await this.dependencies.ledger.add(account, terminal.id, usage);
             } catch {
-              warning = '回答已接收，但本机用量保存失败。';
+              warning = chatCompletionWarnings.usageWrite;
             }
           }
           for (const item of terminal?.output ?? []) collectSources(item);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { storeUpdateMessage } from '../../contracts/updates';
 import type { UpdateDriver } from './service';
+import type { UpdateCheckSource } from '../../contracts/telemetryOperations';
 import { compareVersions, releaseTarget } from './releases';
 import type { AppUpdater } from 'electron-updater';
 import { fetchPlatformUpdate, platformReleaseProvider, type ReleaseFetch } from './provider';
@@ -55,6 +56,7 @@ export function configurePlatformUpdates(
   let localComplete: PlatformUpdateInfo | undefined;
   let checkedInstaller: VerifiedInstaller | false = false;
   let checkedAt: number | null = null;
+  let checkSource: UpdateCheckSource = 'unknown';
   let forceNext = false;
   let disposed = false;
   let checking: ReturnType<AppUpdater['checkForUpdates']> | undefined;
@@ -67,6 +69,7 @@ export function configurePlatformUpdates(
     provider: 'custom',
     updateProvider: platformReleaseProvider(target, lifetime.signal, fetcher, async () => {
       const remote = async () => {
+        checkSource = 'network';
         const { candidate, metadata } = await fetchPlatformUpdate(target, lifetime.signal, fetcher);
         const info = validate(mapInfo(candidate, metadata), target);
         checkedAt = Date.now();
@@ -74,6 +77,7 @@ export function configurePlatformUpdates(
       };
       lifetime.signal.throwIfAborted();
       selected = localComplete ?? (cache ? await cache.latest(forceNext, remote) : await remote());
+      if (checkSource === 'unknown') checkSource = 'cache';
       lifetime.signal.throwIfAborted();
       return selected;
     }),
@@ -275,6 +279,7 @@ export function configurePlatformUpdates(
     },
     checkForUpdates(force = false) {
       if (checking) return checking;
+      checkSource = 'unknown';
       checkedInstaller = false;
       checking = (async () => {
         lifetime.signal.throwIfAborted();
@@ -351,6 +356,7 @@ export function configurePlatformUpdates(
     },
     isAutomaticDownloadAllowed: () => !disposed && (cache?.automaticAllowed() ?? true),
     lastCheckedAt: () => (cache ? cache.lastCheckedAt() : checkedAt),
+    lastCheckSource: () => checkSource,
     quitAndInstall(silent, forceRun) {
       installation ??= (async () => {
         const info = selected ?? cache?.info();

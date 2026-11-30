@@ -2,7 +2,7 @@
 
 ## 2026-10-25 当前共用界面
 
-Mac 已撤除原生展示适配，直接使用与 Windows 相同的 shared按钮、Radix下拉菜单、毛玻璃及页面布局；Mac图标按最新要求使用SF Symbols；不再存在原生控件/材质几何投影、macOS26启动门槛。新构建最低为 Apple Silicon/macOS 14.2，系统音频、权限、凭据、Dock/窗口生命周期与更新保留。详见 [共用桌面界面](../../shared/docs/PLATFORM_UI.md)。以下历史原生展示描述均已被此项替代，不能继续作为当前实现或测试入口。
+Mac 已撤除原生展示适配，直接使用与 Windows 相同的 shared按钮、Radix下拉菜单、毛玻璃及页面布局；通用应用图标共用 Fluent UI Regular；不再存在原生控件/材质几何投影、macOS26启动门槛。新构建最低为 Apple Silicon/macOS 14.2，系统音频、权限、凭据、Dock/窗口生命周期与更新保留。详见 [共用桌面界面](../../shared/docs/PLATFORM_UI.md)。以下历史原生展示描述均已被此项替代，不能继续作为当前实现或测试入口。
 
 
 当前源码版本0.5.10，最低系统14.2，固定Qwen/CPython、Electron及凭据助手保持既有身份和运行时版本。此前发布的macOS 26+安装包与签名清单不会因源码修改而改变。内部控件及材质参数由shared提供；Mac主窗口恢复适配Liquid Glass前的Electron sidebar vibrancy/followWindow，网页底板透明以透出系统毛玻璃。聊天与面试均按旧滑块100%设置，面试大背景保留完整曲线60%的透视底色，内部玻璃最终统一聊天输入框网页材质。系统音频和权限仍由Mac专属助手提供。
@@ -34,11 +34,11 @@ corepack pnpm test:window:native
 corepack pnpm test:launcher
 ```
 
-Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared先生成SF Symbols资源，再编译共用Electron/Renderer；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/pnpm依赖、工具缓存、开发宿主及构建留在macos，shared/local-models保存唯一可移植权重。
+Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared 编译共用 Electron、桌面和移动界面；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/pnpm依赖、工具缓存、开发宿主及构建留在macos，shared/local-models保存唯一可移植权重。
 
 ## 界面图标
 
-Mac通过构建时生成的SF Symbols资源接入共用图标接口，Windows使用Fluent；不恢复平台页面或AppKit内容控件。品牌Logo和应用ICNS保持。
+桌面界面通过 `shared/src/components/icons.tsx` 使用共用 Fluent UI Regular 图标，手机页面使用共用移动图标。品牌 Logo、应用 ICNS 与 AppKit 系统控件各自保留原有资源。
 
 ## 原生音频
 
@@ -54,7 +54,7 @@ macos/native/AudioCapture.mm 使用 Core Audio。系统音频是绑定所选输�
 
 面试采集控制器在本机加载固定的 WebRTC AEC3 0.3.0。所选输出设备的播放声为参考，即使系统转写静音也可供麦克风消回声。麦克风重采样至 48 kHz，按 10 ms 分帧，使用两路的 Core Audio 主机时钟对齐，最多等待参考 80 ms。录音取得可靠参考下的残差，转写取得同时间轴的原声或纯外放对应的等长静音。缺少可靠参考时保留原声。独立听写保留原采样率。暂停与停止时排空滤波延迟和最后短帧。
 
-用户打开面试准备后可预览获准设备的电平。启用面试录音时，应用把单声道 16 kHz WAV 保存于当前账户本机目录。采集音频不上传。系统设备或默认路由变化时，控制器排空旧助手的两条管道，再有界重试。权限、损坏的 PCM 与队列背压会保留具体故障。HAL 支持小端 Float32/Float64 与有符号 Int16/Int32 紧密 PCM，按通道转单声道。无锁单生产者/单消费者队列上限为 32 包或 1.5 秒。写线程只复制有效包头与样本，再归还槽位。旧 Qwen 的 500 ms 静音检测可使用随应用分发、按大小与 SHA-256 校验的 Silero ONNX，安装该模型时可单独使用多语言识别组件。
+用户打开面试准备后可预览获准设备的电平。启用面试录音时，应用把单声道 16 kHz WAV 保存于当前账户本机目录。本机模型在此 Mac 上转写。选用语音 API 或自建语音服务器时，应用使用随音频助手分发的 Silero 模型在本机分句，并把音频发送给所选服务。系统设备或默认路由变化时，控制器排空旧助手的两条管道，再有界重试。权限、损坏的 PCM 与队列背压会保留具体故障。HAL 支持小端 Float32/Float64 与有符号 Int16/Int32 紧密 PCM，按通道转单声道。无锁单生产者/单消费者队列上限为 32 包或 1.5 秒。写线程只复制有效包头与样本，再归还槽位。旧 Qwen 的 500 ms 静音检测可使用随应用分发、按大小与 SHA-256 校验的 Silero ONNX，安装该模型时可单独使用多语言识别组件。
 
 Apple 没有公开的系统音频授权状态查询。按照[官方 Core Audio taps 文档](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)，首次从 tap 聚合设备启动时系统才询问授权。Mac 检查因此短暂启动零采样 IOProc 后立即释放，用于请求授权和验证原生初始化结果；它不读取缓冲、不返回音频、不加载 ASR，不拿 screen 或 microphone 的状态替代系统音源。真正的音源可用性还依赖后续采集帧和运行错误。禁用麦克风时不请求其权限。
 

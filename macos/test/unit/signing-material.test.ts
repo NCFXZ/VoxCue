@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   mkdtemp,
   chmod,
@@ -14,6 +14,8 @@ import { sign } from 'node:crypto';
 import path from 'node:path';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import { updateSigningKey } from '../../scripts/update-signing.mjs';
+import { runSigningKeychain } from '../../scripts/development-signing.mjs';
+import { sparkleTools } from '../../scripts/sparkle-tools.mjs';
 import { backupUpdateKey, restoreUpdateKey, verifyUpdateKeyBackup } from '../../scripts/update-key-backup.mjs';
 const roots: string[] = [];
 afterEach(async () => {
@@ -36,6 +38,41 @@ async function fixture() {
   };
 }
 const password = 'Synthetic offline recovery passphrase 2026!';
+it('extracts independent signer and framework inputs from the pinned Sparkle archive', async () => {
+  const parent = await mkdtemp(path.join(testRoot, 'sparkle-tools-'));
+  roots.push(parent);
+  const files = ['bin/sign_update', 'Sparkle.framework/Versions/B/Sparkle'];
+  let firstPath: string;
+  {
+    await using first = await sparkleTools(parent);
+    firstPath = first.path;
+    const originals = await Promise.all(files.map(file => readFile(path.join(first.path, file))));
+    for (const file of files) await writeFile(path.join(first.path, file), 'synthetic stale cache');
+    await using second = await sparkleTools(parent);
+    expect(second.path).not.toBe(first.path);
+    expect((await lstat(second.path)).mode & 0o777).toBe(0o700);
+    for (const [i, file] of files.entries())
+      expect((await readFile(path.join(second.path, file))).equals(originals[i])).toBe(true);
+  }
+  await expect(lstat(firstPath)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('keeps signing secrets in a single stdin command, clears the pipe buffer and suppresses diagnostics', () => {
+  const target = '/private/tmp/synthetic "test"\\keychain';
+  let command = '';
+  const execute = vi.fn((_program: string, _args: string[], options: { input: Buffer }) => {
+    command = options.input.toString('utf8');
+    return { status: 1, stderr: password };
+  });
+  expect(() => runSigningKeychain('unlock-keychain', ['-p', password, target], execute))
+    .toThrow('Signing Keychain unlock-keychain failed (status 1).');
+  expect(command).toBe('"unlock-keychain" "-p" "' + password + '" "/private/tmp/synthetic \\"test\\"\\\\keychain"\n');
+  expect(execute.mock.calls[0].slice(0, 2)).toEqual(['/usr/bin/security', ['-iq']]);
+  expect(execute.mock.calls[0][2].input.every(byte => byte === 0)).toBe(true);
+  for (const path of ['two\nlines', 'two\rlines', 'zero\0byte', 'x'.repeat(4096)]) {
+    expect(() => runSigningKeychain('unlock-keychain', ['-p', password, path], execute)).toThrow();
+  }
+  expect(execute).toHaveBeenCalledTimes(1);
+});
 it('restores the same synthetic identity, authenticates with the old public key and refuses overwrites', async () => {
   const f = await fixture();
   const challenge = Buffer.from('synthetic identity continuity');

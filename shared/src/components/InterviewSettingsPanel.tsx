@@ -28,6 +28,7 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
   const [modelId, setModelId] = useState(state.modelId);
   const [effort, setEffort] = useState<ReasoningEffort | 'auto'>(state.effort);
   const [modelLoading, setModelLoading] = useState(true);
+  const [catalogVerified, setCatalogVerified] = useState(false);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const [modelError, setModelError] = useState('');
   const [error, setError] = useState('');
@@ -51,12 +52,15 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
   useEffect(() => {
     let disposed = false;
     setModelLoading(true);
+    setCatalogVerified(false);
+    setModels([]);
     setModelError('');
     void window
       .desktop!.interviewModels(catalogRefresh > 0)
       .then((result) => {
         if (disposed) return;
         if (!result.ok) throw Error(result.error.message);
+        setCatalogVerified(true);
         setModels(result.models);
         const current = useInterview.getState();
         if (current.aiEnabled && !result.models.some((model) => model.id === current.modelId))
@@ -230,6 +234,7 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
               disabled={!state.aiEnabled || state.reconnecting}
               busy={state.updatingModel}
               loading={modelLoading}
+              catalogVerified={catalogVerified}
               error={modelError}
               onRefresh={() => setCatalogRefresh(value => value + 1)}
               onModelChange={(id) =>

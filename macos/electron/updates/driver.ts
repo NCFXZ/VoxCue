@@ -4,6 +4,7 @@ import { readFileSync, type Stats } from 'node:fs';
 import { link, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { UpdateDriver } from '../../../shared/electron/backend/updates/service';
+import type { UpdateCheckSource, UpdateDownloadMethod } from '../../../shared/electron/contracts/telemetryOperations';
 import { fetchPlatformUpdate, type ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
 import {
   UpdateCache,
@@ -48,6 +49,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
   private installing = false;
   private disposed = false;
   private checking?: Promise<{ cancellationToken: { cancel(): void } }>;
+  private checkSource: UpdateCheckSource = 'unknown';
   private downloading?: Promise<void>;
   private restoring?: Promise<boolean>;
   private recovering?: Promise<void>;
@@ -181,6 +183,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
   }
   checkForUpdates(force = false) {
     if (this.checking) return this.checking;
+    this.checkSource = 'unknown';
     this.checking = (async () => {
       this.lifetime.signal.throwIfAborted();
       this.selected = undefined;
@@ -201,6 +204,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       const info =
         localInfo ??
         (await this.cache.latest(force, async () => {
+          this.checkSource = 'network';
           const result = await fetchPlatformUpdate(
             'macos-arm64',
             this.lifetime.signal,
@@ -211,6 +215,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             result.metadata,
           );
         }));
+      if (this.checkSource === 'unknown') this.checkSource = 'cache';
       const update = this.authenticated(info);
       this.lifetime.signal.throwIfAborted();
       this.selected = info;
@@ -236,6 +241,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
   lastCheckedAt() {
     return this.cache.lastCheckedAt();
   }
+  lastCheckSource() { return this.checkSource; }
   isAutomaticDownloadAllowed() {
     return !this.disposed && this.cache.automaticAllowed();
   }
@@ -263,7 +269,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     });
     return this.restoring;
   }
-  downloadUpdate(signal?: AbortSignal) {
+  downloadUpdate(signal?: AbortSignal, reportMethod?: (method: UpdateDownloadMethod) => void) {
     if (this.downloading) return this.downloading;
     const downloadSignal = AbortSignal.any([this.lifetime.signal, ...(signal ? [signal] : [])]);
     this.downloading = (async () => {
@@ -274,6 +280,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       if (!info || !update || compareVersions(update.version, app.getVersion()) <= 0)
         throw Error('No newer verified update');
       if (await this.complete(info, downloadSignal)) {
+        reportMethod?.('cached');
         downloadSignal.throwIfAborted();
         this.archive = this.file(info);
         this.emit('update-downloaded');
@@ -300,6 +307,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         const partial = this.file(info, true);
         let verified: Stats | undefined;
         if (update.delta?.base.version === app.getVersion()) {
+          reportMethod?.('delta');
           try {
             verified = await downloadDifferential(info.selectedRelease, update, update.delta,
               partial, downloadSignal, fetcher, progress);
@@ -308,8 +316,9 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             if ((error as NodeJS.ErrnoException).code === 'EEXIST' &&
                 (error as NodeJS.ErrnoException).syscall === 'open') throw error;
             await this.removePartial(info);
+            reportMethod?.('full_fallback');
           }
-        }
+        } else reportMethod?.('full');
         verified ??= await downloadArchive(
           releaseAssetUrl(info.selectedRelease, update.url),
           partial,
@@ -352,11 +361,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     this.feed = undefined;
     if (!this.disposed) this.emit('error', new Error(message));
   }
-  quitAndInstall() {
+  readonly reportsInstallHandoff = true;
+  quitAndInstall(_silent?: boolean, _forceRunAfter?: boolean, handedOff?: () => void) {
     if (this.disposed || this.installing || !this.archive || !this.update)
       throw Error('No verified downloaded update');
     this.installing = true;
-    const installation = this.install().catch((error) => {
+    const installation = this.install(handedOff).catch((error) => {
       this.failInstall('Mac update installation failed');
       throw error;
     });
@@ -365,7 +375,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     this.installation = installation.catch(() => {});
     return installation;
   }
-  private async install() {
+  private async install(handedOff?: () => void) {
     const update = this.authenticated(this.selected!);
     await this.directories();
     try {
@@ -387,6 +397,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         this.committed = true;
         try {
           this.native.commit();
+          handedOff?.();
         } catch {
           this.failInstall('Mac update commit failed');
         }

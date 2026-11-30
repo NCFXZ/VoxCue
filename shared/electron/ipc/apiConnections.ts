@@ -256,7 +256,7 @@ export function registerApiConnectionIpc(ports: {
     if (context(event, []) !== api || ports.servers() !== servers) throw Error('账号已变化，请重新操作。');
     if (!saved) throw Error('该服务器已被移除，请刷新后重试。');
     ports.checkServerChange({ kind: saved.kind, id }, true);
-    return servers.remove(id).catch(failed);
+    return servers.remove(id, saved.kind).catch(failed);
   });
   handleDesktop('servers:select', (event, value, ...extra) => {
     context(event, extra);

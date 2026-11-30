@@ -23,11 +23,11 @@ export function ComponentsNotice({
   onPerformanceSettings?(): void;
   speechOptions?: SpeechOptions;
 }) {
-  const state = useComponents((store) => store.state);
+  const state = useComponents((store) => store.checkedState);
   const remote = speechOptions && remoteSpeech(speechOptions);
   const missing = state?.items.filter(
     (item) =>
-      item.phase !== 'ready' &&
+      item.phase === 'pending' &&
       (only ? item.id === only : !item.optional) &&
       (item.id === 'rag' || !remote) &&
       (item.id !== 'speech' || !hasReadySpeechModel(state)),

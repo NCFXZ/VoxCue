@@ -1,6 +1,13 @@
 // Runs in both the main process and the speech recognizer thread: keep it free of
 // Electron and chat dependencies.
 import { boundedText } from '../boundedJson';
+import type { RemoteSpeechFailure } from '../../contracts/speech';
+
+export function speechTransportError(message: string, kind: RemoteSpeechFailure) {
+  return Object.assign(Error(message), { speechFailure: kind });
+}
+export const speechHttpFailure = (status?: number): RemoteSpeechFailure =>
+  status === 401 || status === 403 ? 'auth' : status === 429 ? 'rate_limit' : status ? 'provider' : 'network';
 
 export interface TranscriptionServer {
   url: string;
@@ -68,20 +75,20 @@ export async function transcribeSentence(
     });
   } catch {
     signal.throwIfAborted();
-    throw Error('无法连接到自建语音服务器，请检查服务是否运行。');
+    throw speechTransportError('无法连接到自建语音服务器，请检查服务是否运行。', deadline.aborted ? 'timeout' : 'network');
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    throw Error(serverFailureMessage(response.status));
+    throw speechTransportError(serverFailureMessage(response.status), speechHttpFailure(response.status));
   }
   let text: string;
   try {
     text = await boundedText(response, 64 * 1024, deadline);
   } catch (error) {
     signal.throwIfAborted();
-    throw Error(error instanceof Error && error.message === 'Oversized response'
+    throw speechTransportError(error instanceof Error && error.message === 'Oversized response'
       ? '自建语音服务器返回的数据过大。'
-      : '无法读取自建语音服务器的响应，请稍后重试。');
+      : '无法读取自建语音服务器的响应，请稍后重试。', deadline.aborted ? 'timeout' : 'response');
   }
   try {
     const value = JSON.parse(text);
@@ -90,5 +97,5 @@ export async function transcribeSentence(
     // Some servers answer with plain text despite the requested JSON format.
     if (!text.trimStart().startsWith('{')) return text.trim();
   }
-  throw Error('自建语音服务器返回的数据格式无效。');
+  throw speechTransportError('自建语音服务器返回的数据格式无效。', 'response');
 }

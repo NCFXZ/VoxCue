@@ -10,7 +10,7 @@ export const supportedSpeechServerProtocols: readonly SpeechServerProtocol[] = [
 export const selfHostedServerLimit = 20;
 
 export interface SelfHostedServerInput {
-  /** Present when editing; an empty token then keeps the saved token. */
+  /** Present when editing. A blank token retains a saved token for the same service address only. */
   id?: string;
   kind: SelfHostedServerKind;
   name: string;

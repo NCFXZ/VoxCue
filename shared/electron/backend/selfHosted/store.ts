@@ -13,6 +13,7 @@ import { systemCredentialEncryption, type CredentialEncryption } from '../auth/s
 export class InvalidServerRecord extends Error {
   constructor() { super('自建服务器记录无效，请移除后重新添加。'); }
 }
+export class ServerEditError extends Error {}
 const limit = 512 * 1024;
 type Config = Omit<SelfHostedServer, 'hasToken'>;
 type Entry = { config: Config; hasToken: boolean; ciphertext: string };
@@ -113,16 +114,32 @@ export class SelfHostedServerStore {
     return entry ? this.open(entry, decrypt) : null;
   }
 
-  /** `token` null keeps the saved token of an edited server. Returns the saved id. */
+  private async editToken(previous: Entry | undefined, input: SelfHostedServerInput, token: string | null) {
+    if (!previous) throw new ServerEditError('该服务器已被移除，请重新添加。');
+    if (previous.config.kind !== input.kind) throw new ServerEditError('服务器配置无效。');
+    if (token !== null) return token;
+    // Both URLs come from parseSelfHostedServerInput, including scheme, port and base path.
+    if (previous.hasToken && previous.config.url !== input.url)
+      throw new ServerEditError('服务地址已变更。请重新输入访问令牌，或先移除已保存的令牌。');
+    return (await this.open(previous)).token;
+  }
+
+  async tokenForVerification(input: SelfHostedServerInput, token: string) {
+    if (!input.id) return token;
+    await this.writes;
+    const entry = (await this.load()).servers.find(item => item.config.id === input.id);
+    return this.editToken(entry, input, token || null);
+  }
+
+  /** A null token retains a saved token only for its original recipient. */
   save(input: SelfHostedServerInput, token: string | null, signal?: AbortSignal) {
     return this.change(async (document) => {
       if (token !== null && !checkToken(token)) throw Error('访问令牌格式无效。');
       const previous = input.id ? document.servers.find((entry) => entry.config.id === input.id) : undefined;
-      if (input.id && (!previous || previous.config.kind !== input.kind)) throw Error('该服务器已被移除，请重新添加。');
-      if (!previous && document.servers.filter((entry) => entry.config.kind === input.kind).length >= selfHostedServerLimit)
+      if (!input.id && document.servers.filter((entry) => entry.config.kind === input.kind).length >= selfHostedServerLimit)
         throw Error(`最多可添加 ${selfHostedServerLimit} 个服务器。`);
       const config = parseConfig({ ...input, id: input.id ?? randomUUID() });
-      const secret = token ?? (previous ? (await this.open(previous)).token : '');
+      const secret = input.id ? await this.editToken(previous, config, token) : token ?? '';
       const encrypted = await this.encryption.encrypt(JSON.stringify({ config, token: secret }));
       const entry = { config, hasToken: secret !== '', ciphertext: Buffer.from(encrypted).toString('base64') };
       document.servers = previous

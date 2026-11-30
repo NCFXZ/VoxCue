@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { buildAppKitHitProbe, ownedAppKitHitTest } from './appkit-hit-test.mjs';
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import { offlineElectronEntry } from '../../../shared/test/scripts/offline-electron-entry.mjs';
 import { closeUiApp, focusUiWindow } from '../../../shared/test/scripts/install-ui-account.mjs';
@@ -11,27 +11,7 @@ import { holdDesktopAwake, requireUnlockedDesktop } from './desktop-session.mjs'
 // AppKit's actual content-view hit test catches native drag interception that
 // Playwright's renderer input alone cannot detect. No global mouse input is sent.
 const releaseDesktop = holdDesktopAwake();
-const probe = path.join(testRoot, 'login-hit-probe.node');
-execFileSync('/usr/bin/xcrun', [
-  'clang++',
-  '-std=c++17',
-  '-fobjc-arc',
-  '-DNAPI_VERSION=8',
-  '-bundle',
-  '-undefined',
-  'dynamic_lookup',
-  '-arch',
-  'arm64',
-  '-mmacosx-version-min=14.2',
-  '-I',
-  path.join(workspace.platformRoot, '.cache/node-api-headers'),
-  path.join(workspace.platformRoot, 'test/fixtures/login-hit-probe.mm'),
-  '-framework',
-  'AppKit',
-  '-o',
-  probe,
-]);
-execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', probe], { stdio: 'pipe' });
+const probe = buildAppKitHitProbe();
 const fixture = path.join(testRoot, 'login-actions.cjs');
 await writeFile(
   fixture,
@@ -107,33 +87,7 @@ try {
           return { x, y, normalized: { x: x / innerWidth, y: y / innerHeight }, box };
         });
       };
-      const hitPoint = async (point, expected, label) => {
-        const deadline = Date.now() + 5000;
-        let state;
-        do {
-          requireUnlockedDesktop();
-          state = await app.evaluate(
-            ({ app, BrowserWindow }, { probe, point, windowId, owner }) => {
-              if (!app.getPath('userData').startsWith(owner + '/'))
-                throw Error('Synthetic profile required');
-              const load = process
-                .getBuiltinModule('module')
-                .createRequire(app.getAppPath() + '/package.json');
-              return JSON.parse(
-                load(probe).probe(
-                  BrowserWindow.fromId(windowId).getNativeWindowHandle(),
-                  point.x,
-                  point.y,
-                ),
-              );
-            },
-            { probe, point, windowId, owner: testRoot },
-          );
-          if (state.nativeHit && state.contentReceivesMouse === expected) return;
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        } while (Date.now() < deadline);
-        assert.fail(label + ': ' + JSON.stringify({ point, expected, state }));
-      };
+      const hitPoint = ownedAppKitHitTest(app, windowId, path.join(testRoot, 'profile-' + scale), probe);
       const hit = async (locator, label) => {
         const point = await locator.evaluate((node) => {
           const box = node.getBoundingClientRect();

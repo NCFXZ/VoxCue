@@ -9,23 +9,27 @@ import assert from 'node:assert/strict';
 import workspace from '../../scripts/workspace.mjs';
 import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
+import { checkServerListMotion } from './check-server-list-motion.mjs';
 
 const scrollbarCheck = process.argv.includes('--scrollbars');
 const speechSaveErrorOnly = process.argv.includes('--speech-save-error');
 const speechApiOnly = process.argv.includes('--speech-api') || speechSaveErrorOnly;
-const serversOnly = process.argv.includes('--servers');
+const serverListMotion = process.argv.includes('--server-list-motion');
+const serversOnly = process.argv.includes('--servers') || serverListMotion;
 const serverRemovalOnly = process.argv.includes('--server-removal-only');
 const profileWarningOnly = process.argv.includes('--profile-warning');
 const interactivePreview = process.argv.includes('--interactive');
 const checkPreviewOnly = process.argv.includes('--check-only');
 const interviewCloseOnly = process.argv.includes('--interview-close');
-if (interactivePreview && !profileWarningOnly) throw Error('--interactive requires --profile-warning');
+const editableServers = serversOnly && (interactivePreview || serverListMotion);
+if (interactivePreview && !profileWarningOnly && !serversOnly) throw Error('--interactive requires --servers or --profile-warning');
+if (profileWarningOnly && serversOnly) throw Error('Choose either --servers or --profile-warning');
 if (checkPreviewOnly && !interactivePreview) throw Error('--check-only requires --interactive');
 if (serverRemovalOnly && !serversOnly) throw Error('--server-removal-only requires --servers');
 await mkdir(path.join(testRoot, 'test/results'), { recursive: true });
 const directory = await mkdtemp(path.resolve(path.join(testRoot, 'test/results/provider-ui-')));
 let previewEntry;
-if(interactivePreview){
+if(interactivePreview || serverListMotion){
   previewEntry=path.join(testRoot,'server-switch-preview.cjs');
   await writeFile(previewEntry,[
     "const {app}=require('electron');",
@@ -33,7 +37,7 @@ if(interactivePreview){
     `const ipc=require(${JSON.stringify(path.join(workspace.platformRoot,'dist-electron/shared/electron/ipc/apiConnections.js'))});`,
     'const register=ipc.registerApiConnectionIpc;',
     'ipc.registerApiConnectionIpc=ports=>register({...ports,control(command){',
-    'const pending=globalThis.profileWarningUiFixture?.pendingConfiguration;',
+    'const pending=globalThis.profileWarningUiFixture?.pendingConfiguration ?? globalThis.serverUiFixture?.pendingConfiguration;',
     "if(command.action==='submit' && pending)return pending.submit();",
     'return ports.control(command);}});',
     `require(${JSON.stringify(path.join(workspace.platformRoot,'dist-electron/shared/electron/main.js'))});`,
@@ -608,14 +612,20 @@ async function checkSpeechApis(page, openSettings) {
   assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors}));
 }
 async function checkInterviewClose(page){
-  assert.equal(process.platform,'win32','Native modal hit testing is Windows-only');
   console.log('INTERVIEW_CLOSE_OWNER '+JSON.stringify({root:testRoot,pid:process.pid}));
-  const {probe}=await import(pathToFileURL(path.join(workspace.platformRoot,'test/scripts/window-probe.mjs')).href);
-  assert.equal(probe('desktop').interactive,true);
   const window=await app.browserWindow(page);
   const original=await window.evaluate(win=>({bounds:win.getBounds(),minimum:win.getMinimumSize(),zoom:win.webContents.getZoomFactor(),
-    handle:win.getNativeWindowHandle().readBigUInt64LE().toString(),pid:process.pid}));
+    handle:win.getNativeWindowHandle().readBigUInt64LE().toString(),pid:process.pid,id:win.id}));
   assert.equal(await app.evaluate(({app})=>app.getPath('userData')),directory,'Native diagnostics use only this run\'s synthetic profile');
+  let appKitHit, probe;
+  if (process.platform === 'darwin') {
+    const { buildAppKitHitProbe, ownedAppKitHitTest } = await import(pathToFileURL(path.join(workspace.platformRoot, 'test/scripts/appkit-hit-test.mjs')).href);
+    appKitHit = ownedAppKitHitTest(app, original.id, directory, buildAppKitHitProbe());
+  } else {
+    assert.equal(process.platform, 'win32');
+    ({probe} = await import(pathToFileURL(path.join(workspace.platformRoot,'test/scripts/window-probe.mjs')).href));
+    assert.equal(probe('desktop').interactive,true);
+  }
   const samples=[];
   try{
     await window.evaluate(win=>win.setMinimumSize(700,360));
@@ -627,6 +637,17 @@ async function checkInterviewClose(page){
       },{width,height,zoom});
       console.log('INTERVIEW_CLOSE_WINDOW '+JSON.stringify(state));
       assert.ok(state.visible && !state.minimized,'The owned window must finish showing before native geometry is sampled');
+      if (appKitHit) {
+        const drag = await page.locator('.preparation-workspace > .page-toolbar').evaluate(toolbar => {
+          const box = toolbar.getBoundingClientRect(), y = box.top + 6;
+          for (let x = box.left + 8; x < Math.min(innerWidth, box.right) - 2; x += 8) {
+            if (document.elementFromPoint(x, y) === toolbar && getComputedStyle(toolbar).webkitAppRegion === 'drag')
+              return {x: x / innerWidth, y: y / innerHeight};
+          }
+          throw Error('No visible draggable space in the preparation toolbar');
+        });
+        await appKitHit(drag, false, 'The exposed title bar must still be draggable');
+      }
       await page.locator('.interview-start-trigger').click();
       const dialog=page.getByRole('dialog',{name:'开始面试',exact:true});await dialog.waitFor();
       const view=await dialog.evaluate(async dialog=>{
@@ -639,24 +660,29 @@ async function checkInterviewClose(page){
           toolbar:{top:toolbar.top,bottom:toolbar.bottom},appRegion:getComputedStyle(close).getPropertyValue('-webkit-app-region'),
           points:points.map(point=>({...point,domHit:close.contains(document.elementFromPoint(point.x,point.y))}))};
       });
-      const geometry=probe('geometry',original.handle,original.pid);
-      const hits=view.points.map(point=>{
+      const geometry=probe?.('geometry',original.handle,original.pid);
+      const hits=[];
+      for (const point of view.points) {
+        assert.equal(point.domHit,true,'The close button owns its center and four inner edges in DOM');
+        if (appKitHit) {
+          const native = await appKitHit({x:point.x/view.width,y:point.y/view.height}, true, 'AppKit must route the close button to Chromium content');
+          hits.push({...point,...native});
+          continue;
+        }
         const x=geometry.clientX+Math.round(point.x*geometry.clientWidth/view.width),y=geometry.clientY+Math.round(point.y*geometry.clientHeight/view.height);
         const native=probe('hit',original.handle,x,y);
         // Read-only WM_NCHITTEST targets the PID-checked HWND even when another
         // application covers it. No pointer/keyboard input is sent in this path.
-        return {...point,covered:!native.expected,result:probe('hittest',original.handle,x,y).result};
-      });
+        const result=probe('hittest',original.handle,x,y).result;
+        assert.equal(result,1,'The modal close button must receive HTCLIENT: '+JSON.stringify({point,width,height,zoom,result}));
+        hits.push({...point,covered:!native.expected,result});
+      }
       samples.push({width,height,zoom,...view,points:hits});
       await dialog.getByRole('button',{name:'关闭对话框',exact:true}).evaluate(button=>button.click());
       await dialog.waitFor({state:'detached'});
     }
     console.log('INTERVIEW_CLOSE_NATIVE '+JSON.stringify(samples));
-    for(const sample of samples)for(const point of sample.points){
-      assert.equal(point.domHit,true,'The close button owns its center and four inner edges in DOM');
-      assert.equal(point.result,1,'The modal close button must be native HTCLIENT, not a draggable caption: '+JSON.stringify(sample));
-    }
-    checks.push('Start interview close center/four edges remain owned native HTCLIENT at 100/200% and in a compact window');
+    checks.push('Start interview close center/four edges receive native content hits at 100/200% and in a compact window');
     assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors}));
   }finally{
     await window.evaluate((win,value)=>{win.webContents.setZoomFactor(value.zoom);win.setMinimumSize(...value.minimum);win.setBounds(value.bounds);},original);
@@ -1088,6 +1114,20 @@ async function checkProfileWarnings(page,openSettings){
   await previewServerSwitch(page,openSettings,false);
   assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors}));
 }
+async function previewServerLists(page, openSettings) {
+  await openSettings();
+  const settings = page.locator('.settings-dialog[open]');
+  await settings.getByRole('navigation').getByRole('button', { name: 'AI 服务', exact: true }).click();
+  await settings.getByRole('radio', { name: '自建服务器', exact: true }).click();
+  await settings.getByRole('group', { name: '合成模型服务器', exact: true }).waitFor();
+  await settings.getByRole('button', { name: '添加', exact: true }).waitFor();
+  const window = await app.browserWindow(page);
+  await window.evaluate(window => { window.setTitle('VoxCue · 离线自建服务器体验'); window.show(); window.focus(); });
+  await window.dispose();
+  assert.deepEqual(errors, []);
+  console.log('SERVER_LIST_PREVIEW_READY — AI 服务和语音服务各有一台合成服务器。可添加、编辑、启停、刷新和移除。令牌留空。offline.invalid 模拟无法连接，其他有效地址模拟已连接。关闭主窗口后自动清理。');
+  if (!checkPreviewOnly) await page.waitForEvent('close', { timeout: 0 });
+}
 async function previewServerSwitch(page,openSettings,interactive=true){
   await openSettings();
   const settings=page.locator('.settings-dialog[open]');
@@ -1181,7 +1221,7 @@ async function previewServerSwitch(page,openSettings,interactive=true){
 }
 try {
   await installUiAccount(app, { speech: true, components: true });
-  await app.evaluate(({ app, systemPreferences }, {speechApiOnly,serversOnly,profileWarningOnly,interactivePreview}) => {
+  await app.evaluate(({ app, systemPreferences }, {speechApiOnly,serversOnly,profileWarningOnly,editableServers}) => {
     systemPreferences.getAccentColor = () => '8764b8ff';
     const require = process
       .getBuiltinModule('module')
@@ -1213,6 +1253,36 @@ try {
       emit({ id: request.id, type: 'delta', text: answerText });
       return { provider, answerText, usage: null, sources: [] };
     };
+    // The real main-process IPC owns the request, current draft, guards and cancellation.
+    // This fixture handles metadata only; it never opens the native token editor.
+    const configureServer = (fixture, metadata) => (kind, draft, _prompt, check, signal) => new Promise(resolve => {
+      const done = result => {
+        signal.removeEventListener('abort', cancel);
+        if (fixture.pendingConfiguration === pending) delete fixture.pendingConfiguration;
+        resolve(result);
+      };
+      const cancel = () => done(false);
+      const pending = { cancel, submit() {
+        try {
+          signal.throwIfAborted();
+          const { parseSelfHostedServerInput, selfHostedServerLimit } = require(
+            app.getAppPath() + '/dist-electron/shared/electron/contracts/selfHostedServers.js');
+          const input = parseSelfHostedServerInput(draft());
+          if (input.kind !== kind) throw Error('服务器配置无效。');
+          check();
+          const previous = metadata.servers.find(server => server.id === input.id);
+          if (input.id && previous?.kind !== kind) throw Error('该服务器已被移除，请刷新后重试。');
+          if (!previous && metadata.servers.filter(server => server.kind === kind).length >= selfHostedServerLimit)
+            throw Error('最多可添加 ' + selfHostedServerLimit + ' 个服务器。');
+          const saved = { ...input, id: input.id ?? require('node:crypto').randomUUID(), hasToken: previous?.hasToken ?? false };
+          metadata.servers = previous ? metadata.servers.map(server => server === previous ? saved : server) : [...metadata.servers, saved];
+          done(true);
+        } catch (error) { done({ inputError: error.message }); }
+      } };
+      fixture.pendingConfiguration = pending;
+      signal.addEventListener('abort', cancel, { once: true });
+      if (signal.aborted) cancel();
+    });
     if(profileWarningOnly){
       const {ProfileSelfHostedServers}=require(app.getAppPath()+'/dist-electron/shared/electron/application/selfHostedServers.js');
       const original={list:ProfileSelfHostedServers.prototype.list,status:ProfileSelfHostedServers.prototype.status,
@@ -1233,25 +1303,7 @@ try {
       };
       ProfileSelfHostedServers.prototype.list=async()=>({selected:null,servers:structuredClone(fixture.servers)});
       ProfileSelfHostedServers.prototype.status=async()=>({reachable:true,latencyMs:1,models:1});
-      // No prompt() call: ordinary UI fixtures never launch the system secret helper.
-      ProfileSelfHostedServers.prototype.configure=async(kind,draft,_prompt,check,signal)=>new Promise(resolve=>{
-        const done=result=>{signal.removeEventListener('abort',cancel);if(fixture.pendingConfiguration===pending)delete fixture.pendingConfiguration;resolve(result);};
-        const cancel=()=>done(false);
-        const pending={submit(){
-          try{
-            signal.throwIfAborted();
-            const {parseSelfHostedServerInput}=require(app.getAppPath()+'/dist-electron/shared/electron/contracts/selfHostedServers.js');
-            const input=parseSelfHostedServerInput(draft());if(input.kind!==kind)throw Error('服务器配置无效。');check();
-            const previous=fixture.servers.find(server=>server.id===input.id);
-            if(input.id && !previous)throw Error('该服务器已被移除，请刷新后重试。');
-            const id=input.id??require('node:crypto').randomUUID();
-            const saved={...input,id,hasToken:previous?.hasToken??false};
-            fixture.servers=previous?fixture.servers.map(server=>server.id===id?saved:server):[...fixture.servers,saved];done(true);
-          }catch(error){done({inputError:error.message});}
-        },cancel};
-        if(interactivePreview)fixture.pendingConfiguration=pending;
-        signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
-      });
+      ProfileSelfHostedServers.prototype.configure = configureServer(fixture, fixture);
       fixture.restore=()=>{fixture.release?.();fixture.pendingConfiguration?.cancel();fixture.zoomCleanup?.();for(const key of ['list','status','configure'])ProfileSelfHostedServers.prototype[key]=original[key];
         ChatGPTService.prototype.stream=original.stream;delete globalThis.profileWarningUiFixture;};
     }
@@ -1292,11 +1344,41 @@ try {
         fixture.metadata.servers=fixture.metadata.servers.filter(server=>server.id!==id);
         if(fixture.metadata.selected===id)fixture.metadata.selected=null;
       };
-      fixture.restore=()=>{ProfileSelfHostedServers.prototype.list=original.list;ProfileSelfHostedServers.prototype.status=original.status;
-        fixture.pendingClear?.release();fixture.pendingRemove?.release();ProfileSelfHostedServers.prototype.clearToken=original.clearToken;
-        ProfileSelfHostedServers.prototype.remove=original.remove;delete globalThis.serverUiFixture;};
+      if (editableServers) {
+        const service = ProfileSelfHostedServers.prototype;
+        for (const key of ['configure', 'select', 'session', 'chat']) original[key] = service[key];
+        const selected = () => fixture.metadata.servers.find(server => server.kind === 'model' && server.id === fixture.metadata.selected);
+        service.configure = configureServer(fixture, fixture.metadata);
+        service.select = async function(id) {
+          if (!fixture.metadata.servers.some(server => server.kind === 'model' && server.id === id))
+            throw Error('该服务器已被移除，请刷新后重试。');
+          this.selectedId = fixture.metadata.selected = id;
+        };
+        service.session = async () => {
+          const server = selected();
+          return server ? { mode: 'self-hosted', user: { id: server.id, name: server.name, email: '' }, expiresAt: null } : null;
+        };
+        service.chat = () => ({
+          models: async () => {
+            const server = selected();
+            if (!server) return [];
+            const id = server.model ?? 'synthetic-model';
+            return [{ id, label: id, description: '', provider: { id: 'self-hosted', name: server.name,
+              dataRecipient: new URL(server.url).host, serverId: server.id } }];
+          },
+          usage: ChatGPTService.prototype.usage, resetUsage: ChatGPTService.prototype.usage,
+          stream: async () => { throw Error('离线设置预览仅模拟服务器配置。'); },
+        });
+        service.status = async id => {
+          const server = fixture.metadata.servers.find(item => item.id === id);
+          return !server || new URL(server.url).hostname === 'offline.invalid'
+            ? { reachable: false } : { reachable: true, latencyMs: 12, models: 1 };
+        };
+      }
+      fixture.restore=()=>{fixture.pendingConfiguration?.cancel();fixture.pendingClear?.release();fixture.pendingRemove?.release();
+        Object.assign(ProfileSelfHostedServers.prototype, original);delete globalThis.serverUiFixture;};
     }
-  },{speechApiOnly,serversOnly,profileWarningOnly,interactivePreview});
+  },{speechApiOnly,serversOnly,profileWarningOnly,editableServers});
   const login = await app.firstWindow();
   const main = process.platform === 'darwin' ? await enterPrimaryUiAccount(app, login) : login;
   if (main !== login) await focusUiWindow(app, main);
@@ -1315,7 +1397,10 @@ try {
       .getByRole('button', { name: '通用', exact: true })
       .click();
   };
-  if(interviewCloseOnly){await checkInterviewClose(page);}else if(interactivePreview){await previewServerSwitch(page,openSettings,!checkPreviewOnly);}else if(profileWarningOnly){await checkProfileWarnings(page,openSettings);}else if(speechApiOnly){
+  if(serverListMotion){await checkServerListMotion(page,openSettings);assert.deepEqual(errors,[]);}
+  else if(interviewCloseOnly){await checkInterviewClose(page);}
+  else if(interactivePreview && serversOnly){await previewServerLists(page,openSettings);}
+  else if(interactivePreview){await previewServerSwitch(page,openSettings,!checkPreviewOnly);}else if(profileWarningOnly){await checkProfileWarnings(page,openSettings);}else if(speechApiOnly){
     if(speechSaveErrorOnly)await checkSpeechSaveError(page,openSettings);else await checkSpeechApis(page,openSettings);
   }else if(serversOnly){
     if(!serverRemovalOnly)await checkServerTokens(page,openSettings);

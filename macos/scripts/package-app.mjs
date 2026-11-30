@@ -12,7 +12,8 @@ import { prepareSilero } from './prepare-silero.mjs';
 import { buildQwen } from './build-qwen.mjs';
 import { buildVaultCredentials } from './build-vault-credentials.mjs';
 import { stageRuntimeDependencies } from './runtime-dependencies.mjs';
-import { localizeUsageDescriptions } from './localize-usage-descriptions.mjs';
+import { chineseAudioUsageDescriptions, localizeUsageDescriptions } from './localize-usage-descriptions.mjs';
+import { verifyWorkerModules, workerAsarOptions } from './worker-asar.mjs';
 import { prepareProductionRuntime } from './production-runtime.mjs';
 import { numberedBuildReplicas } from './numbered-build-replicas.mjs';
 const yaml = (await import('node:module')).createRequire(
@@ -35,7 +36,8 @@ export async function buildMacApp(output, publicKey) {
   const signing = await loadDevelopmentSigning();
   await buildVaultCredentials();
   await buildQwen();
-  const tools = await sparkleTools();
+  await using sparkle = await sparkleTools(path.dirname(output));
+  const tools = sparkle.path;
   const version = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
   const dependencyRoot = await stageRuntimeDependencies(output);
   const paths = await packager({
@@ -56,8 +58,7 @@ export async function buildMacApp(output, publicKey) {
     prune: false,
     extendInfo: {
       LSMinimumSystemVersion: '14.2',
-      NSMicrophoneUsageDescription: 'VoxCue 在本机转写麦克风，仅在你启用面试录音时将音频保存在本机，不上传音频。',
-      NSAudioCaptureUsageDescription: 'VoxCue 在本机转写系统音频，仅在你启用面试录音时将音频保存在本机，不上传音频。',
+      ...chineseAudioUsageDescriptions,
       NSScreenCaptureUsageDescription: 'VoxCue 仅在你点击截图按钮时捕获当前屏幕，不持续录屏。',
       SUPublicEDKey: publicKey,
       SUEnableAutomaticChecks: false,
@@ -65,17 +66,11 @@ export async function buildMacApp(output, publicKey) {
       SUEnableSystemProfiling: false,
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
     },
-    asar: {
-      // ASAR matches file globs against absolute build paths. Match the basenames
-      // so the launcher's hidden staging directory cannot exclude these worker imports.
-      unpack: '{cancellable,atomicFile}.js',
-      unpackDir:
-        '{node_modules,dist-electron/shared/electron/backend/speech,dist-electron/shared/electron/backend/knowledge,dist-electron/shared/electron/backend/screenshot,dist-electron/shared/electron/contracts,dist-electron/macos/electron/speech}',
-    },
+    asar: workerAsarOptions,
     ignore: [
       /\.map$/,
       /^\/node_modules(?:\/|$)/,
-      /^\/(?!dist(?:\/|$)|dist-electron(?:\/|$)|public(?:\/|$)|package\.json$)/,
+      /^\/(?!dist(?:\/|$)|dist-electron(?:\/|$)|package\.json$)/,
     ],
     afterCopy: [
       async ({ buildPath }) => {
@@ -95,7 +90,8 @@ export async function buildMacApp(output, publicKey) {
         await cp(path.join(workspace.sharedRoot, 'public'), path.join(buildPath, 'public'), {
           recursive: true,
         });
-        await cp(path.join(root, 'public'), path.join(buildPath, 'public'), { recursive: true });
+        for (const brand of ['voxcue.png', 'voxcue.icns'])
+          await cp(path.join(root, 'public', brand), path.join(buildPath, 'public', brand));
         // Only runtime identity is shipped; developer commands and dependencies are not application data.
         await writeFile(
           path.join(buildPath, 'package.json'),
@@ -209,9 +205,7 @@ export async function buildMacApp(output, publicKey) {
   const app = path.join(paths[0], 'VoxCue.app');
   const contents = path.join(app, 'Contents');
   const resources = path.join(contents, 'Resources');
-  const backend = path.join(resources, 'app.asar.unpacked/dist-electron/shared/electron/backend');
-  createRequire(path.join(backend, 'knowledge/indexBatch.js')).resolve('../atomicFile');
-  createRequire(path.join(backend, 'speech/controller.js')).resolve('../cancellable');
+  await verifyWorkerModules(path.join(resources, 'app.asar'));
   await localizeUsageDescriptions(app);
   await cp(
     path.join(tools, 'Sparkle.framework'),
@@ -225,6 +219,7 @@ export async function buildMacApp(output, publicKey) {
     'VoxCue.AudioClock.node',
     'VoxCue.ScreenPermission.node',
     'VoxCue.SecureInput.node',
+    'VoxCue.WindowCursor.node',
     'VoxCue.Updater.node',
     'VoxCue',
   ])

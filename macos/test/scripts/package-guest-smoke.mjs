@@ -9,6 +9,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import { holdDesktopAwake, requireUnlockedDesktop } from './desktop-session.mjs';
 import { upgradeBaselinesFor, verifiedUpgradeArchive } from './package-upgrade-baselines.mjs';
+import { prepareSpeechFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
 
 const screenshotOnly = process.argv.includes('--screenshot-only');
 const installOnly = process.argv.includes('--install-only');
@@ -139,12 +140,17 @@ for (const relative of [
   'macos/update-public-key.json',
   'macos/native/DmgArtwork.mm',
   'macos/native/bin/VoxCue',
+  'macos/native/bin/VoxCue.WindowCursor.node',
   'macos/.cache/dmg-tools',
   'macos/.cache/node-api-headers',
   'macos/.tools/dmg-artwork',
   'macos/.tools/electron-dev',
 ])
   await copy(path.join(workspace.repositoryRoot, relative), path.join(repo, relative));
+if (!screenshotOnly && !upgradesOnly && (!runtimeOnly || installOnly)) {
+  const audio = await prepareSpeechFixtures();
+  await copy(path.join(audio, 'english.wav'), path.join(repo, 'macos/test/fixtures/remote-speech.wav'));
+}
 // Frozen public npm code only; no package-manager cache or prior test output.
 console.log('Staging guest source, fixed development host and canonical public dependencies.');
 await cp(path.join(workspace.platformRoot, 'node_modules'), path.join(repo, 'macos/node_modules'), {

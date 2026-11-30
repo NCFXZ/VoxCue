@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -13,14 +14,15 @@ import { macDeltaPlan } from '../../scripts/create-mac-delta.mjs';
 
 const root = workspace.platformRoot;
 const require = workspace.platformRequire;
-const { macUpdatePayload, macDeltaPayload } = require(root + '/dist-electron/macos/electron/updates/manifest.js');
+const { signedMacUpdate, macUpdatePayload, macDeltaPayload } = require(root + '/dist-electron/macos/electron/updates/manifest.js');
 const { verifyDownload } = require(root + '/dist-electron/macos/electron/updates/download.js');
 const { regionLookup, downloadUrl, cnbReleaseIndex } = require(root + '/dist-electron/shared/electron/backend/downloads.js');
 const argv = name => process.argv.find(arg => arg.startsWith('--' + name + '='))?.slice(name.length + 3);
 let base = argv('base');
 let target = argv('target');
-assert.equal(Boolean(base), Boolean(target), 'Supply both --base and --target ZIP paths');
-const realArchives = Boolean(base);
+const realArchives = process.argv.length > 2;
+if (realArchives)
+  assert.ok(process.argv.length === 4 && base && target, 'Supply both --base and --target ZIP paths');
 const archiveVersion = file => {
   const version = /^VoxCue-(\d+\.\d+\.\d+)-arm64\.zip$/.exec(path.basename(file))?.[1];
   assert.ok(version, 'Use an official versioned Mac ZIP name');
@@ -28,7 +30,43 @@ const archiveVersion = file => {
 };
 const baseVersion = realArchives ? archiveVersion(base) : '1.3.2';
 const version = realArchives ? archiveVersion(target) : '1.3.3';
-if (!realArchives) {
+const digest = bytes => createHash('sha512').update(bytes).digest('base64');
+
+async function releasedInputs() {
+  const { protocol, publicKey } = JSON.parse(await readFile(path.join(root, 'update-public-key.json')));
+  assert.equal(protocol, 1);
+  const yaml = createRequire(require.resolve('electron-updater/package.json'))('js-yaml');
+  const { macDeltaName, manifestByteLimit } = require(root + '/dist-electron/shared/electron/backend/updates/releases.js');
+  const deltaName = macDeltaName(path.basename(target));
+  const deltaPath = path.join(path.dirname(target), deltaName);
+  const planSize = (await stat(deltaPath)).size;
+  assert.ok(planSize > 0 && planSize <= manifestByteLimit, 'Invalid released differential plan size');
+  async function authenticate(zip, deltaAsset) {
+    const manifest = path.join(path.dirname(zip), 'latest-mac.yml');
+    assert.ok((await stat(manifest)).size <= manifestByteLimit, 'Oversized release manifest');
+    const metadata = await readFile(manifest);
+    const file = signedMacUpdate(yaml.load(metadata.toString('utf8')), {
+      version: archiveVersion(zip), manifest: 'latest-mac.yml',
+      binary: { name: path.basename(zip), size: (await stat(zip)).size },
+      delta: deltaAsset,
+    }, publicKey);
+    await verifyDownload(zip, file);
+    return { metadata, file };
+  }
+  const baseline = await authenticate(base);
+  const { file, metadata } = await authenticate(target, { name: deltaName, size: planSize });
+  const delta = file.delta;
+  assert.ok(delta, 'Missing or unauthenticated released Mac differential');
+  assert.deepEqual(delta.base, {
+    version: baseVersion, size: baseline.file.size, sha512: baseline.file.sha512,
+  }, 'The signed differential must identify the supplied base release');
+  const plan = await readFile(deltaPath);
+  assert.equal(plan.length, delta.size);
+  assert.equal(digest(plan), delta.sha512, 'Released differential plan checksum mismatch');
+  return { publicText: publicKey, file, delta, plan, metadata };
+}
+
+async function syntheticInputs() {
   const stable = randomBytes(2 * 1024 ** 2);
   const AdmZip = require('adm-zip');
   for (const [file, text] of [['base.zip', 'before'], ['target.zip', 'after']]) {
@@ -39,27 +77,31 @@ if (!realArchives) {
   }
   base = path.join(testRoot, 'base.zip');
   target = path.join(testRoot, 'target.zip');
+  const baseInfo = await readFile(base).then(bytes => ({ version: baseVersion, size: bytes.length, sha512: digest(bytes) }));
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const publicText = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
+  const file = await readFile(target).then(bytes => ({
+    version, url: 'VoxCue-' + version + '-arm64.zip', size: bytes.length, sha512: digest(bytes),
+    minimumSystemVersion: '14.2', edSignature: sign(null, bytes, privateKey).toString('base64'),
+  }));
+  const plan = await macDeltaPlan(base, target);
+  const delta = {
+    url: file.url + '.delta.json', size: plan.length, sha512: digest(plan), base: baseInfo,
+  };
+  const signedDelta = { ...delta, signature: sign(null, macDeltaPayload(file, delta), privateKey).toString('base64') };
+  const metadata = Buffer.from(JSON.stringify({ version, minimumSystemVersion: file.minimumSystemVersion, files: [{
+    ...file, voxcueSignature: sign(null, macUpdatePayload(file), privateKey).toString('base64'), delta: signedDelta,
+  }] }));
+  return { publicText, file, delta, plan, metadata };
 }
-const digest = bytes => createHash('sha512').update(bytes).digest('base64');
-const baseInfo = await readFile(base).then(bytes => ({ version: baseVersion, size: bytes.length, sha512: digest(bytes) }));
-const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-const publicText = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
-const file = await readFile(target).then(bytes => ({
-  version, url: 'VoxCue-' + version + '-arm64.zip', size: bytes.length, sha512: digest(bytes),
-  minimumSystemVersion: '14.2', edSignature: sign(null, bytes, privateKey).toString('base64'),
-}));
-const plan = await macDeltaPlan(base, target);
-const delta = {
-  url: file.url + '.delta.json', size: plan.length, sha512: digest(plan), base: baseInfo,
-};
-const signedDelta = { ...delta, signature: sign(null, macDeltaPayload(file, delta), privateKey).toString('base64') };
-const fullSignature = sign(null, macUpdatePayload(file), privateKey).toString('base64');
+
+const { publicText, file, delta, plan, metadata } = await (realArchives ? releasedInputs() : syntheticInputs());
 const tag = 'v' + version;
 const remaining = file.size - JSON.parse(plan).reduce((bytes, range) => bytes + range[2], 0);
 assert.ok(remaining > 1 && remaining + plan.length < file.size);
 let mode = 'delta';
 let traffic;
-let metadata;
+let servedManifest = metadata;
 const server = createServer((request, response) => {
   const [, source, item] = request.url.split('/');
   const range = request.headers.range;
@@ -69,14 +111,14 @@ const server = createServer((request, response) => {
     const releases = [{
       tag_name: tag, draft: false, prerelease: false, published_at: '2026-11-24T00:00:00Z',
       assets: [
-        { name: 'latest-mac.yml', size: metadata.length, state: 'uploaded' },
+        { name: 'latest-mac.yml', size: servedManifest.length, state: 'uploaded' },
         { name: file.url, size: file.size, state: 'uploaded' },
         ...(mode === 'missing-plan' ? [] : [{ name: delta.url, size: plan.length, state: 'uploaded' }]),
       ],
     }];
     return response.end(JSON.stringify(source === 'cnb' ? {schemaVersion: 1, releases} : releases));
   }
-  if (item === 'manifest') return response.end(metadata);
+  if (item === 'manifest') return response.end(servedManifest);
   if (item === 'plan') {
     traffic.plans++;
     traffic.planBytes += plan.length;
@@ -127,10 +169,12 @@ try {
   for (const [source, scenario] of modes) {
     mode = scenario;
     traffic = { archiveBytes: 0, planBytes: 0, full: 0, plans: 0, ranges: 0 };
-    metadata = JSON.stringify({ version, minimumSystemVersion: '14.2', files: [{
-      ...file, voxcueSignature: fullSignature,
-      delta: mode === 'bad-signature' ? { ...signedDelta, signature: file.edSignature } : signedDelta,
-    }] });
+    servedManifest = metadata;
+    if (mode === 'bad-signature') {
+      const damaged = JSON.parse(metadata);
+      damaged.files[0].delta.signature = file.edSignature;
+      servedManifest = Buffer.from(JSON.stringify(damaged));
+    }
     const cache = path.join(testRoot, source + '-' + mode);
     const archives = path.join(cache, 'archives');
     const baseline = path.join(archives, 'VoxCue-' + baseVersion + '-arm64.zip');
@@ -155,12 +199,13 @@ try {
         return fetch('http://127.0.0.1:' + options.port + '/' + options.source + '/' + item, init);
       };
       const driver = new MacUpdateDriver(options.publicText, { cancel() {} }, options.cache);
+      const methods = [];
       try {
         await driver.checkForUpdates();
-        await driver.downloadUpdate(cancel.signal);
-        return 'downloaded';
+        await driver.downloadUpdate(cancel.signal, method => methods.push(method));
+        return { state: 'downloaded', methods };
       } catch (error) {
-        if (options.mode === 'cancel' && error.name === 'AbortError') return 'cancelled';
+        if (options.mode === 'cancel' && error.name === 'AbortError') return { state: 'cancelled', methods };
         throw error;
       } finally {
         clearTimeout(timer);
@@ -179,12 +224,14 @@ try {
     const archive = path.join(archives, file.url);
     await assert.rejects(access(archive + '.partial'), { code: 'ENOENT' });
     if (mode === 'cancel') {
-      assert.equal(result, 'cancelled');
+      assert.deepEqual(result, { state: 'cancelled', methods: ['delta'] });
       assert.equal(traffic.full, 0);
       assert.equal(traffic.ranges, 1);
       await assert.rejects(access(archive), { code: 'ENOENT' });
     } else {
-      assert.equal(result, 'downloaded');
+      const methods = mode === 'delta' ? ['delta']
+        : ['missing-plan', 'bad-signature'].includes(mode) ? ['full'] : ['delta', 'full_fallback'];
+      assert.deepEqual(result, { state: 'downloaded', methods });
       await verifyDownload(archive, file);
       if (mode === 'delta') {
         assert.equal(traffic.full, 0);
@@ -193,6 +240,11 @@ try {
         assert.equal(traffic.archiveBytes, remaining);
       } else {
         assert.equal(traffic.full, 1);
+        if (mode === 'range-ignored') {
+          assert.equal(traffic.plans, 1);
+          assert.equal(traffic.ranges, 1);
+          assert.equal(traffic.archiveBytes, file.size);
+        }
         if (['missing-plan', 'bad-signature', 'no-baseline', 'bad-baseline'].includes(mode)) {
           assert.equal(traffic.plans, 0);
           assert.equal(traffic.ranges, 0);

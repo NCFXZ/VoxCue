@@ -5,7 +5,7 @@ import { ProfileOutputError, profileContext } from '../chat/profile';
 import { ProfilePreviews } from '../chat/profilePreviews';
 import { verifySkillProposal } from '../chat/proposal';
 import { responseEvents } from '../chat/responses';
-import { ChatServiceError } from '../chat/errors';
+import { chatCompletionWarnings, ChatServiceError } from '../chat/errors';
 import { deepseekApi } from './catalogs';
 import {
   DeepSeekProfileStream, deepSeekProfileInstructions, type DeepSeekProfileResult,
@@ -79,6 +79,7 @@ export async function receiveMessages(
   signal: AbortSignal,
   saveUsage: (id: string, usage: TokenUsage) => Promise<void>,
   options: {
+    onUsage?: (responseId: string | undefined, usage: TokenUsage) => void;
     webSearch?: boolean;
     events?: ReturnType<typeof responseEvents>;
     /** Asks only for the intent and proposal of an answer whose structure was unreliable. */
@@ -172,11 +173,12 @@ export async function receiveMessages(
     }
     signal.throwIfAborted();
     // A length-limited response or an invalid profile proposal can still be billed.
+    if (usage) options.onUsage?.(responseId || undefined, usage);
     if ((complete || streamFailed) && usage && typeof responseId === 'string' && /^[\w.:-]{1,200}$/.test(responseId)) {
       try {
         await saveUsage(responseId, usage);
       } catch {
-        warning = '回答已接收，但本机用量保存失败。';
+        warning = chatCompletionWarnings.usageWrite;
       }
     }
     signal.throwIfAborted();

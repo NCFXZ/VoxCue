@@ -1,8 +1,18 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { profileDirectoryName } from '../accountProfilePaths';
+import { telemetryDetailQueueFile, telemetryQueueFile } from './telemetry/queue';
+import { clearAtomicStaging } from './atomicFile';
 
 export const accountErasureMarker = 'account-erasure.pending';
+// Draft queues are inspected only during explicit account erasure.
+export const telemetryErasureQueueSchemas: Record<string, readonly number[]> = {
+  [telemetryQueueFile]: [1, 2],
+  [telemetryDetailQueueFile]: [3],
+  'telemetry-details-v3.json': [3],
+  'telemetry-extensions-v4.json': [4],
+  'telemetry-calls-v5.json': [5],
+};
 // Public models, update state, fixed host identity and application resources are deliberately absent.
 export const personalDataPaths = [
   'cloud-account',
@@ -11,7 +21,7 @@ export const personalDataPaths = [
   'interview-recordings-v1',
   'chat-usage',
   'chatgpt-usage',
-  'telemetry-queue.json',
+  ...Object.keys(telemetryErasureQueueSchemas),
   'copilot-runtime',
   'auth-data/credentials.bin',
   'auth-data/copilot-session.json',
@@ -28,7 +38,7 @@ export async function eraseLocalAccount(root: string, clearBrowser: () => Promis
   const paths = owner === undefined ? personalDataPaths : [
     path.join('account-profiles', profileDirectoryName(owner)),
     path.join('interview-recordings-v1', profileDirectoryName(owner)),
-    ...(options.sharedSession === false ? [] : ['telemetry-queue.json', 'cloud-account']),
+    ...(options.sharedSession === false ? [] : [...Object.keys(telemetryErasureQueueSchemas), 'cloud-account']),
   ];
   for (const relative of paths) {
     const target = path.join(realRoot, relative);
@@ -43,6 +53,8 @@ export async function eraseLocalAccount(root: string, clearBrowser: () => Promis
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  if (owner === undefined || options.sharedSession !== false)
+    await clearAtomicStaging(realRoot, Object.keys(telemetryErasureQueueSchemas));
   await clearBrowser();
   for (const target of targets) await fs.rm(target, { recursive: true, force: true });
   if (options.legacyMarker !== false) await fs.rm(path.join(realRoot, accountErasureMarker), { force: true });

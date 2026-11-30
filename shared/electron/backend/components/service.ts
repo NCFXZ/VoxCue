@@ -12,6 +12,7 @@ import type { ComponentPackage, ComponentArchive } from './catalog';
 import { unpackComponentFile } from './archive';
 import { componentLeaseAbsent, holdComponentLease, validComponentLease } from './lease';
 import { downloadUrl, type DownloadSource } from '../downloads';
+import type { CaptureOperations } from '../../contracts/telemetryOperations';
 
 export function componentLocation(root: string, pkg: ComponentPackage) {
   return path.join(root, `${pkg.id}-${pkg.version}-${pkg.sha256}`);
@@ -42,6 +43,7 @@ export class ComponentService {
       packages: ComponentPackage[];
       managed: boolean;
       managedIds?: ComponentId[];
+      captureOperations?: CaptureOperations;
       fetch: typeof fetch;
       source?(signal: AbortSignal): Promise<DownloadSource>;
       emit(state: ComponentState): void;
@@ -143,6 +145,7 @@ export class ComponentService {
     const pkg = this.options.packages.find((item) => item.id === id);
     const item = this.value.items.find((item) => item.id === id);
     if (!pkg || !item || item.phase !== 'ready') throw Error('该组件尚未就绪，无法删除。');
+    const scope = this.options.captureOperations?.();
     this.removing = true;
     item.phase = 'removing';
     this.publish('removing');
@@ -174,6 +177,8 @@ export class ComponentService {
       item.received = intact ? pkg.bytes : 0;
       this.publish('error', '组件删除失败，请检查文件占用与目录权限后重试。');
     } finally {
+      scope?.record({ type: 'component_operation', component: id, action: 'remove',
+        outcome: this.value.phase === 'error' ? 'failure' : 'success' });
       this.removing = false;
     }
     return this.state();
@@ -189,6 +194,8 @@ export class ComponentService {
     this.checkingController?.abort();
   }
   private async run(id: ComponentId | undefined, signal: AbortSignal) {
+    const scope = this.options.captureOperations?.();
+    let current: ComponentId | undefined;
     try {
       if (!this.options.managed && !this.options.managedIds?.length) return this.state();
       if (id) {
@@ -210,11 +217,16 @@ export class ComponentService {
         )
           continue;
         signal.throwIfAborted();
+        current = pkg.id;
         source ??= await this.options.source?.(signal) ?? 'github';
         await this.install(pkg, signal, source);
+        scope?.record({ type: 'component_operation', component: current, action: 'download', outcome: 'success' });
+        current = undefined;
       }
       this.publish(this.requiredReady() ? 'ready' : 'needed');
     } catch {
+      if (current) scope?.record({ type: 'component_operation', component: current, action: 'download',
+        outcome: signal.aborted ? 'cancelled' : 'failure' });
       for (const item of this.value.items)
         if (item.phase !== 'ready') {
           item.phase = 'pending';

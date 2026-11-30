@@ -7,8 +7,10 @@ import {
 } from '../contracts/selfHostedServers';
 import { publicFailure } from '../backend/chat/errors';
 import type { ApiChatService } from '../backend/api/types';
-import type { SelfHostedServerStore, ServerAccess } from '../backend/selfHosted/store';
+import { ServerEditError, type SelfHostedServerStore, type ServerAccess } from '../backend/selfHosted/store';
 import type { SpeechServerAccess } from '../contracts/speech';
+import { serverConfigurationTarget, type CaptureOperations } from '../contracts/telemetryOperations';
+import { observeConfiguration } from './configurationMetrics';
 
 function recordFailure(error: unknown): never {
   if (error instanceof Error && 'path' in error) throw Error('无法访问本机自建服务器记录。');
@@ -31,8 +33,9 @@ export class ProfileSelfHostedServers {
   /** Last known model server choice, for synchronous change guards. */
   selectedId: string | null = null;
   constructor(
-    private store: Pick<SelfHostedServerStore, 'list' | 'read' | 'save' | 'remove' | 'select' | 'dispose'>,
+    private store: Pick<SelfHostedServerStore, 'list' | 'read' | 'tokenForVerification' | 'save' | 'remove' | 'select' | 'dispose'>,
     private ports: {
+      captureOperations?: CaptureOperations;
       chat(access: () => Promise<ServerAccess>): ApiChatService;
       models(access: ServerAccess, signal: AbortSignal): Promise<unknown[]>;
       probe(access: ServerAccess, signal: AbortSignal): Promise<SelfHostedServerStatus>;
@@ -105,6 +108,8 @@ export class ProfileSelfHostedServers {
     ownerSignal: AbortSignal,
   ) {
     return this.change(async () => {
+      const scope = this.ports.captureOperations?.();
+      const target = serverConfigurationTarget(kind);
       const signal = AbortSignal.any([this.lifetime.signal, ownerSignal]);
       const token = await prompt(signal);
       signal.throwIfAborted();
@@ -117,41 +122,49 @@ export class ProfileSelfHostedServers {
         return { inputError: publicFailure(error).message };
       }
       if (input.kind !== kind) return { inputError: '服务器配置无效。' };
-      // Editing without a new token keeps the saved one.
-      const keep = !!input.id && token === '';
-      const saved = keep ? await this.store.read(input.id!).catch(recordFailure) : null;
-      if (keep && !saved) return { inputError: '该服务器已被移除，请重新添加。' };
-      const access: ServerAccess = {
-        config: { ...input, id: input.id ?? 'pending' },
-        token: saved ? saved.token : token,
-      };
+      const config = { ...input, id: input.id ?? 'pending' };
+      let verifiedToken: string;
       try {
-        await this.verify(access, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
+        verifiedToken = await this.store.tokenForVerification(input, token);
+      } catch (error) {
+        if (error instanceof ServerEditError) return { inputError: error.message };
+        return recordFailure(error);
+      }
+      signal.throwIfAborted();
+      check();
+      try {
+        await observeConfiguration(scope, target, 'validate',
+          () => this.verify({ config, token: verifiedToken }, AbortSignal.any([signal, AbortSignal.timeout(30000)])), signal);
       } catch (error) {
         signal.throwIfAborted();
         return { inputError: publicFailure(error).message };
       }
       signal.throwIfAborted();
       check();
-      const id = await this.store.save(input, keep ? null : token, signal).catch(recordFailure);
+      const id = await observeConfiguration(scope, target, input.id ? 'edit' : 'add',
+        () => this.store.save(input, input.id && !token ? null : token, signal).catch(recordFailure), signal);
       if (input.kind === 'model' && id === this.selectedId) this.invalidateModels();
       return true;
     });
   }
   clearToken(id: string, check: (kind: SelfHostedServerKind) => void) {
     return this.change(async () => {
+      const scope = this.ports.captureOperations?.();
       const saved = (await this.store.list().catch(recordFailure)).servers.find((server) => server.id === id);
       this.lifetime.signal.throwIfAborted();
       if (!saved) throw Error('该服务器已被移除，请刷新后重试。');
       const { hasToken: _, ...input } = saved;
       check(input.kind);
-      await this.store.save(input, '', this.lifetime.signal).catch(recordFailure);
+      await observeConfiguration(scope, serverConfigurationTarget(input.kind), 'clear_token',
+        () => this.store.save(input, '', this.lifetime.signal).catch(recordFailure), this.lifetime.signal);
       if (input.kind === 'model' && id === this.selectedId) this.invalidateModels();
     });
   }
-  remove(id: string) {
+  remove(id: string, kind?: SelfHostedServerKind) {
     return this.change(async () => {
-      await this.store.remove(id).catch(recordFailure);
+      const remove = () => this.store.remove(id).catch(recordFailure);
+      if (kind) await observeConfiguration(this.ports.captureOperations?.(), serverConfigurationTarget(kind), 'remove', remove, this.lifetime.signal);
+      else await remove();
       ++this.selectionEpoch;
       if (this.selectedId === id) {
         this.selectedId = null;
@@ -161,7 +174,8 @@ export class ProfileSelfHostedServers {
   }
   select(id: string) {
     return this.change(async () => {
-      await this.store.select(id).catch(recordFailure);
+      await observeConfiguration(this.selectedId === id ? undefined : this.ports.captureOperations?.(), 'ai_server', 'select',
+        () => this.store.select(id).catch(recordFailure), this.lifetime.signal);
       ++this.selectionEpoch;
       if (this.selectedId !== id) {
         this.selectedId = id;

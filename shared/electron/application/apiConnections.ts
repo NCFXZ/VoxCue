@@ -8,12 +8,15 @@ import type { AuthSession } from '../contracts/auth';
 import { publicFailure } from '../backend/chat/errors';
 import type { ApiCredentialStore } from '../backend/api/credentials';
 import type { ApiChatService, ApiCredential } from '../backend/api/types';
+import { aiConfigurationTarget, type CaptureOperations } from '../contracts/telemetryOperations';
+import { observeConfiguration } from './configurationMetrics';
 
 function credentialFailure(error: unknown): never {
   if (error instanceof Error && 'path' in error) throw Error('无法访问本机 API 密钥记录。');
   throw error;
 }
 interface AdapterPorts {
+  captureOperations?: CaptureOperations;
   chat(provider: ApiProvider, credential: () => Promise<ApiCredential>): ApiChatService;
   balance(
     provider: ApiProvider,
@@ -79,6 +82,8 @@ export class ProfileApiConnections {
   ) {
     const { provider } = config;
     return this.change(provider, async () => {
+      const scope = this.adapters.captureOperations?.();
+      const target = aiConfigurationTarget(provider);
       const signal = AbortSignal.any([this.lifetime.signal, ownerSignal]);
       const key = await prompt(signal);
       signal.throwIfAborted();
@@ -88,8 +93,10 @@ export class ProfileApiConnections {
       const candidate = this.adapters.chat(provider, async () => credential);
       try {
         const models = await candidate.models(true, signal);
+        scope?.record({ type: 'service_configuration', target, action: 'validate', outcome: models.length ? 'success' : 'failure' });
         if (!models.length) return { inputError: '服务商的目录未返回 VoxCue 支持的对话模型。' };
       } catch (error) {
+        scope?.record({ type: 'service_configuration', target, action: 'validate', outcome: signal.aborted ? 'cancelled' : 'failure' });
         signal.throwIfAborted();
         return { inputError: publicFailure(error).message };
       } finally {
@@ -97,14 +104,15 @@ export class ProfileApiConnections {
       }
       signal.throwIfAborted();
       check();
-      await this.store.save(provider, credential, signal).catch(credentialFailure);
+      await observeConfiguration(scope, target, 'configure', () => this.store.save(provider, credential, signal).catch(credentialFailure), signal);
       this.services.get(provider)?.invalidateModels();
       return true;
     });
   }
   remove(provider: ApiProvider) {
     return this.change(provider, async () => {
-      await this.store.remove(provider).catch(credentialFailure);
+      await observeConfiguration(this.adapters.captureOperations?.(), aiConfigurationTarget(provider), 'remove',
+        () => this.store.remove(provider).catch(credentialFailure), this.lifetime.signal);
       this.services.get(provider)?.invalidateModels();
     });
   }

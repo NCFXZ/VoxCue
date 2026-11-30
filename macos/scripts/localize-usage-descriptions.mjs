@@ -3,11 +3,18 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 // System permission prompts follow macOS's language, independently of the UI preference.
+export const chineseAudioUsageDescriptions = {
+  NSMicrophoneUsageDescription:
+    'VoxCue 在语音输入或面试中使用麦克风。本机模型在此 Mac 上转写。选择远程语音服务时，音频会发送给所选服务。仅在启用面试录音时将录音保存在本机。',
+  NSAudioCaptureUsageDescription:
+    'VoxCue 在面试中使用所选设备的系统音频。本机模型在此 Mac 上转写。选择远程语音服务时，音频会发送给所选服务。仅在启用面试录音时将录音保存在本机。',
+};
+
 export const englishUsageDescriptions = {
   NSMicrophoneUsageDescription:
-    'VoxCue transcribes microphone audio locally when you start voice input or an interview. Audio is saved on this Mac only when interview recording is enabled and is never uploaded.',
+    'VoxCue uses your microphone for voice input and interviews. A local model transcribes audio on this Mac. If you choose a remote speech service, VoxCue sends audio to that service. Interview recordings are saved on this Mac only when recording is enabled.',
   NSAudioCaptureUsageDescription:
-    'VoxCue transcribes system audio locally when you start an interview. Audio is saved on this Mac only when interview recording is enabled and is never uploaded.',
+    'VoxCue uses audio from the selected playback device during an interview. A local model transcribes audio on this Mac. If you choose a remote speech service, VoxCue sends audio to that service. Interview recordings are saved on this Mac only when recording is enabled.',
   NSScreenCaptureUsageDescription:
     'VoxCue captures the current screen only when you click Screenshot. The image is held temporarily and used for an answer only after you click Send. VoxCue does not continuously record your screen.',
 };

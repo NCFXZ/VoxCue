@@ -61,6 +61,7 @@ export function ChatTools({ actions }: { actions: ReactNode }) {
           effort={state.effort}
           onEffortChange={state.setEffort}
           loading={connection.loading}
+          catalogVerified={connection.catalogVerified}
           onRequestModels={resolved ? undefined : useAuth.getState().ensure}
           error={connection.error || authError}
           onRefresh={

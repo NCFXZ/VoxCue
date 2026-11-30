@@ -293,6 +293,7 @@ export function SettingsDialog({
                     models={connection.models}
                     live={connection.live}
                     modelLoading={connection.loading}
+                    catalogVerified={connection.catalogVerified}
                     modelError={connection.error}
                     refreshModels={() => void connection.load(true, true)}
                     onManageSpeech={() => {

@@ -354,9 +354,19 @@ try {
   const bodyClip = await page.locator('.record-transcript-scroll').evaluate((e) => {
     const rect = e.getBoundingClientRect();
     const header = document.querySelector('.record-detail-toolbar').getBoundingClientRect();
-    return { x: rect.x + 4, y: header.bottom + 12, width: Math.floor(rect.width - 8), height: 180 };
+    return { x: rect.x + 4, y: Math.ceil(header.bottom), width: Math.floor(rect.width - 8), height: 180 };
   });
+  // Sharp, repeating edges reveal blur or fill below the header without depending
+  // on glyph antialiasing when Chromium changes its backdrop compositor layers.
+  const pattern = await page.addStyleTag({ content: `
+    .record-transcript-scroll {
+      background: repeating-conic-gradient(var(--foreground) 0 25%, var(--surface) 0 50%) 0 0 / 8px 8px;
+    }
+    .record-transcript-scroll .record-reading-column { visibility: hidden; }
+  ` });
+  const toolbar = page.locator('.record-detail-toolbar');
   const visibleBody = await page.screenshot({ clip: bodyClip, scale: 'css' });
+  const materialHeader = await toolbar.screenshot({ scale: 'css' });
   const materialOff = await page.addStyleTag({
     content: '.record-detail-toolbar::before { content: none !important; }',
   });
@@ -366,7 +376,10 @@ try {
     true,
     'Header material must not cover or blur transcript pixels below the toolbar',
   );
+  assert.equal(materialHeader.equals(await toolbar.screenshot({ scale: 'css' })), false,
+    'The same material change must affect the pattern inside the toolbar');
   await materialOff.evaluate((e) => e.remove());
+  await pattern.evaluate((e) => e.remove());
   await settle(page);
   const coveredHeader = await page.locator('.record-detail-toolbar').screenshot({ scale: 'css' });
   await page.locator('.record-transcript-scroll').evaluate((e) => (e.style.visibility = 'hidden'));

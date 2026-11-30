@@ -1,3 +1,4 @@
+import { validSpeechSelectionSignal, type SpeechSelectionSignal } from './telemetryOperations';
 // Only fixed categories and numeric summaries cross this boundary. Never add content here.
 export const telemetryFeatures = [
   'chat_send',
@@ -11,6 +12,7 @@ export const telemetryFeatures = [
 ] as const;
 export type TelemetryFeature = (typeof telemetryFeatures)[number];
 export type TelemetrySignal =
+  | SpeechSelectionSignal
   | { type: 'ready' }
   | { type: 'feature'; feature: TelemetryFeature }
   | { type: 'manual_question' }
@@ -85,6 +87,7 @@ export const telemetryTimestamp = (v: unknown): v is number =>
 const category = (v: unknown): string => (typeof v === 'string' ? v : '');
 export function validTelemetrySignal(v: unknown): v is TelemetrySignal {
   if (!object(v)) return false;
+  if (v.type === 'speech_service_selection') return validSpeechSelectionSignal(v);
   if (v.type === 'ready' || v.type === 'manual_question') return keys(v, ['type']);
   if (v.type === 'feature')
     return (
@@ -92,7 +95,8 @@ export function validTelemetrySignal(v: unknown): v is TelemetrySignal {
     );
   return v.type === 'interview_saved' && keys(v, ['type', 'saved']) && typeof v.saved === 'boolean';
 }
-export function validTelemetryEvent(v: unknown): v is TelemetryEvent {
+export type TelemetrySchema = 2 | 3;
+export function validTelemetryEnvelope(v: unknown, schema: TelemetrySchema): v is Record<string, unknown> & { data: Record<string, unknown> } {
   if (
     !object(v) ||
     !keys(v, [
@@ -108,7 +112,7 @@ export function validTelemetryEvent(v: unknown): v is TelemetryEvent {
       'identityRef',
       'data',
     ]) ||
-    v.schemaVersion !== 2 ||
+    v.schemaVersion !== schema ||
     ![v.id, v.installationId, v.runId].every(telemetryUuid) ||
     !telemetryTimestamp(v.occurredAt) ||
     !telemetryTimestamp(v.firstSeenAt) ||
@@ -131,6 +135,11 @@ export function validTelemetryEvent(v: unknown): v is TelemetryEvent {
       d.startedAt < (v.firstSeenAt as number) - 300000)
   )
     return false;
+  return true;
+}
+export function validTelemetryEvent(v: unknown): v is TelemetryEvent {
+  if (!validTelemetryEnvelope(v, 2)) return false;
+  const d = v.data;
   if (d.type === 'app_ready') return keys(d, ['type']);
   if (d.type === 'feature')
     return (

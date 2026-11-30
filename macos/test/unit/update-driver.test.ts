@@ -123,12 +123,18 @@ it('preserves an authenticated complete archive on ordinary and repeated quit wi
 });
 it('explicit install revalidates, commits only on native ready, and preserves committed installation during quit', async () => {
   const f = setup();
+  const method = vi.fn(), handoff = vi.fn();
   await f.driver.checkForUpdates();
-  await f.driver.downloadUpdate();
-  f.driver.quitAndInstall();
+  await f.driver.downloadUpdate(undefined, method);
+  expect(method).toHaveBeenCalledExactlyOnceWith('full');
+  await f.driver.downloadUpdate(undefined, method);
+  expect(method).toHaveBeenLastCalledWith('cached');
+  f.driver.quitAndInstall(false, true, handoff);
   await vi.waitFor(() => expect(f.native.begin).toHaveBeenCalledOnce());
   expect(f.native.commit).not.toHaveBeenCalled();
+  expect(handoff).not.toHaveBeenCalled();
   f.event('ready');
+  expect(handoff).toHaveBeenCalledOnce();
   expect(f.native.commit).toHaveBeenCalledOnce();
   f.event('quit');
   expect(mocks.quit).toHaveBeenCalledOnce();
@@ -622,7 +628,7 @@ it('retains the installed ZIP as the differential baseline and reclaims only sup
   await expect(access(f.archive)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await readFile(unknown, 'utf8')).toBe('protected unknown recovery baseline');
 });
-it.each(['changed', 'link', 'unknown-record'] as const)(
+it.each(['changed', 'link', 'unknown-record', 'replacement-copy', 'missing-identity'] as const)(
   'preserves %s archive ownership anomalies',
   async (mode) => {
     const f = setup();
@@ -634,6 +640,16 @@ it.each(['changed', 'link', 'unknown-record'] as const)(
       const fs = await import('node:fs/promises');
       await fs.rename(f.archive, f.archive + '.recovery');
       await symlink(f.archive + '.recovery', f.archive);
+    } else if (mode === 'replacement-copy') {
+      const { rename } = await import('node:fs/promises');
+      await rename(f.archive, f.archive + '.original');
+      await writeFile(f.archive, f.bytes);
+      expect((await lstat(f.archive)).ino).not.toBe((await lstat(f.archive + '.original')).ino);
+    } else if (mode === 'missing-identity') {
+      const recordFile = path.join(f.cache, 'archive-ownership-v1.json');
+      const record = JSON.parse(await readFile(recordFile, 'utf8'));
+      delete record.items[0].fileIdentity;
+      await writeFile(recordFile, JSON.stringify(record));
     } else
       await writeFile(path.join(f.cache, 'archive-ownership-v1.json'), '{"version":99,"items":[]}');
     mocks.version = '0.2.3';
@@ -641,6 +657,8 @@ it.each(['changed', 'link', 'unknown-record'] as const)(
     await next.driver.checkForUpdates();
     expect(await lstat(f.archive)).toBeDefined();
     if (mode === 'link') expect((await lstat(f.archive)).isSymbolicLink()).toBe(true);
+    if (mode === 'replacement-copy' || mode === 'missing-identity')
+      expect(await readFile(f.archive)).toEqual(f.bytes);
   },
 );
 it.each(['active', 'new-consumer', 'cancelled', 'hardlink'] as const)(

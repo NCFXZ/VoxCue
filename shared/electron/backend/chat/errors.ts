@@ -1,4 +1,13 @@
 import type { ChatFailure } from '../../contracts/chat';
+export const chatCompletionWarnings = {
+  usageWrite: '回答已接收，但本机用量保存失败。',
+  searchUnavailable: 'Google 搜索额度已用完，本次未联网回答。',
+  contextOmitted: '对话已接近长度上限，本次回答未使用知识库资料。',
+};
+const nonFatalWarnings = new Set(Object.values(chatCompletionWarnings));
+export function completedWithNonFatalWarning(answer: string | undefined, warning: string | undefined) {
+  return !!answer?.trim() && !!warning && warning.split('\n').every(line => nonFatalWarnings.has(line));
+}
 export class ChatServiceError extends Error {
   constructor(public detail: ChatFailure) {
     super(detail.message);

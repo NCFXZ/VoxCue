@@ -2,16 +2,34 @@
 
 ## 当前版本与范围
 
+- macOS 1.5.1 的共享功能基线是 Windows 正式版 `v1.5.0`（`3465ba8`）。发行文案沿用 1.5.0，两端差异及 Windows 接续单独交接。macOS 升级基线为已发行的 1.3.6，正式安装包的发行渠道为 GitHub `NCFXZ/VoxCue` 与 CNB `voxcue-release/voxcue-release`。
+- macOS 1.5.1 兼容已发布的 v2 统计协议，面试、Copilot 实际调用与失败次数、语音检查点、发送分钟和目标版本更新漏斗统一为 v3。两个版本独立协商、排队与重试。凭据暂不可用时按原归属和发生时间补传。验证入口为 `telemetry.test.ts`、`telemetry-ai.test.ts`、`speech-measurements.test.ts`、`copilot.test.ts` 和 `telemetry-v3-http-smoke.mjs`。
+  - 私有 VoxCue-server 基线为 `ac89b06`，对应一份完整 v3 补丁。从正式 schema 12 升至 13，生产需配置容量告警、GeoIP、独立安全归档、水位和日志出口。安全证据支持事务结果补写、案件时间窗及归档恢复。Windows 原生验收留待本机。详见[服务端适配交接](shared/docs/TELEMETRY_V3_SERVER_HANDOFF.md)。
+  - 删除账号时等待在途的相关原子写入，并清理强制退出留下的队列、票据和会话临时文件。Windows 本机需复核文件占用后的重试及其他账号已提交数据的保留。
+
+- macOS 1.5.1 本轮在 `main` 对齐共享正式标签 `3465ba8`，范围包括生成清单、共享图标、原生安全输入、语音 worker、1.3.6 升级夹具及合成数据回归。正式包验收入口与升级资料覆盖范围见 [Mac 隔离测试说明](macos/docs/TEST_GUEST.md)。
+  - 自建服务器变更接收方时需重新提供或清除令牌。外观设置的 IPC 统一核对活动窗口和主框架。展开面试浮窗底部多留 4 个逻辑像素，默认保留约两条半提示。面试期间可从浮窗回答打开普通网页链接，调用仅接受活动浮窗或主窗口的主框架。
+  - 主窗口四边四角提供方向光标反馈；AppKit 处理原生标题栏和窗口拖动，内容区恢复各控件自身的光标。模型列表区分正在读取、暂时无法验证和已确认缺失，保留现有请求超时。
+  - Mac 旧更新缓存依据持久化文件身份清理；签名工具通过私有输入传递临时钥匙串解锁参数，Sparkle 消费固定归档在独占目录中展开的可信字节。
+  - 本机手动测试入口为 [macos/VoxCue.app](macos/VoxCue.app)，已用当前工作区和项目固定签名构建为 1.5.1。
+  - AI 和语音设置的自建服务器复用知识库资料行增删动画，新增在表单退场后展开。`provider-ui-smoke.mjs --server-list-motion` 验证两个入口，`--servers --interactive` 打开可手动增删的离线模拟窗口。
+  - Mac 桌面和移动端使用共享图标入口。原生令牌框保留名称或令牌的初始焦点，按活动请求报告焦点与提交，并按当前主题绘制。入口为 `icons-smoke.mjs`、`api-key-field-smoke.mjs` 和 `api-key-dialog-smoke.mjs`。
+  - 音频构建准备独立 Silero，系统权限说明区分本机转写与远程音频去向。打包及 ASAR 音频夹具核对物理解包依赖，`echo-cancellation-smoke.mjs --runtime-bundle` 使用本机合成 HTTP／WebSocket 服务。
+  - 自建服务器的资料开关按当前字体的标签留白对齐，英文面试浮窗在默认宽度保留单行状态标签。共享界面入口为 `provider-ui-smoke.mjs` 的 `--servers`、`--speech-api`、`--speech-save-error`、`--profile-warning`、`--scrollbars` 和 `--interview-close`，以及 `mobile-ui-smoke.mjs --scrollbars`、`language-smoke.mjs` 和 `interview-badge-layout-smoke.mjs`。升级基线与执行方法见 [Mac 正式包隔离验收](macos/docs/TEST_GUEST.md)。
+
 - Windows 桌面 1.5.0 已在两个下载渠道发布，Microsoft Store 2.5.0.0 已提交审核。macOS 本机从正式 1.3.6 接续全部功能、等效原生行为与发行验收。
-- 本版的[中英文更新说明](shared/docs/1.5.0_UPDATE.md)用于发行渠道。[macOS 1.3.6 → 1.5.0 逐项交接](shared/docs/MACOS_1.5.0_HANDOFF.md)列出共享功能、界面变化、本轮修复及 Mac 本机待办。
+- 本版的[中英文更新说明](shared/docs/1.5.1_UPDATE.md)用于发行渠道。[相对 Windows 1.5.0 的差异与本机验收](shared/docs/WINDOWS_1.5.1_HANDOFF.md)供 Windows 接续。[macOS 1.3.6 → 1.5.0 逐项交接](shared/docs/MACOS_1.5.0_HANDOFF.md)列出共享功能、界面变化、本轮修复及 Mac 本机待办。
 - macOS 1.3.6 已完成本机回归、最终签名包安装／升级验收，并将原始 DMG、ZIP、增量计划和清单发布到 GitHub `NCFXZ/VoxCue` 与 CNB 的现有 `v1.3.6`；CNB `main/releases.json` 已在附件完整并核验后同步。源码已推送 `main`，本轮 Mac 实现提交为 `6615878`；现有版本标签、Windows 资产及更新说明内容保持，不另设平台发行。
 - Mac 原生密钥字段在主题、字体、位置和布局就绪后显示；补齐真实弹窗、崩溃清理、Google 光学／实际缩放检查与失败诊断，以及资料面板、账号状态异步等待的测试同步。真实 1.3.5 升级基线已登记，区分保留分库 revision 与更早布局重建，并覆盖旧版签名缓存 offer。详细实现与入口见 [Mac 交接](shared/docs/MACOS_1.3.6_HANDOFF.md)。
 - 1.3.6 发行收尾已清理 Finder 元数据、无引用构建副本、合成资料及临时镜像配置。现用依赖、认证公共缓存、签名材料及发行恢复基线保留。
 - RAG 仅使用本轮新建合成资料验证完整功能，模型、阈值及检索参数保持。真实 Kimi／Gemini 服务组合未使用实际账户密钥验收，物理音频不采样；交付明确这些覆盖边界。
 - Windows 1.3.6 已发布到 GitHub 与 CNB，正式源码标签 `v1.3.6` 指向 `6246268`。Microsoft Store 的 Submission 14 已上线。本轮从该版本验证升级，Mac 原生适配交由 Mac 本机执行。
 
-## 进行中：自建服务器与语音服务
+## 自建服务器与语音服务
 
+- 共享桌面弹窗仅在同一次指针操作从遮罩按下并在遮罩点击结束时关闭；从表单内拖选文字到窗外保留当前输入和选区。语音服务器回归入口为 `provider-ui-smoke.mjs --server-list-motion`。
+- 语音和知识库缺件提示使用最近一次完成校验的组件清单。首次检查期间保持隐藏，检查完成后分别显示已确认的缺项。回归入口为 `components-notice.test.tsx`。
+- 自建语音服务器的实时流式地址示例使用 `wss://主机:10095`，输入远端 `ws://` 时提示音频将以明文传输。按句上传的 `http://` 沿用 HTTPS 提示。双语回归入口为 `speech-service-ui.test.tsx`。
 - 「关于与更新」的「相关链接」在单行时与「自动下载更新」等高，换行后按内容独立增高。规则见 `AGENTS.md`，回归入口为 `client-update-ui-smoke.mjs`。
 - 面试开始前的设备预检和面试浮窗共用 14px 音量指示器。五根线各宽 2px，使用同一设备像素步长居中排列，音量只改变高度。验证入口为 `interview-ux-smoke.mjs`。
 - 发行验包发现语音识别线程从物理目录加载远程转写模块。Windows 安装包与商店包补齐 `selfHosted/transcription.js` 与 `boundedJson.js`，两类验包均递归检查知识库进程、语音进程和识别线程的物理依赖。1.3.6 升级采用固定正式 EXE、APPX 与签名清单，Mac 包需验证同等依赖与升级路径。
@@ -83,7 +101,7 @@
   - 选择保存在面试设置（`speechModel` 为 `server` 或 `api`）。主进程在开始或切换时附上地址和密钥，不进入状态事件。
   - 面试设置「语音模型」按当前来源列出模型，显示音频去向，并可点「更改」跳到语音服务。
 - **验证入口**
-  - 原生关闭区域：`provider-ui-smoke.mjs --interview-close` 以合成账户检查开始面试关闭按钮的 DOM 与 Windows 原生命中；键盘及提交状态使用 `windows/test/scripts/api-key-dialog-native.mjs --server --keyboard-only --zoom=1` 和不带 `--server` 的普通 API 路径，均使用临时合成助手，不读取真实凭据或采样硬件。
+  - 原生关闭区域：`provider-ui-smoke.mjs --interview-close` 以合成账户检查开始面试关闭按钮的 DOM 与本机原生命中，macOS 使用 AppKit，Windows 使用原生窗口命中测试。Windows 键盘及提交状态入口为 `windows/test/scripts/api-key-dialog-native.mjs --server --keyboard-only --zoom=1` 和不带 `--server` 的普通 API 路径，macOS 使用 `api-key-dialog-smoke.mjs`，均使用临时合成助手。
   - 地域与用量：`speech-remote.test.ts`、`desktop-ipc.test.ts`、`interview-settings.test.ts`、`speech-service-ui.test.tsx`；统计持久化、实际音频计量与账户归属分别为 `speech-usage.test.ts`、`speech-remote-usage.test.ts`、`speech-usage-owner.test.ts`。界面定向入口为 `provider-ui-smoke.mjs --speech-api`，核对地域选择、模型筛选、用量卡与浅深主题／高倍缩放；`--servers` 核对自建服务器独立移除令牌及配置保留。
   - 补充回归：`self-hosted-profile.test.ts` 用合成响应覆盖普通问答、明确修改、撤销与多轮、结构缺失／错误、请求失败、合法翻译与附件、持续输出和无输出超时、取消及服务器切换；`self-hosted-profile-permission.test.ts` 验证服务器关闭提案后仍保留问答资料且不生成可保存变更。资料警告的消息归属、保存读取及展示沿用消息与资料存储测试；导航由 `self-hosted-navigation.test.tsx` 覆盖。界面定向入口为 `provider-ui-smoke.mjs --profile-warning`，核对黄色警告的消息位置、浅深主题、高倍缩放、后台完成和重载，以及设置链接与服务器独立开关；附加 `--interactive` 可在独立合成窗口手动体验，关闭主窗口后清理临时资料。`speech-api-key-models.test.ts` 覆盖模型权限、验证总期限和保存前权限复核。服务器选择竞态、删除失败和忙保护沿用自建服务器及主进程保护测试，FunASR 无模式结束确认及火山会话请求头沿用语音协议测试。
   - 单元测试：`self-hosted-servers.test.ts`、`self-hosted-refresh.test.tsx`、`speech-remote.test.ts`（FunASR／阿里云百炼／火山引擎合成 WebSocket 服务）、`speech-openai-realtime.test.ts`（OpenAI 配置确认、24 kHz 音频、中间结果、提交乱序、取消与响应边界）、`speech-protocol-safety.test.ts`、`speech-engine-remote.test.ts`、`speech-owner.test.ts`、`speech-recognizer.test.ts`、`main-connection-guards.test.ts`、`desktop-ipc.test.ts`；模型偏好与自动提问沿用 `api-connection-ui.test.tsx`、`speech-store.test.ts`，语音设置入口为 `speech-service-ui.test.tsx`，旧设置兼容入口为 `interview-settings.test.ts`。
@@ -91,8 +109,7 @@
 - **待办**
   - 真实 vLLM、OpenAI、阿里云百炼、火山引擎授权账户实测仍待完成。本轮本机复测范围为 WSL Ollama `qwen2.5:1.5b`、Whisper Base Q5 与 FunASR INT8，未采样物理音频，未读取真实密钥。
   - 不针对 `qwen2.5:1.5b` 调整模型或既有资料协议提示词，该模型仅作真实兼容性样本。回答和资料内容的准确性仍取决于模型；用户可按服务器关闭资料提案，开启时须自行校对并在卡片中确认保存。
-  - Mac 本机同步只读检查报告中的生成配置，并将通用应用图标由 SF Symbols 平台适配器迁移为共享 Fluent UI Regular；保留统一导出、现有尺寸与浅深主题，补齐 `Server`／`ServerLink`，`CircleHelp` 使用信息图标，登录／退出登录复用本轮共享的开口圆角框与向右箭头图形（24×24 坐标，按钮／菜单显示 16px）。核对静态及动态消费者后移除不再使用的符号生成／资源入口，并同步 `macos/test/unit/icons.test.tsx`、`macos/test/scripts/icons-smoke.mjs` 与 `shared/test/scripts/local-mode-smoke.mjs` 中的 SF 图标断言。
-  - Mac 本机适配原生输入框的可选初始焦点（`focus: false` 时保留名称焦点）；当前适配器仍主动聚焦令牌。核对设置布局重组（分类顺序、账号／面试设置小节、语音服务本机模型页签、关于页首行与链接行）、弹窗标题区 14／24px 边距、18／16／14 图标尺寸、原生输入框颜色及语音回归，并跑上述设置界面入口；Windows 不代验。
+  - Mac 正式签名包与来宾升级的回归入口使用本机 1.3.6 正式 ZIP 和目标签名清单运行增量／全量回退，在隔离来宾执行 `package-guest-smoke.mjs --from=1.3.6`，核对安装路径的远程转写、资料、待发送附件、快捷键、组件及原分库索引 revision。
 
 ## 1.3.6 实现摘要
 
@@ -124,12 +141,11 @@
 
 ## 发行状态与接续待办
 
-- Windows 1.5.0 已发布到 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.0) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.0)，正式源码标签对应 `3465ba8`。CNB 在核验原始附件后发布索引 `c9bb2966`，Windows 最新版为 1.5.0，macOS 为 1.3.6。
+- Windows 1.5.0 已发布到 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.0) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.0)，正式源码标签对应 `3465ba8`。CNB 在核验原始附件后发布索引 `c9bb2966`，Windows 最新版为 1.5.0，当次索引的 macOS 版本为 1.3.6。
 - Microsoft Store Submission 15 已提交 2.5.0.0 x64，2026-11-29 提交后进入 Pre-processing。中英文更新说明和两组各六张的 1600×900 新版实拍均已保存，图片沿用上次提交的顺序与图注。后续上架状态以 Partner Center 为准。
 - 两平台 1.3.6 的正式安装包与更新资产已在 GitHub、CNB 同步，原始字节、签名和摘要保持一致；CNB 公开索引包含两平台 1.3.6，并保留两端的 1.3.5 和 1.3.3。现用本地组件仍为 `models-v1.0.0`。 [GitHub 1.3.6](https://github.com/NCFXZ/VoxCue/releases/tag/v1.3.6) · [CNB 1.3.6](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.3.6)
 - Mac 1.3.5 的签名 DMG、ZIP、增量计划和清单，以及 Windows 1.3.5 的 EXE、blockmap、签名清单与 Store 包继续保留为升级恢复基线。
 - [GitHub 1.3.3](https://github.com/NCFXZ/VoxCue/releases/tag/v1.3.3)和 [CNB 1.3.3](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.3.3)保留两端正式原件作为升级基线。
 - Windows Sandbox 以 `store-sandbox-smoke.mjs --nsis-upgrade-1.3.6` 验证安装包升级，以 `--appx-upgrade-1.3.6` 验证商店包升级。保留历史升级入口和固定摘要的原件，覆盖资料、签名更新缓存和每个知识库的索引版本。
-- Microsoft Store 2.3.6.0 对应 Submission 14（`1152921505702524260`）。下一次提交使用 Store 版本 2.5.0.0 与本版中英文更新说明。
 - [官网欢迎公告配置](shared/docs/ANNOUNCEMENTS.md)待在另一台电脑的 EdgeOne Pages 项目 `voxcue-website` 发布并核对 `/app/announcements.json`。
 - 固定轻量语音模型可能误识别极短语气词。云端 0.6.1 跨设备并发新增截图引用与删除的既有竞态详见 [历史交接](shared/docs/WINDOWS_1.3.0_HANDOFF.md)。

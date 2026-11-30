@@ -68,6 +68,23 @@ static void send(napi_threadsafe_function callback, NSString *value) {
 - (void)install:(BOOL)visible;
 - (NSString *)value;
 @end
+// AppKit installs a field editor on focus. The text-change notification may
+// arrive only after the first keystroke, too late to move Chromium's caret.
+static BOOL notifyFocus(NSTextField *field, BOOL accepted) {
+    VoxCueKeyField *owner = (VoxCueKeyField *)field.delegate;
+    if (accepted && owner.field == field) send(owner.callback, @"focus");
+    return accepted;
+}
+@interface VoxCueSecureField : NSSecureTextField
+@end
+@implementation VoxCueSecureField
+- (BOOL)becomeFirstResponder { return notifyFocus(self, [super becomeFirstResponder]); }
+@end
+@interface VoxCueVisibleField : NSTextField
+@end
+@implementation VoxCueVisibleField
+- (BOOL)becomeFirstResponder { return notifyFocus(self, [super becomeFirstResponder]); }
+@end
 @implementation VoxCueKeyField
 - (NSString *)value { return self.field.currentEditor.string ?: self.field.stringValue; }
 - (void)install:(BOOL)visible {
@@ -75,13 +92,13 @@ static void send(napi_threadsafe_function callback, NSString *value) {
     NSTextView *editor = (NSTextView *)old.currentEditor;
     NSRange selection = editor ? editor.selectedRange : NSMakeRange(NSNotFound, 0);
     NSString *text = old ? self.value : @"";
-    NSTextField *field = visible ? [NSTextField new] : [NSSecureTextField new];
+    NSTextField *field = visible ? [VoxCueVisibleField new] : [VoxCueSecureField new];
     field.bezeled = NO;
     field.focusRingType = NSFocusRingTypeNone;
     field.drawsBackground = NO;
     field.usesSingleLineMode = YES;
     field.cell.scrollable = YES;
-    field.textColor = NSColor.labelColor;
+    field.textColor = old.textColor ?: NSColor.labelColor;
     field.editable = YES;
     field.selectable = YES;
     field.automaticTextCompletionEnabled = NO;
@@ -159,18 +176,24 @@ static napi_value begin(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 static napi_value layout(napi_env env, napi_callback_info info) {
-    size_t count = 6; napi_value args[6];
+    size_t count = 7; napi_value args[7];
     double v[5]; bool dark;
+    int32_t foreground;
     napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
-    if (count != 6 || !active.owner.window) return fail(env);
+    if (count != 7 || !active.owner.window) return fail(env);
     for (size_t i=0; i<5; ++i)
         if (napi_get_value_double(env, args[i], &v[i]) != napi_ok || !std::isfinite(v[i]) || v[i]<0)
             return fail(env);
-    if (napi_get_value_bool(env, args[5], &dark) != napi_ok) return fail(env);
+    if (napi_get_value_bool(env, args[5], &dark) != napi_ok ||
+        napi_get_value_int32(env, args[6], &foreground) != napi_ok || foreground < -1 || foreground > 0xffffff)
+        return fail(env);
     NSView *owner = active.owner;
     NSTextField *field = active.field;
     field.font = [NSFont systemFontOfSize:v[4]];
     field.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    field.textColor = foreground < 0 ? NSColor.labelColor : [NSColor
+        colorWithSRGBRed:((foreground >> 16) & 255) / 255.0 green:((foreground >> 8) & 255) / 255.0
+        blue:(foreground & 255) / 255.0 alpha:1];
     NSRect content = owner.bounds;
     NSRect slot = NSMakeRect(NSMinX(content)+v[0], owner.isFlipped ? NSMinY(content)+v[1] : NSMaxY(content)-v[1]-v[3], v[2], v[3]);
     BOOL hidden = !NSContainsRect(NSInsetRect(content, -0.5, -0.5), slot) || NSIsEmptyRect(slot);

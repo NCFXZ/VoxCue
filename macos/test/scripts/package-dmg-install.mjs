@@ -40,6 +40,17 @@ await withMountedDmg(dmg, mount, async () => {
     (originalQuarantine === null ? 'absent.' : 'preserved.'));
 }, true);
 verifyLocalApp(installed, pin, 'com.voxcue.app');
+requireUnlockedDesktop();
+const directlyLaunched = (relative, args) => spawnSync(path.join(installed, 'Contents', relative), args, {
+  input: '', encoding: 'utf8', timeout: 30000,
+});
+const unsupportedRole = directlyLaunched('MacOS/VoxCue', ['--type=voxcue-unsupported-fixture']);
+assert.equal(unsupportedRole.status, 64);
+assert.match(unsupportedRole.stderr, /unsafe production arguments are disabled/);
+const unrelatedParent = directlyLaunched('Resources/native/VoxCue', []);
+assert.equal(unrelatedParent.status, 77);
+assert.equal(unrelatedParent.stdout, '');
+console.log('PASS: installed executable rejects an unsupported process role, and its credential helper rejects an unrelated caller with empty input.');
 const source = path.join(testRoot, 'dmg-launch.m');
 const probe = path.join(testRoot, 'dmg-launch');
 await writeFile(source, `#import <AppKit/AppKit.h>

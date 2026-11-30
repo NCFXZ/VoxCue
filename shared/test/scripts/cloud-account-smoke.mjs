@@ -1302,29 +1302,7 @@ try {
       }, components);
       const loader = settings.locator('svg.ui-loader').first();
       await loader.waitFor();
-      if (process.platform === 'darwin') {
-        assert.equal(
-          await loader.evaluate((element) => getComputedStyle(element).transform),
-          'none',
-        );
-        await assertLoadingIcon(main, loader.locator('..'));
-      } else {
-        const firstRotation = await loader.evaluate(
-          (element) => getComputedStyle(element).transform,
-        );
-        await main.waitForTimeout(140);
-        assert.notEqual(
-          await loader.evaluate((element) => getComputedStyle(element).transform),
-          firstRotation,
-          'Loader artwork must rotate on Windows.',
-        );
-        await main.emulateMedia({ reducedMotion: 'reduce' });
-        assert.equal(
-          await loader.evaluate((element) => getComputedStyle(element).animationName),
-          'none',
-        );
-        await main.emulateMedia({ reducedMotion: 'no-preference' });
-      }
+      await assertLoadingIcon(main, loader.locator('..'));
       await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
       const prompt = main.locator('.preparation-guide');
       if (await prompt.count()) {

@@ -1,5 +1,5 @@
 import type { AIChatService } from '../backend/chat/ports';
-import { publicFailure, ChatServiceError } from '../backend/chat/errors';
+import { completedWithNonFatalWarning, publicFailure, ChatServiceError } from '../backend/chat/errors';
 import { batchChatEvents } from '../backend/chat/events';
 import { noWebSearchInstructions } from '../backend/chat/input';
 import { retryableChatError } from '../application/chatRetry';
@@ -10,9 +10,13 @@ import { handleDesktop, sendDesktop } from './handle';
 import { randomUUID } from 'node:crypto';
 import type { InterviewImage } from '../contracts/interviewImages';
 import type { Telemetry } from '../backend/telemetry/service';
+import { telemetryUuid } from '../contracts/telemetry';
+import { aiErrorCategory } from '../contracts/telemetryAi';
+import type { SpeechRecognitionSource } from '../contracts/telemetrySpeech';
 export function registerInterviewIpc(d: {
   chat: AIChatService;
   telemetry?: Pick<Telemetry, 'answer'>;
+  speechSource?: () => SpeechRecognitionSource | undefined;
   requireInterview: (e: Electron.IpcMainInvokeEvent) => void;
   isDemo: () => boolean;
   configuration: () => InterviewConfiguration | undefined;
@@ -165,8 +169,9 @@ export function registerInterviewIpc(d: {
       typeof v.modelId !== 'string' ||
       v.modelId.length > 200 ||
       (v.effort !== undefined && !reasoningEfforts.includes(v.effort)) ||
+      (v.automaticTranscriptId !== undefined && ((v.automaticTranscriptId !== null && !telemetryUuid(v.automaticTranscriptId)) || !v.question?.trim() || ids.length > 0)) ||
       Object.keys(v).some(
-        (key) => !['id', 'question', 'modelId', 'effort', 'screenshotIds'].includes(key),
+        (key) => !['id', 'question', 'modelId', 'effort', 'screenshotIds', 'automaticTranscriptId'].includes(key),
       )
     )
       throw Error('Invalid interview question');
@@ -191,7 +196,9 @@ export function registerInterviewIpc(d: {
       retrievalQuery: snapshot.retrievalQuery,
     });
     const dispose = () => scope?.dispose();
-    const metric = d.telemetry?.answer('interview');
+    const metric = d.telemetry?.answer('interview', {
+      modelId: v.modelId, effort: v.effort, automaticTranscriptId: v.automaticTranscriptId, speech: d.speechSource?.(),
+    });
     current.controller.signal.addEventListener('abort', dispose, { once: true });
     try {
       if (ids.length) snapshot.turns.at(-1)!.files = ids.map((id) => screenshots.get(id)!.file);
@@ -243,6 +250,7 @@ export function registerInterviewIpc(d: {
               }
             },
             current.controller.signal,
+            metric,
           );
           current.controller.signal.throwIfAborted();
           if (!(result.answerText ?? answerText).trim())
@@ -294,11 +302,14 @@ export function registerInterviewIpc(d: {
       if (!result.warning) d.context.answer(snapshot, result.answerText ?? answerText);
       for (const id of ids) screenshots.delete(id);
       metric?.first();
-      metric?.finish(result.warning ? 'failure' : 'success');
+      metric?.finish(result.warning ? 'failure' : 'success', {
+        completedAnswer: completedWithNonFatalWarning(result.answerText, result.warning), usage: result.usage,
+      });
       return { ok: true, ...result };
     } catch (error) {
-      metric?.finish(current.controller.signal.aborted ? 'cancelled' : 'failure');
-      return { ok: false, error: publicFailure(error) };
+      const failure = publicFailure(error);
+      metric?.finish(current.controller.signal.aborted ? 'cancelled' : 'failure', { error: aiErrorCategory(failure) });
+      return { ok: false, error: failure };
     } finally {
       scope?.dispose();
       current.controller.signal.removeEventListener('abort', dispose);

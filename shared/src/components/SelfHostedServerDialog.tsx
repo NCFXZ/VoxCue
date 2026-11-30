@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   exposesServerTraffic,
   type SelfHostedServer,
@@ -46,6 +46,21 @@ export function SelfHostedServerDialog({ kind, server, onFinish, focusProfileCha
     false,
   );
   const profileSettings = useRef<HTMLDivElement>(null);
+  const addressLabel = useRef<HTMLLabelElement>(null);
+  const addressTitle = t('服务地址');
+  useLayoutEffect(() => {
+    const label = addressLabel.current, group = profileSettings.current;
+    if (!label || !group) return;
+    // The visible top of a line depends on the font used for the current script.
+    const text = document.createRange();
+    text.selectNodeContents(label);
+    const align = () => {
+      group.style.paddingBlockStart = Math.max(0, text.getBoundingClientRect().top - label.getBoundingClientRect().top) + 'px';
+    };
+    align();
+    window.addEventListener('resize', align);
+    return () => window.removeEventListener('resize', align);
+  }, [addressTitle, speech]);
   useSettingsTarget(profileSettings, !speech && focusProfileChanges && prompt.phase === 'editing' ? profileTargets : undefined);
   const input: SelfHostedServerInput = {
     ...(server ? { id: server.id } : {}),
@@ -105,17 +120,19 @@ export function SelfHostedServerDialog({ kind, server, onFinish, focusProfileCha
           </div>
         )}
         <div className="server-dialog-field">
-          <label htmlFor={id + '-url'}>{t('服务地址')}</label>
+          <label ref={addressLabel} htmlFor={id + '-url'}>{addressTitle}</label>
           <div>
             <input id={id + '-url'} type="url" value={url} maxLength={2048} autoComplete="off"
               disabled={prompt.phase === 'saving'}
-              placeholder={speech && streaming ? t('ws://主机:10095') : t('http://主机:端口/v1')}
+              placeholder={streaming ? t('wss://主机:10095') : t('http://主机:端口/v1')}
               spellCheck={false} onChange={(event) => setUrl(event.target.value)} />
             <InterviewReveal>
               {exposesServerTraffic(url) ? (
                 <p className="server-dialog-note is-warning" role="alert">
                   <Warning size={14} />
-                  <span>{t('未使用 HTTPS，同一网络中的他人可能看到内容。')}</span>
+                  <span>{t(streaming && new URL(url).protocol === 'ws:'
+                    ? '当前 WebSocket 连接未加密，音频将以明文传输'
+                    : '未使用 HTTPS，同一网络中的他人可能看到内容。')}</span>
                 </p>
               ) : null}
             </InterviewReveal>

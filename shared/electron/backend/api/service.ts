@@ -208,7 +208,7 @@ export function createApiChatService(
     },
     usage: async () => ledger.get(await account()),
     resetUsage: async () => ledger.reset(await account()),
-    async stream(value, emit: (event: ChatEvent) => void, caller: AbortSignal) {
+    async stream(value, emit: (event: ChatEvent) => void, caller: AbortSignal, observer) {
       const request = validateRequest(value);
       const signal = catalog.signal(caller);
       signal.throwIfAborted();
@@ -244,6 +244,7 @@ export function createApiChatService(
             },
             body: deepSeekRequest?.body ?? body,
           };
+          observer?.dispatched(owner.id);
           const response = await requestResponse(fetcher, url, init, deadline);
           checkApiResponse(response);
           // Same model and context without tools: ask only whether the shown answer proposes changes.
@@ -258,6 +259,7 @@ export function createApiChatService(
           };
           const result = await receiveMessages(response, attempt, publish, deadline,
             (id, tokens) => ledger.add(accountOf(provider, secret), id, tokens), {
+              onUsage: observer?.tokens,
               webSearch: flashSearch || responsesSearch,
               events: deepSeekRequest ? deepSeekResponsesEvents(response, deadline) : undefined,
               requestStructure,

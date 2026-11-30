@@ -23,6 +23,8 @@ export const receiptHash = (proof: string) => createHash('sha256').update(proof)
 
 /** Each owner has a separate encrypted intent. A lookup proof cannot delete an account. */
 export class AccountErasureReceipts {
+  private readonly pendingOwners = new Set<string>();
+
   constructor(
     private root: string,
     private origin: string | undefined,
@@ -71,6 +73,7 @@ export class AccountErasureReceipts {
     const addProof = supported && !entry.proof;
     if (addProof) entry.proof = randomBytes(32).toString('base64url');
     if (!old || addProof) await (await this.file(userId)).write(entry);
+    this.pendingOwners.add(userId);
     return { entry, fresh: !old };
   }
 
@@ -80,6 +83,11 @@ export class AccountErasureReceipts {
 
   async forget(userId: string) {
     await (await this.file(userId)).clear();
+    this.pendingOwners.delete(userId);
+  }
+
+  hasPending(userId: string) {
+    return this.pendingOwners.has(userId);
   }
 
   async confirmed(entry: ErasureReceipt, signal = AbortSignal.timeout(3500)) {
@@ -108,6 +116,12 @@ export class AccountErasureReceipts {
       .map(item => item.name.slice(0, -4)).filter(validId);
   }
 
+  async loadPendingOwners() {
+    const owners = await this.owners();
+    for (const id of owners) this.pendingOwners.add(id);
+    return owners;
+  }
+
   async checkRecords(decrypt: (value: Buffer) => Promise<string>) {
     const owners = await this.owners();
     for (const id of owners) await this.read(id, decrypt);
@@ -115,7 +129,7 @@ export class AccountErasureReceipts {
   }
 
   async recover(erase: (userId: string) => Promise<void>) {
-    const owners = (await this.owners()).values();
+    const owners = (await this.loadPendingOwners()).values();
     const ready: ErasureReceipt[] = [];
     const blocked = new Set<string>();
     const check = async () => {

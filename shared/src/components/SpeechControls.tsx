@@ -21,6 +21,7 @@ export function SpeechControls({
   models,
   live,
   modelLoading,
+  catalogVerified,
   modelError,
   refreshModels,
   inputMode = 'remote',
@@ -32,6 +33,7 @@ export function SpeechControls({
   models: ChatModel[];
   live: boolean;
   modelLoading?: boolean;
+  catalogVerified?: boolean;
   modelError?: string | null;
   refreshModels?(): void;
   inputMode?: InterviewInputMode;
@@ -229,6 +231,7 @@ export function SpeechControls({
                 models={models}
                 onRequestModels={resolved ? undefined : useAuth.getState().ensure}
                 loading={modelLoading}
+                catalogVerified={catalogVerified}
                 error={modelError || authError}
                 onRefresh={live ? refreshModels : resolved ? undefined : useAuth.getState().ensure}
                 modelId={value.modelId}

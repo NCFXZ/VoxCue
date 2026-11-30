@@ -1,4 +1,5 @@
 import { registerKnowledgeIpc } from '../../../shared/electron/ipc/knowledge';
+import { requireWindowFrame } from '../../../shared/electron/ipc/handle';
 import { registerApiConnectionIpc } from '../../../shared/electron/ipc/apiConnections';
 import { registerUpdateIpc } from '../../../shared/electron/ipc/updates';
 import { registerAnnouncementIpc } from '../../../shared/electron/ipc/announcements';
@@ -14,6 +15,21 @@ import type { AIChatService, ChatCompletion } from '../../../shared/electron/bac
 import { emptyUsage } from '../../../shared/electron/contracts/chat';
 import { defaultShortcuts } from '../../../shared/electron/contracts/shortcuts';
 import { EventEmitter } from 'node:events';
+
+it('accepts appearance reads from the allowed windows’ main frames only', () => {
+  const window = () => ({ webContents: { mainFrame: {} } }) as Pick<Electron.BrowserWindow, 'webContents'>;
+  const login = window(), main = window(), interview = window(), shortcuts = window();
+  const allowed = [login, main, interview, shortcuts, null];
+  const read = (win: ReturnType<typeof window>, frame: unknown) =>
+    requireWindowFrame({ sender: win.webContents, senderFrame: frame } as Electron.IpcMainInvokeEvent, allowed);
+  for (const win of [login, main, interview, shortcuts]) {
+    expect(() => read(win, win.webContents.mainFrame)).not.toThrow();
+    expect(() => read(win, {})).toThrow('Unauthorized frame');
+    expect(() => read(win, null)).toThrow('Unauthorized frame');
+  }
+  const foreign = window();
+  expect(() => read(foreign, foreign.webContents.mainFrame)).toThrow('Unauthorized window');
+});
 
 const bridge = vi.hoisted(() => ({
   api: undefined as DesktopAPI | undefined,
@@ -92,6 +108,7 @@ describe('statistics IPC boundary', () => {
       interview = { mainFrame: {} };
     const telemetry = {
       usable: vi.fn(),
+      recordDetail: vi.fn(),
       activity: vi.fn(),
       manualQuestion: vi.fn(),
       saved: vi.fn(),
@@ -114,6 +131,12 @@ describe('statistics IPC boundary', () => {
     route(event(main), { type: 'feature', feature: 'history_view' });
     route(event(interview), { type: 'manual_question' });
     route(event(interview), { type: 'interview_saved', saved: true });
+    const selection = { type: 'speech_service_selection', target: 'speech_openai', action: 'enable' };
+    route(event(main), selection);
+    expect(telemetry.recordDetail).toHaveBeenCalledExactlyOnceWith({
+      type: 'service_configuration', target: 'speech_openai', action: 'enable', outcome: 'success',
+    });
+    expect(() => route(event(interview), selection)).toThrow('Main only');
     expect(telemetry.usable).toHaveBeenCalledOnce();
     expect(telemetry.activity).toHaveBeenCalledWith('history_view');
     expect(telemetry.manualQuestion).toHaveBeenCalledOnce();
@@ -128,6 +151,7 @@ describe('statistics IPC boundary', () => {
       'Interview only',
     );
     for (const signal of [
+      { ...selection, target: 'ai_server' }, { ...selection, action: 'validate' }, { ...selection, action: 'select' }, { ...selection, id: 'private' },
       { type: 'feature', feature: 'history_view', userId: 'spoofed' },
       { type: 'ready', text: 'private' },
       { type: 'feature', feature: 'private' },
@@ -1804,6 +1828,7 @@ const request = {
 const completion: ChatCompletion = { usage: null, sources: [], answerText: 'answer' };
 function setup(demo = false) {
   const sender = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() };
+  const interviewSender = { ...sender, mainFrame: {} };
   const event = { sender, senderFrame: sender.mainFrame };
   const chat = {
     models: vi.fn(async () => [{ id: 'test', label: 'Test', description: '' }]),
@@ -1822,10 +1847,13 @@ function setup(demo = false) {
     requireMain: (value) => {
       if (value.sender !== sender) throw new Error('Unauthorized window');
     },
+    requireLinkWindow: (value) => {
+      if (value.sender !== sender && value.sender !== interviewSender) throw Error('Unauthorized window');
+    },
   });
   const call = (channel: string, ...args: unknown[]) =>
     bridge.handlers.get(channel)!(event, ...args);
-  return { chat, openLink, accountUsage, lifecycle, call, sender };
+  return { chat, openLink, accountUsage, lifecycle, call, sender, interviewSender };
 }
 describe('聊天 IPC 与应用层边界', () => {
   it.each([false, true])('keeps Google suggestions paired with the current failed draft (replaced=%s)', async replaced => {
@@ -2027,6 +2055,20 @@ describe('聊天 IPC 与应用层边界', () => {
     expect(openLink).not.toHaveBeenCalled();
     await call('chat:open-link', 'https://example.test/source');
     expect(openLink).toHaveBeenCalledExactlyOnceWith('https://example.test/source');
+  });
+  it('面试浮窗的主 frame 可打开网页链接，其他聊天操作仍限准备窗口', async () => {
+    const { interviewSender, openLink } = setup();
+    const event = { sender: interviewSender, senderFrame: interviewSender.mainFrame };
+    const open = bridge.handlers.get('chat:open-link')!;
+    const url = 'https://example.test/interview';
+    await open(event, url);
+    await expect(open({ ...event, senderFrame: {} }, url)).rejects.toThrow('Unauthorized frame');
+    await expect(open({ ...event, senderFrame: undefined }, url)).rejects.toThrow('Unauthorized frame');
+    const other = { ...interviewSender, mainFrame: {} };
+    await expect(open({ sender: other, senderFrame: other.mainFrame }, url)).rejects.toThrow('Unauthorized window');
+    await expect(open(event, 'file:///private.txt')).rejects.toThrow('无效');
+    await expect(bridge.handlers.get('chat:send')!(event, request)).rejects.toThrow('Unauthorized window');
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
   });
 });
 

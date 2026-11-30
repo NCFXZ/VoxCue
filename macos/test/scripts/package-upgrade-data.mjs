@@ -25,7 +25,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 
 const targetVersion = workspace.platformRequire('./package.json').version;
-const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', targetVersion].includes(version);
+const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', targetVersion].includes(version);
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
   if (result.error || result.status !== 0)
@@ -121,6 +121,26 @@ async function checkIndex(page, document, version) {
   assert.equal(result.item.source.revision, result.revision);
   assert.ok(result.item.content.includes(marker));
   return result.revision;
+}
+
+async function checkPendingAttachment(page, name, text) {
+  const card = page.locator('.chat-attachment').filter({ hasText: name });
+  await card.waitFor();
+  const id = await card.getAttribute('data-motion-revision');
+  assert.ok(id, 'The restored draft must identify its attachment');
+  await waitForAsync(page, async ({ id, text }) => {
+    const read = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await read(indexedDB.open('voxcue-preparation-chats'));
+    try {
+      const file = await read(db.transaction('files').objectStore('files').get(id));
+      return file?.blob instanceof Blob && await file.blob.text() === text;
+    } finally {
+      db.close();
+    }
+  }, { id, text });
 }
 
 async function accountPartition(app, page, expected) {
@@ -247,11 +267,14 @@ export async function verifyPreviousVersionData({
 }) {
   await requireGuestIsolation();
   const currentProfile = usesCurrentProfile(fromVersion);
+  const hasPerLibraryIndex = ['1.3.5', '1.3.6'].includes(fromVersion);
   const previousZip = await verifiedUpgradeArchive(fromVersion);
   const original = `upgrademacoriginal ${fromVersion} original: 中文与 English remain byte-for-byte intact.\n`;
   const baseName = `${fromVersion} 覆盖升级资料`;
   const background = `${fromVersion} 合成简历：TypeScript 与接口校验。`;
   const documentName = `preserved-${fromVersion}.md`;
+  const attachmentName = 'upgrade-attachment.txt';
+  const attachmentText = `Synthetic chat attachment from ${fromVersion}: 原始附件。`;
   const directory = path.join(testRoot, `upgrade-from-${fromVersion}`);
   const install = path.join(directory, 'installed');
   const profile = path.join(directory, 'VoxCue');
@@ -410,6 +433,13 @@ export async function verifyPreviousVersionData({
         feed.close();
       }
     }
+    if (fromVersion === '1.3.6') {
+      const fileInput = old.getByLabel('添加聊天文件', { exact: true }).and(old.locator(':enabled'));
+      await fileInput.setInputFiles({
+        name: attachmentName, mimeType: 'text/plain', buffer: Buffer.from(attachmentText),
+      });
+      await checkPendingAttachment(old, attachmentName, attachmentText);
+    }
     await old.getByRole('button', { name: '个人信息', exact: true }).click();
     const panel = old.getByRole('complementary', { name: '个人信息', exact: true });
     await panel.getByLabel('姓名', { exact: true }).fill('Synthetic upgrade owner');
@@ -480,7 +510,7 @@ export async function verifyPreviousVersionData({
     assert.equal(Object.keys(before.bindings).length, currentProfile ? 10 : 9);
     const oldOriginal = before.documents[0];
     const oldRevision = await checkIndex(old, oldOriginal, fromVersion);
-    if (fromVersion === '1.3.5') {
+    if (hasPerLibraryIndex) {
       const state = await old.evaluate(() => window.desktop.updates({ op: 'set-auto-download', enabled: false }));
       assert.equal(state.autoDownload, false);
       await waitForAsync(old, async () => !['checking', 'downloading'].includes(
@@ -528,12 +558,13 @@ export async function verifyPreviousVersionData({
     }
     await replaceOwnedBundle(bundle, zip);
     let current = await launch(targetVersion);
+    if (fromVersion === '1.3.6') await checkPendingAttachment(current, attachmentName, attachmentText);
     await checkCachedOffer(current, targetVersion);
     const migrated = currentProfile
       ? before
       : { ...before, bindings: { ...before.bindings, 'toggle-shortcut-help': 'Control+Shift+/' } };
     const migratedRevision = await checkIndex(current, oldOriginal, targetVersion);
-    if (fromVersion === '1.3.5') {
+    if (hasPerLibraryIndex) {
       assert.equal(migratedRevision, oldRevision, 'The existing per-library index must retain its revision');
     } else {
       assert.notEqual(migratedRevision, oldRevision, 'The shared index must be rebuilt from its retained original');

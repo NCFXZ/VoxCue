@@ -10,6 +10,12 @@ function boundedId(id: ResponseId): ResponseId {
     : id;
 }
 
+function containsId(ids: ResponseId[], id: string) {
+  const key = boundedId(id);
+  return ids.some(stored => typeof stored === 'string' ? stored === id
+    : typeof key !== 'string' && stored.sha256 === key.sha256);
+}
+
 export class UsageLedger {
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
@@ -67,15 +73,18 @@ export class UsageLedger {
     this.queue = operation.catch(() => {});
     return operation;
   }
-  add(account: string, id: string, tokens: TokenUsage) {
+  add(account: string, id: string, tokens: TokenUsage, previousId?: string) {
     if (this.closed) return Promise.reject(Error('Usage ledger is closed'));
     const operation = this.queue.then(async () => {
       const record = await this.read(account);
-      const key = boundedId(id);
-      if (record.ids.some(stored => typeof stored === 'string' ? stored === id
-        : typeof key !== 'string' && stored.sha256 === key.sha256)) {
+      if (containsId(record.ids, id)) {
         if (record.ids.some(stored => typeof stored === 'string' && stored.length > 200))
           await this.write(account, record.usage, record.ids);
+        return;
+      }
+      if (previousId && containsId(record.ids, previousId)) {
+        // Earlier Copilot versions stored the SDK event ID when the completion ID was absent.
+        await this.write(account, record.usage, [...record.ids, id]);
         return;
       }
       const usage: AppUsage = {
@@ -85,7 +94,7 @@ export class UsageLedger {
         requests: record.usage.requests + 1,
         updatedAt: Date.now(),
       };
-      await this.write(account, usage, [...record.ids, key]);
+      await this.write(account, usage, [...record.ids, id]);
     });
     this.queue = operation.catch(() => {});
     return operation;

@@ -13,6 +13,15 @@ vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (args[1] === disk.target) {
+        await new Promise<void>((resolve) => {
+          disk.release = resolve;
+          disk.entered?.();
+        });
+      }
+      return actual.rename(...args);
+    },
     mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
       if (args[0] === disk.target) {
         await new Promise<void>((resolve) => {
@@ -27,6 +36,10 @@ vi.mock('node:fs/promises', async (original) => {
 import { InterviewImageStore } from '../../electron/backend/interview/images';
 import { UsageLedger } from '../../electron/backend/chat/usage';
 import { eraseLocalAccount } from '../../electron/backend/accountErasure';
+import { atomicFile } from '../../electron/backend/atomicFile';
+import { eraseOwnerDeviceData } from '../../electron/backend/cloud/eraseOwnerDeviceData';
+import { deferredOwnerRef } from '../../electron/backend/telemetry/identity';
+import { telemetryDetailQueueFile } from '../../electron/backend/telemetry/queue';
 
 const roots: string[] = [];
 const work: Promise<unknown>[] = [];
@@ -36,6 +49,28 @@ afterEach(async () => {
   disk.entered = disk.release = undefined;
   await Promise.allSettled(work.splice(0));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+it('retires an in-flight queue rename before erasing its owner from the published snapshot', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'voxcue-queue-publisher-'));
+  roots.push(root);
+  const installationId = randomUUID(), a = randomUUID(), b = randomUUID();
+  const origin = 'https://accounts.example.test', queue = path.join(root, telemetryDetailQueueFile);
+  const events = [a, b].map(owner => ({ accountMode: 'account', installationId, identityRef: deferredOwnerRef(origin, installationId, owner) }));
+  const blocked = new Promise<void>(resolve => { disk.entered = resolve; });
+  disk.target = queue;
+  const writing = atomicFile(queue, JSON.stringify({ schemaVersion: 3, events }));
+  work.push(writing);
+  await blocked;
+  const erasing = eraseOwnerDeviceData(root, origin, a);
+  work.push(erasing);
+  const result = await Promise.race([erasing.then(() => 'erased'), new Promise(resolve => setTimeout(() => resolve('pending'), 30))]);
+  expect(result).toBe('pending');
+  disk.target = '';
+  disk.release!();
+  await Promise.all([writing, erasing]);
+  expect(JSON.parse(await readFile(queue, 'utf8')).events).toEqual([events[1]]);
+  expect(await readdir(root)).toEqual([telemetryDetailQueueFile]);
 });
 
 it.each(['image', 'usage'])('账号清理等待 %s 的在途写入退休，并拒绝后续写入', async (kind) => {

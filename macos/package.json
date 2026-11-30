@@ -1,15 +1,15 @@
 {
   "name": "voxcue",
   "productName": "VoxCue",
-  "version": "1.3.6",
+  "version": "1.5.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "VoxCue cross-platform desktop interview preparation assistant",
   "main": "dist-electron/shared/electron/main.js",
   "scripts": {
     "dev": "node scripts/launch.mjs --dev",
-    "dev:web": "pnpm build:symbols && vite --config ../shared/vite.config.mjs --host 127.0.0.1",
-    "build:shared": "pnpm build:symbols && tsc --noEmit && node ../shared/scripts/build-electron.mjs && vite build --config ../shared/vite.config.mjs",
+    "dev:web": "vite --config ../shared/vite.config.mjs --host 127.0.0.1",
+    "build:shared": "tsc --noEmit && node ../shared/scripts/build-electron.mjs && vite build --config ../shared/vite.config.mjs",
     "start": "node scripts/launch.mjs",
     "test": "vitest run --config ../shared/vitest.config.mjs",
     "format": "node ../shared/scripts/format.mjs",
@@ -63,7 +63,6 @@
     "test:updates:native": "node test/scripts/updates-native-smoke.mjs",
     "test:package": "node test/scripts/package-guest-smoke.mjs",
     "build:qwen": "node scripts/build-qwen.mjs",
-    "build:symbols": "node scripts/build-symbols.mjs",
     "test:icons": "node test/scripts/icons-smoke.mjs"
   },
   "dependencies": {

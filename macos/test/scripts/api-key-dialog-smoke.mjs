@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -7,17 +6,13 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import { closeUiApp, enterPrimaryUiAccount, focusUiWindow, installUiAccount } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { requireUnlockedDesktop } from './desktop-session.mjs';
+import { buildSecureInputFixture } from './secure-input-fixture.mjs';
 
 // Real React dialog, IPC and AppKit editor; only account, credential storage and
 // provider HTTP are the existing explicit offline fixtures. An explicit input
 // port opts into SecureInput only; ordinary GUI fixtures still disable all
 // production native/credential ports. No Keychain is used.
 requireUnlockedDesktop();
-const probe = path.join(testRoot, 'secure-input-probe.node');
-execFileSync('/usr/bin/xcrun', ['clang++', '-std=c++17', '-fobjc-arc', '-DNAPI_VERSION=8', '-bundle',
-  '-undefined', 'dynamic_lookup', '-arch', 'arm64', '-mmacosx-version-min=14.2',
-  '-I', path.join(workspace.platformRoot, '.cache/node-api-headers'),
-  path.join(workspace.platformRoot, 'test/fixtures/secure-input-probe.mm'), '-framework', 'AppKit', '-o', probe]);
 const entry = path.join(testRoot, 'api-key-dialog.cjs');
 await writeFile(entry, `
 const {app, BrowserWindow} = require('electron');
@@ -26,8 +21,29 @@ app.setAppPath(root);
 const ipc = require(root + '/dist-electron/shared/electron/ipc/apiConnections.js');
 const register = ipc.registerApiConnectionIpc;
 require(${JSON.stringify(fileURLToPath(new URL('../../../shared/test/fixtures/api-interactive-preview.cjs', import.meta.url)))}).install(root, app.getPath('userData'));
-const input = require(root + '/dist-electron/macos/electron/apiKeyPrompt.js');
+${buildSecureInputFixture()}
 const {apiProviders} = require(root + '/dist-electron/shared/electron/contracts/apiConnections.js');
+const {speechApiProviders} = require(root + '/dist-electron/shared/electron/contracts/speechApi.js');
+const load = name => require(root + '/dist-electron/shared/electron/backend/' + name + '.js');
+const verify = async (key, fields = {}) => {
+  if (key !== 'synthetic-api-key') throw Error('Unexpected synthetic input');
+  if (globalThis.verification) throw Error('Overlapping synthetic verifications');
+  await new Promise(resolve => { globalThis.verification = { fields, resolve }; });
+  globalThis.verification = undefined;
+  return [{id:'synthetic-model'}];
+};
+const service = load('api/service'), original = service.createApiChatService;
+service.createApiChatService = (provider, access, ledger) => {
+  const instance = original(provider, access, ledger), models = instance.models.bind(instance);
+  instance.models = async (...args) => {
+    const {key} = await access();
+    return key === 'synthetic-api-key' ? verify(key) : models(...args);
+  };
+  return instance;
+};
+load('selfHosted/service').verifyServerModels = access => verify(access.token, access.config);
+load('speech/remote').verifyRemoteSpeech = access => verify(access.token, { name:access.name, url:access.url, model:access.model });
+load('selfHosted/store').SelfHostedServerStore.prototype.save = async () => require('node:crypto').randomUUID();
 const owner = () => {
   const windows = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed() &&
     new URL(win.webContents.getURL()).hash === '');
@@ -38,12 +54,18 @@ const owner = () => {
 // Bind this explicit offline input fixture to the real AppKit implementation;
 // keep production IPC checks and every credential-helper guard unchanged.
 ipc.registerApiConnectionIpc = ports => register({...ports,
-  prompt(provider, signal, field, tab) {
-    return input.promptApiKey(owner(), apiProviders[provider].name, 'zh-CN', signal, field, tab);
+  prompt(provider, ...args) {
+    return input.promptApiKey(owner(), apiProviders[provider].name, 'zh-CN', ...args);
+  },
+  promptSpeechKey(provider, ...args) {
+    return input.promptApiKey(owner(), speechApiProviders[provider].name, 'zh-CN', ...args);
+  },
+  promptToken(...args) {
+    return input.promptApiKey(owner(), '访问令牌', 'zh-CN', ...args);
   },
   control(command) { input.controlApiKey(owner(), command); },
 });
-globalThis.secureInputProbe = require(${JSON.stringify(probe)}).probe;
+globalThis.secureInputProbe = secureInputProbe;
 require(root + '/dist-electron/shared/electron/main.js');
 `);
 const app = await electron.launch({ args: [entry], env: { ...process.env, VOXCUE_ACCOUNT_API: '', VITE_DEV_SERVER_URL: '' } });
@@ -51,8 +73,11 @@ let nativeOutput = '';
 app.process().stderr.on('data', chunk => { nativeOutput = (nativeOutput + chunk.toString()).slice(-8000); });
 try {
   console.log('[api-key-dialog] account fixture');
+  const login = await app.firstWindow();
+  login.setDefaultTimeout(15000);
   await installUiAccount(app);
-  const page = await enterPrimaryUiAccount(app, await app.firstWindow());
+  const page = await enterPrimaryUiAccount(app, login);
+  page.setDefaultTimeout(15000);
   await focusUiWindow(app, page);
   await page.getByRole('button', { name: '用户菜单', exact: true }).click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
@@ -62,10 +87,18 @@ try {
   const row = settings.getByRole('group', { name: 'OpenAI API', exact: true });
   const disclosure = row.locator('.api-service-disclosure');
   if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
-  const label = 'OpenAI API 密钥';
+  let label = 'OpenAI API 密钥';
   const state = () => app.evaluate((_, label) => JSON.parse(globalThis.secureInputProbe('geometry', label)), label);
   const nativeCommand = action => app.evaluate((_, { action, label }) => globalThis.secureInputProbe(action, label), { action, label });
   const window = await app.browserWindow(page);
+  const waitFor = async (condition, description) => {
+    const end = Date.now() + 5000;
+    while (!(await condition())) {
+      if (Date.now() >= end) throw Error(description);
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+  };
+  const focused = locator => locator.evaluate(node => document.activeElement === node);
   const assertGeometry = async (dialog, dark) => {
     const slot = await dialog.locator('[data-api-key-field]').boundingBox();
     const zoom = await window.evaluate(win => win.webContents.getZoomFactor());
@@ -77,10 +110,15 @@ try {
     assert.ok(Math.abs(field.width - Math.round(slot.width) * zoom) < 1 / 64, JSON.stringify({ slot, zoom, field }));
     assert.ok(Math.abs(field.y + field.height / 2 - (Math.round(slot.y) + Math.round(slot.height) / 2) * zoom) < 1, JSON.stringify({ slot, zoom, field }));
     assert.equal(field.font, 14 * zoom);
+    const foreground = await dialog.locator('.api-key-input-frame').evaluate(node =>
+      getComputedStyle(node).color.match(/\d+/g).slice(0, 3).reduce((rgb, n) => rgb * 256 + Number(n), 0));
+    assert.equal(field.foreground, foreground);
+    assert.equal(field.transparent, true);
     assert.ok(field.backingScale > 0);
     return field;
   };
   for (const dark of [false, true]) {
+    console.log('[api-key-dialog] theme', dark ? 'dark' : 'light');
     await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), dark);
     await row.getByRole('button', { name: '更换密钥', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '更换 API 密钥', exact: true });
@@ -123,6 +161,74 @@ try {
     await dialog.waitFor({ state: 'hidden' });
     assert.equal((await state()).state, 'closed');
   }
+  // Exercise native Enter through the actual configure IPC for all four callers.
+  // Hold only provider verification so the locked React form can be observed.
+  const category = name => settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name, exact: true });
+  for (const mode of ['api', 'model', 'speech', 'speech-api']) {
+    console.log('[api-key-dialog] submission', mode);
+    const server = mode === 'model' || mode === 'speech';
+    await category(mode.startsWith('speech') ? '语音服务' : 'AI 服务').click();
+    await settings.getByRole('radio', { name: server ? '自建服务器' : 'API 密钥', exact: true }).click();
+    if (server) await settings.getByRole('button', { name: '添加', exact: true }).click();
+    else {
+      if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
+      await row.getByRole('button', { name: '更换密钥', exact: true }).click();
+    }
+    label = server ? '访问令牌 API 密钥' : 'OpenAI API 密钥';
+    const title = server ? (mode === 'model' ? '添加自建服务器' : '添加语音服务器') : '更换 API 密钥';
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    const slot = dialog.locator('[data-api-key-field]');
+    await waitFor(async () => (await state()).state === 'masked', 'Native editor failed to open for ' + mode);
+    const name = dialog.getByLabel('名称', { exact: true });
+    const address = dialog.getByLabel('服务地址', { exact: true });
+    const model = dialog.getByLabel('模型（可选）', { exact: true });
+    const serverName = '合成服务器 ' + mode;
+    const url = 'http://127.0.0.1:1/v1';
+    if (server) {
+      assert.equal(await focused(name), true);
+      assert.equal((await state()).focused, false);
+      await name.fill(serverName);
+      if (mode === 'speech') await dialog.getByRole('radio', { name: '按句上传', exact: true }).click();
+      await model.fill('synthetic-model');
+      await address.fill(url);
+      // A native focus change (without moving DOM focus first) must transfer
+      // Chromium's logical focus before the first character is typed.
+      await nativeCommand('focus');
+    }
+    await waitFor(async () => (await state()).focused && await focused(slot), 'Missing request-scoped native focus for ' + mode);
+    await nativeCommand('backtab');
+    const previous = server ? address : dialog.locator('.dialog-close-button');
+    await waitFor(() => focused(previous), 'Shift+Tab did not return to previous control for ' + mode);
+    await page.keyboard.press('Tab');
+    await waitFor(async () => (await state()).focused, 'Tab did not enter the AppKit field for ' + mode);
+    await nativeCommand('tab');
+    const reveal = dialog.getByRole('button', { name: server ? '显示令牌' : '显示密钥', exact: true });
+    await waitFor(() => focused(reveal), 'Tab did not reach reveal button for ' + mode);
+    await page.keyboard.press('Shift+Tab');
+    await waitFor(async () => (await state()).focused, 'Shift+Tab did not enter the AppKit field for ' + mode);
+    await nativeCommand('type');
+    await nativeCommand('enter');
+    const saving = dialog.getByRole('button', { name: '正在验证…', exact: true });
+    await saving.waitFor();
+    assert.equal(await saving.isDisabled(), true);
+    assert.equal((await state()).state, 'closed');
+    await waitFor(() => app.evaluate(() => !!globalThis.verification), 'Synthetic verification did not start for ' + mode);
+    if (server) {
+      for (const field of [name, address, model]) assert.equal(await field.isDisabled(), true);
+      const fields = await app.evaluate(() => globalThis.verification.fields);
+      assert.deepEqual([fields.name, fields.url, fields.model], [serverName, url, 'synthetic-model']);
+    }
+    await app.evaluate(() => globalThis.verification.resolve());
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  await category('AI 服务').click();
+  await settings.getByRole('radio', { name: 'API 密钥', exact: true }).click();
+  if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
+  await row.getByRole('button', { name: '更换密钥', exact: true }).click();
+  await waitFor(async () => (await state()).focused, 'Native editor failed to focus after previous prompt');
+  await nativeCommand('escape');
+  await page.getByRole('dialog', { name: '更换 API 密钥', exact: true }).waitFor({ state: 'hidden' });
+  assert.equal((await state()).state, 'closed');
   await row.getByRole('button', { name: /^移除密钥/ }).click();
   await row.getByRole('button', { name: /^确认/ }).click();
   await row.getByRole('button', { name: '添加密钥', exact: true }).click();
@@ -167,7 +273,7 @@ try {
     }
   }, { label, baseline });
   assert.deepEqual(retired, { ...baseline, field: 'closed' }, 'The same native owner survives while its actual field and prompt listeners are released');
-  console.log('PASS real API key dialog entry, AppKit geometry/theme, reveal/mask, zoom, replacement/addition, cancellation and renderer-crash field/listener cleanup; renderer contains no key.');
+  console.log('PASS four real dialogs: AppKit initial and bidirectional focus, Enter and locked submission, Escape, geometry/theme, reveal/mask, zoom and renderer-crash cleanup.');
 } catch (error) {
   console.error('[api-key-dialog] owned native diagnostics:', nativeOutput);
   for (const page of app.windows()) {

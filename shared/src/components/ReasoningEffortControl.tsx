@@ -4,6 +4,7 @@ import { isApiProvider } from '../../electron/contracts/apiConnections';
 import { t } from '../i18n';
 import {
   effortLabels,
+  missingModelLabel,
   resolveReasoningEffort,
   supportedReasoningEfforts,
 } from '../services/chatOptions';
@@ -20,6 +21,7 @@ interface ModelProps {
   effort: ReasoningEffort | 'auto';
   onEffortChange(value: ReasoningEffort | 'auto'): void;
   loading?: boolean;
+  catalogVerified?: boolean;
   error?: string | null;
   onRefresh?(): void;
   onRequestModels?(): Promise<void>;
@@ -71,7 +73,8 @@ export function ModelReasoningControl(selection: ModelProps) {
   const loading = selection.loading || requestingModels;
   const modelLabel =
     model?.label ??
-    t(loading ? '加载模型…' : selection.onRequestModels ? '选择模型' : '模型不可用');
+    t(missingModelLabel(!!loading, selection.catalogVerified ?? (selection.models.length > 0),
+      !!selection.onRequestModels && !selection.error));
   const blocked =
     selection.disabled ||
     (!requestingModels &&
@@ -397,7 +400,7 @@ export function ModelReasoningControl(selection: ModelProps) {
           // The scrollable catalog fits the initial side, even when only its footer fits there.
           setSide(anchor && anchor.top - (bounds?.top ?? 0) < (bounds?.bottom ?? window.innerHeight) - anchor.bottom
             ? 'bottom' : 'top');
-          setPanel(selection.onRequestModels ? 'models' : 'effort');
+          setPanel(selection.onRequestModels || !model ? 'models' : 'effort');
           if (selection.onRequestModels) {
             setRequestingModels(true);
             void selection.onRequestModels().finally(() => setRequestingModels(false));

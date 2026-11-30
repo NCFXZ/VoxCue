@@ -1,4 +1,5 @@
 import type { UpdateState } from '../../contracts/updates';
+import { updateTargetVersion, type CaptureOperations, type UpdateCheckSource, type UpdateDownloadMethod } from '../../contracts/telemetryOperations';
 
 // Only the native adapter owns electron-updater, release URLs and downloaded paths.
 type UpdateDriverEvent =
@@ -14,8 +15,10 @@ export interface UpdateDriver {
   restoreDownloadedUpdate?(signal?: AbortSignal): Promise<boolean>;
   isAutomaticDownloadAllowed?(): boolean;
   lastCheckedAt?(): number | null;
-  downloadUpdate(signal?: AbortSignal): Promise<unknown>;
-  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void | Promise<void>;
+  lastCheckSource?(): UpdateCheckSource;
+  downloadUpdate(signal?: AbortSignal, reportMethod?: (method: UpdateDownloadMethod) => void): Promise<unknown>;
+  reportsInstallHandoff?: boolean;
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean, handedOff?: () => void): void | Promise<void>;
   dispose?(): void | Promise<void>;
 }
 
@@ -32,12 +35,15 @@ export class UpdateService {
   private checkJob?: Promise<UpdateState>;
   private downloadController?: AbortController;
   private downloadJob?: Promise<UpdateState>;
+  private downloadVerified = false;
   private disposeJob?: Promise<void>;
   private cleanupFailed = false;
+  private installResult?: (outcome: 'cancelled' | 'failure' | 'handed_off') => void;
 
   constructor(
     private readonly options: {
       currentVersion: string;
+      captureOperations?: CaptureOperations;
       autoDownload?: boolean;
       saveAutoDownload?(enabled: boolean): void;
       driver?: UpdateDriver;
@@ -102,12 +108,16 @@ export class UpdateService {
         this.change({ progress: Math.max(0, Math.min(100, progress.percent)) });
     });
     this.listen('update-downloaded', () => {
-      if (this.value.phase === 'downloading' && !this.downloadController?.signal.aborted)
+      if (this.value.phase === 'downloading' && !this.downloadController?.signal.aborted) {
+        this.downloadVerified = true;
         this.change({ phase: 'downloaded', progress: 100, error: null });
+      }
     });
     this.listen('download-invalidated', () => {
-      if (this.value.phase === 'installing')
+      if (this.value.phase === 'installing') {
+        this.installResult?.('failure');
         this.change({ phase: 'available', progress: null, error: '更新下载或校验失败，请重试下载。' });
+      }
     });
     this.listen('error', () => {
       if (this.value.phase === 'downloading' && this.downloadController?.signal.aborted) return;
@@ -172,6 +182,7 @@ export class UpdateService {
   }
 
   private fail(phase: string) {
+    if (phase === 'installing') this.installResult?.('failure');
     this.change({
       phase: phase === 'installing' ? 'downloaded' : 'error',
       error:
@@ -200,10 +211,13 @@ export class UpdateService {
     )
       return Promise.resolve(this.state());
     const controller = new AbortController();
+    const scope = this.options.captureOperations?.();
     this.checkController = controller;
     this.change({ phase: 'checking', error: null, progress: null });
     this.checkJob = (async () => {
       let restoring = false;
+      let checked = false;
+      let targetVersion: string | undefined;
       try {
         const result = await this.options.driver!.checkForUpdates(force);
         if (this.disposed) {
@@ -214,6 +228,8 @@ export class UpdateService {
           }
         } else this.cancellation = result?.cancellationToken;
         if (!this.disposed && this.value.phase === 'checking') this.fail('checking');
+        checked = !this.disposed && ['idle', 'available'].includes(this.value.phase);
+        if (checked && this.value.phase === 'available') targetVersion = updateTargetVersion(this.value.availableVersion);
         if (
           !this.disposed &&
           this.value.phase === 'available' &&
@@ -221,10 +237,17 @@ export class UpdateService {
         ) {
           restoring = true;
           const restored = await this.options.driver!.restoreDownloadedUpdate(controller.signal);
-          if (!this.disposed && !controller.signal.aborted && restored)
+          if (!this.disposed && !controller.signal.aborted && restored) {
             this.change({ phase: 'downloaded', progress: 100, error: null });
+            scope?.record({ type: 'update_operation', action: 'download', method: 'cached', outcome: 'success' });
+            if (targetVersion) scope?.record({ type: 'update_delivery', stage: 'download', method: 'cached', result: 'success', targetVersion });
+          }
         }
       } catch (error) {
+        if (restoring && targetVersion) scope?.record({ type: 'update_delivery', stage: 'download', method: 'cached',
+          result: controller.signal.aborted ? 'cancelled' : 'failure', targetVersion });
+        if (restoring) scope?.record({ type: 'update_operation', action: 'download', method: 'cached',
+          outcome: controller.signal.aborted ? 'cancelled' : 'failure' });
         if (this.disposed) {
           if (restoring && !isCancellation(error)) this.cleanupFailed = true;
         } else if (
@@ -233,6 +256,13 @@ export class UpdateService {
         ) {
           this.fail(restoring ? 'downloading' : 'checking');
         }
+      } finally {
+        const source = this.options.driver!.lastCheckSource?.() ?? 'unknown';
+        if (targetVersion) scope?.record({ type: 'update_delivery', stage: 'check', result: 'available', source, targetVersion });
+        else if (!checked || this.value.phase === 'idle') scope?.record({ type: 'update_delivery', stage: 'check',
+          result: checked ? 'up_to_date' : controller.signal.aborted ? 'cancelled' : 'failure', source });
+        scope?.record({ type: 'update_operation', action: 'check',
+          outcome: checked ? 'success' : controller.signal.aborted ? 'cancelled' : 'failure' });
       }
     })()
       .finally(() => {
@@ -264,11 +294,15 @@ export class UpdateService {
     )
       return Promise.resolve(this.state());
     const controller = new AbortController();
+    const scope = this.options.captureOperations?.();
+    let method: UpdateDownloadMethod = 'unknown';
+    const targetVersion = updateTargetVersion(this.value.availableVersion);
     this.downloadController = controller;
+    this.downloadVerified = false;
     this.change({ phase: 'downloading', progress: 0, error: null });
     this.downloadJob = (async () => {
       try {
-        await this.options.driver!.downloadUpdate(controller.signal);
+        await this.options.driver!.downloadUpdate(controller.signal, value => { method = value; });
         if (!this.disposed && !controller.signal.aborted && this.value.phase === 'downloading')
           this.fail('downloading');
       } catch (error) {
@@ -284,6 +318,9 @@ export class UpdateService {
         this.change({ phase: 'available', progress: null, error: null });
       return this.state();
     })().finally(() => {
+      const outcome = this.downloadVerified ? 'success' : controller.signal.aborted ? 'cancelled' : 'failure';
+      scope?.record({ type: 'update_operation', action: 'download', method, outcome });
+      if (targetVersion) scope?.record({ type: 'update_delivery', stage: 'download', method, result: outcome, targetVersion });
       this.downloadController = undefined;
       this.downloadJob = undefined;
     });
@@ -302,19 +339,35 @@ export class UpdateService {
       this.change({ error: '面试进行中，请结束面试后重启并更新。' });
       return this.state();
     }
+    const scope = this.options.captureOperations?.();
+    const targetVersion = updateTargetVersion(this.value.availableVersion);
+    const finish = (outcome: 'cancelled' | 'failure' | 'handed_off') => {
+      if (this.installResult !== finish) return;
+      this.installResult = undefined;
+      scope?.record({ type: 'update_operation', action: 'install', outcome });
+      if (targetVersion) scope?.record({ type: 'update_delivery', stage: 'install', result: outcome, targetVersion });
+    };
+    this.installResult = finish;
     this.change({ phase: 'installing', error: null });
     try {
       const ready = await this.options.prepareInstall();
       if (this.disposed) return this.state();
       if (this.options.isInterviewActive()) {
+        finish('cancelled');
         this.change({ phase: 'downloaded', error: '面试进行中，请结束面试后重启并更新。' });
       } else if (!ready) {
+        finish('cancelled');
         this.change({ phase: 'downloaded' });
       } else {
-        await this.options.driver.quitAndInstall(false, true);
+        if (this.options.driver.reportsInstallHandoff) {
+          await this.options.driver.quitAndInstall(false, true, () => finish('handed_off'));
+        } else {
+          await this.options.driver.quitAndInstall(false, true);
+          finish('handed_off');
+        }
       }
     } catch {
-      if (this.state().phase === 'installing') this.fail('installing');
+      if (this.installResult === finish && this.state().phase === 'installing') this.fail('installing');
     }
     return this.state();
   }
@@ -322,6 +375,7 @@ export class UpdateService {
   dispose(): Promise<void> {
     if (this.disposeJob) return this.disposeJob;
     this.disposed = true;
+    this.installResult?.('cancelled');
     this.checkController?.abort();
     this.downloadController?.abort();
     try {

@@ -168,8 +168,28 @@ it('opens server dialogs with the name field first and concise bilingual protoco
     const html = renderToStaticMarkup(<SelfHostedServerDialog kind="speech" onFinish={vi.fn()} />);
     expect(html).toMatch(/<input[^>]*data-autofocus=""/);
     expect(html).toContain(language === 'zh-CN' ? '通过 FunASR 接口实时转写。' : 'Transcribes speech in real time through a FunASR API.');
-    expect(html).toContain(language === 'zh-CN' ? 'placeholder="ws://主机:10095"' : 'placeholder="ws://host:10095"');
+    expect(html).toContain(language === 'zh-CN' ? 'placeholder="wss://主机:10095"' : 'placeholder="wss://host:10095"');
     expect(html).not.toContain('边说边出字');
+  }
+});
+
+it.each(['zh-CN', 'en'] as const)('shows the protocol-specific transport warning in the speech server form in %s', language => {
+  useGeneralSettings.setState({ language });
+  const ws = language === 'zh-CN' ? '当前 WebSocket 连接未加密，音频将以明文传输'
+    : 'This WebSocket connection is unencrypted. Audio will be sent in plaintext.';
+  const http = language === 'zh-CN' ? '未使用 HTTPS，同一网络中的他人可能看到内容。'
+    : 'Not using HTTPS. Others on the same network may see the content.';
+  for (const [protocol, url, warning] of [
+    ['streaming', 'ws://speech.example.test:10095', ws],
+    ['sentence', 'http://speech.example.test/v1', http],
+    ['streaming', 'wss://speech.example.test', null],
+    ['sentence', 'https://speech.example.test/v1', null],
+    ['streaming', 'ws://127.0.0.1:10095', null],
+  ] as const) {
+    const server = { id: 'fixture', kind: 'speech' as const, name: 'Test speech', hasToken: false, protocol, url };
+    const html = renderToStaticMarkup(<SelfHostedServerDialog kind="speech" server={server} onFinish={vi.fn()} />);
+    const alerts = [...html.matchAll(/<p\b[^>]*role="alert"[^>]*>[\s\S]*?<span>([^<]+)<\/span>\s*<\/p>/g)];
+    expect(alerts.map(match => match[1]), url).toEqual(warning ? [warning] : []);
   }
 });
 

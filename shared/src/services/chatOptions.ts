@@ -30,6 +30,11 @@ export const effortLabels: Record<ReasoningEffort | 'auto', string> = {
   xhigh: '极高',
   max: '最高',
 };
+export function missingModelLabel(loading: boolean, catalogVerified: boolean, canRequest = false) {
+  if (loading) return '加载模型…';
+  if (canRequest) return '选择模型';
+  return catalogVerified ? '模型不可用' : '暂时无法验证模型';
+}
 export function supportedReasoningEfforts(model?: ChatModel): ReasoningEffort[] {
   return reasoningEfforts.filter((effort) => model?.reasoningEfforts?.includes(effort));
 }

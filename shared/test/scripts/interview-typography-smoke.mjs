@@ -1,4 +1,4 @@
-import { assertSystemSymbol } from './assert-system-symbol.mjs';
+import { assertUiIcon } from './assert-ui-icon.mjs';
 import { connectUiAccount, waitForRestoredMainWindow } from './install-ui-account.mjs';
 import { assertPlainProviderLogo } from './assert-provider-logo.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
@@ -232,7 +232,7 @@ try {
   const settings = page.getByRole('region', { name: '显示设置', exact: true });
   const previewProtection = settings.getByRole('img', { name: '截图保护已开启', exact: true });
   await previewProtection.waitFor();
-  if (process.platform === 'darwin') await assertSystemSymbol(previewProtection, 'EyeOff', 'eye.slash', 16);
+  await assertUiIcon(previewProtection, 'EyeOff24Regular', 16);
   const background = settings.getByRole('region', { name: '预览背景，可上下滚动', exact: true });
   await background.scrollIntoViewIfNeeded();
   const hint = await background.evaluate(async (node) => {

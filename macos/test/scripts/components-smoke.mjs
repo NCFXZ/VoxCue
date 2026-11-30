@@ -1,3 +1,4 @@
+import { assertUiIcon } from '../../../shared/test/scripts/assert-ui-icon.mjs';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import workspace from '../../../shared/scripts/workspace.mjs';
 import { requireGuestIsolation } from './guest-isolation.mjs';
@@ -62,10 +63,8 @@ assert.equal(
   true,
 );
 const entries = asar.listPackage(path.join(resources, 'app.asar'));
-assert.ok(
-  entries.includes('/public/sf-symbols/Settings.png'),
-  'Mac SF Symbols must ship with the shared controls',
-);
+assert.ok(entries.includes('/public/voxcue.icns'));
+assert.ok(!entries.some(name => name.startsWith('/public/sf-symbols/')));
 assert.ok(!entries.some((name) => /node_modules\/onnxruntime-web(?:\/|$)/.test(name)));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/copilot/runtime.js'));
 assert.ok(entries.includes('/node_modules/@github/copilot-sdk/dist/cjs/index.js'));
@@ -185,6 +184,7 @@ try {
     .getByRole('button', { name: 'AI 服务', exact: true })
     .click();
   await aiSettings.getByRole('heading', { name: 'AI 服务', exact: true }).waitFor();
+  await assertUiIcon(aiSettings.getByRole('button', { name: '关闭设置', exact: true }), 'Dismiss24Regular', 16);
   await page.waitForFunction(() => !document.documentElement.dataset.viewDirection);
   assert.equal(await aiSettings.locator('.ai-service-label img.service-brand-icon').count(), 2);
   for (const [provider, actions] of [

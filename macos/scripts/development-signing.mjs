@@ -22,10 +22,30 @@ function run(command, args, secrets = [], options = {}) {
   if (result.error || result.status) {
     let message = result.error?.message ?? result.stderr ?? '';
     for (const secret of secrets) message = message.replaceAll(secret, '[redacted]');
-    // Do not include argv: security's password arguments must never reach logs.
     throw Error(`${path.basename(command)} failed: ${message.trim()}`);
   }
   return result.stdout;
+}
+
+// Apple security reads one command from this anonymous pipe and returns its status at EOF.
+// No shell, process argument, terminal history or diagnostic contains the password.
+export function runSigningKeychain(operation, args, execute = spawnSync) {
+  if (!['unlock-keychain', 'create-keychain', 'import', 'set-key-partition-list'].includes(operation) ||
+      args.some(arg => typeof arg !== 'string' || /[\0\r\n]/.test(arg)))
+    throw Error('Invalid signing Keychain command.');
+  const input = Buffer.from([operation, ...args]
+    .map(arg => '"' + arg.replace(/["\\]/g, '\\$&') + '"').join(' ') + '\n');
+  try {
+    // security's interactive input buffer is 4096 bytes including its terminator.
+    if (input.length >= 4096) throw Error('Signing Keychain command is too long.');
+    const result = execute('/usr/bin/security', ['-iq'], {
+      input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 30000,
+    });
+    if (result.error || result.status !== 0)
+      throw Error('Signing Keychain ' + operation + ' failed (status ' + (result.status ?? 'unavailable') + ').');
+  } finally {
+    input.fill(0);
+  }
 }
 
 async function certificateRecord() {
@@ -93,7 +113,7 @@ export async function loadDevelopmentSigning() {
   for (const file of [keychain, passwordFile]) await privatePath(file);
   const password = await readPrivateFile(passwordFile);
   if (!/^[a-f0-9]{64}$/.test(password)) throw Error('Invalid development keychain password file.');
-  run('/usr/bin/security', ['unlock-keychain', '-p', password, keychain], [password]);
+  runSigningKeychain('unlock-keychain', ['-p', password, keychain]);
   const identities = run('/usr/bin/security', ['find-identity', '-p', 'codesigning', keychain]);
   if (!identities.includes(signing.sha1))
     throw Error('The pinned development private key is missing.');
@@ -186,41 +206,15 @@ subjectKeyIdentifier = hash
       [password],
       { input: password + '\n' },
     );
-    run('/usr/bin/security', ['create-keychain', '-p', password, keychain], [password]);
+    runSigningKeychain('create-keychain', ['-p', password, keychain]);
     await chmod(keychain, 0o600);
-    run(
-      '/usr/bin/security',
-      [
-        'import',
-        archive,
-        '-k',
-        keychain,
-        '-f',
-        'pkcs12',
-        '-P',
-        password,
-        '-x',
-        '-T',
-        '/usr/bin/codesign',
-      ],
-      [password],
-    );
+    runSigningKeychain('import', [
+      archive, '-k', keychain, '-f', 'pkcs12', '-P', password, '-x', '-T', '/usr/bin/codesign',
+    ]);
     // Restrict private-key use to Apple's signing tools in this dedicated keychain.
-    run(
-      '/usr/bin/security',
-      [
-        'set-key-partition-list',
-        '-S',
-        'apple-tool:',
-        '-s',
-        '-t',
-        'private',
-        '-k',
-        password,
-        keychain,
-      ],
-      [password],
-    );
+    runSigningKeychain('set-key-partition-list', [
+      '-S', 'apple-tool:', '-s', '-t', 'private', '-k', password, keychain,
+    ]);
     const pem = await readFile(certificate);
     const parsed = new X509Certificate(pem);
     await writeFile(certificateFile, pem, { mode: 0o600, flag: 'wx' });
