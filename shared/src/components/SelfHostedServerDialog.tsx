@@ -124,7 +124,7 @@ export function SelfHostedServerDialog({ kind, server, onFinish, focusProfileCha
           <div>
             <input id={id + '-url'} type="url" value={url} maxLength={2048} autoComplete="off"
               disabled={prompt.phase === 'saving'}
-              placeholder={streaming ? t('wss://主机:10095') : t('http://主机:端口/v1')}
+              placeholder={streaming ? t('wss://主机:10095') : t('https://主机:端口/v1')}
               spellCheck={false} onChange={(event) => setUrl(event.target.value)} />
             <InterviewReveal>
               {exposesServerTraffic(url) ? (

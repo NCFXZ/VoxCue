@@ -49,9 +49,7 @@ sealed class ApiKeyDialogProbe {
   static void Require(bool test,string label) { if (!test) throw new InvalidOperationException(label); }
   static uint Pid(IntPtr h) { uint pid;GetWindowThreadProcessId(h,out pid);return pid; }
   static Rectangle Bounds(IntPtr h) { Rect r;Require(GetWindowRect(h,out r),"Missing HWND bounds");return r.Box; }
-  static IntPtr OwnedEdit(IntPtr owner,uint pid,uint helper) {
-    Require(Pid(owner)==pid && GetForegroundWindow()==owner,
-      "Test Electron HWND must be foreground; expected PID="+pid+", foreground PID="+Pid(GetForegroundWindow()));
+  static IntPtr OwnedEdit(IntPtr owner,uint helper) {
     IntPtr edit=IntPtr.Zero;
     EnumChildWindows(owner,delegate(IntPtr h,IntPtr unused) {
       if (Pid(h)!=helper || !IsWindowVisible(h)) return true;
@@ -176,7 +174,18 @@ sealed class ApiKeyDialogProbe {
       using(var process=Process.GetProcessById((int)helper))
         Require(!string.IsNullOrEmpty(expectedHelper) && String.Equals(process.MainModule.FileName,Path.GetFullPath(expectedHelper),StringComparison.OrdinalIgnoreCase),
           "Native editor does not run this test's compiled helper source");
-      var edit=OwnedEdit(owner,pid,helper);string op=args[3];
+      Require(Pid(owner)==pid && GetForegroundWindow()==owner,
+        "Test Electron HWND must be foreground; expected PID="+pid+", foreground PID="+Pid(GetForegroundWindow()));
+      string op=args[3];
+      if(op=="clip-visible" || op=="clip-excluded") {
+        var point=new Point(int.Parse(args[4]),int.Parse(args[5]));
+        var hit=WindowFromPoint(point);
+        Require(hit!=IntPtr.Zero && GetAncestor(hit,2)==owner,"Clipping probe falls outside its owned window: "+point);
+        Require(op=="clip-visible" ? hit==OwnedEdit(owner,helper) : Pid(hit)!=helper,
+          "Native hit-test disagrees with the scroll viewport: "+op+", point="+point+", hit PID="+Pid(hit));
+        return 0;
+      }
+      var edit=OwnedEdit(owner,helper);
       var field=Bounds(edit);
       Require(WindowFromPoint(new Point(field.Left+field.Width/2,field.Top+field.Height/2))==edit,
         "Chromium or a different HWND covers the owned native edit");
@@ -248,7 +257,8 @@ sealed class ApiKeyDialogProbe {
           var inside=image.GetPixel(field.Right-7,y);
           var framePadding=image.GetPixel(field.Left-4,y);
           Require(Math.Abs(inside.R-framePadding.R)<=2 && Math.Abs(inside.G-framePadding.G)<=2 &&
-            Math.Abs(inside.B-framePadding.B)<=2,"Native editor background differs from the surrounding input frame");
+            Math.Abs(inside.B-framePadding.B)<=2,"Native editor background differs from the surrounding input frame: edit="+inside+
+            ", padding="+framePadding+", editBounds="+field+", dialog="+crop+", window="+frame);
           if(args.Length==17) {
             var plain=image.GetPixel(int.Parse(args[11])-frame.X,int.Parse(args[12])-frame.Y);
             var plainBorder=image.GetPixel(int.Parse(args[13])-frame.X,int.Parse(args[14])-frame.Y);

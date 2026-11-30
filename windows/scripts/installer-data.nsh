@@ -11,6 +11,7 @@ Function un.VoxCueCheckDataPath
   Push $2
   Push $3
   Push $4
+  Push $5
   StrCpy $4 0
   System::Call 'kernel32::GetFileAttributesW(w r0)i.r1 ?e'
   Pop $2
@@ -28,8 +29,25 @@ Function un.VoxCueCheckDataPath
   ${EndIf}
   IntOp $2 $1 & 0x10
   ${If} $2 != 0
-    FindFirst $2 $3 "$0\*"
-    ${DoWhile} $3 != ""
+    ; Capture the Win32 error with the enumeration call, before converting
+    ; the name. An incomplete scan must preserve both application data roots.
+    System::Alloc 592 ; WIN32_FIND_DATAW
+    Pop $1
+    ${If} $1 == 0
+      StrCpy $4 1
+      Goto voxcue_data_checked
+    ${EndIf}
+    System::Call 'kernel32::FindFirstFileW(w "$0\*",p r1)p.r2 ?e'
+    Pop $5
+    ${If} $2 == -1
+      ${If} $5 != 2 ; ERROR_FILE_NOT_FOUND: empty wildcard result
+        StrCpy $4 1
+      ${EndIf}
+      Goto voxcue_data_free_buffer
+    ${EndIf}
+    ${Do}
+      IntOp $5 $1 + 44 ; cFileName
+      System::Call '*$5(&w260 .r3)'
       ${If} $3 != "."
       ${AndIf} $3 != ".."
         Push "$0\$3"
@@ -39,12 +57,22 @@ Function un.VoxCueCheckDataPath
           ${ExitDo}
         ${EndIf}
       ${EndIf}
-      FindNext $2 $3
+      System::Call 'kernel32::FindNextFileW(p r2,p r1)i.r3 ?e'
+      Pop $5
+      ${If} $3 == 0
+        ${If} $5 != 18 ; ERROR_NO_MORE_FILES
+          StrCpy $4 1
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
     ${Loop}
-    FindClose $2
+    System::Call 'kernel32::FindClose(p r2)'
+    voxcue_data_free_buffer:
+    System::Free $1
   ${EndIf}
   voxcue_data_checked:
   StrCpy $0 $4
+  Pop $5
   Pop $4
   Pop $3
   Pop $2

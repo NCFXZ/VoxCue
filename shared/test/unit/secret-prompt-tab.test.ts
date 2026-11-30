@@ -25,6 +25,8 @@ const control = (options: { disabled?: boolean; visible?: boolean; inert?: boole
 it.each(['self-hosted', 'api'] as const)('returns native Shift+Tab to the previous visible %s control', async kind => {
   hooks.refs = []; hooks.effect = undefined; hooks.states = [];
   vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  vi.stubGlobal('innerWidth', 1024);
+  vi.stubGlobal('innerHeight', 768);
   vi.stubGlobal('document', { documentElement: { classList: { contains: () => false } } });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
@@ -34,7 +36,7 @@ it.each(['self-hosted', 'api'] as const)('returns native Shift+Tab to the previo
   const close = control(), name = control(), url = control(), reveal = control();
   const hidden = control({ visible: false }), disabled = control({ disabled: true }), inert = control({ inert: true }), untabbable = control({ tabIndex: -1 });
   let controls: unknown[] = [];
-  const dialog = { open: true, getAnimations: () => [], addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  const dialog = { open: true, hasAttribute: () => false, getAnimations: () => [], addEventListener: vi.fn(), removeEventListener: vi.fn(),
     querySelectorAll: () => controls, querySelector: () => close };
   const slot = { ...control(), closest: (selector: string) => selector === 'dialog' ? dialog : null,
     getBoundingClientRect: () => ({ left: 1, top: 1, width: 200, height: 36 }) };
@@ -53,6 +55,7 @@ it.each(['self-hosted', 'api'] as const)('returns native Shift+Tab to the previo
   const cleanup = hooks.effect!();
   await Promise.resolve(); await Promise.resolve();
   const id = start.mock.calls[0][0];
+  expect(start.mock.calls[0][1].clip).toBeUndefined();
   tab('stale-request', true);
   expect(close.focus).not.toHaveBeenCalled(); expect(url.focus).not.toHaveBeenCalled();
   tab(id, true);

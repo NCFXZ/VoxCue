@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, autoUpdater } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createUpdateDriver as createStockDriver } from '../../shared/electron/backend/updates/driver';
@@ -24,6 +24,7 @@ export function createUpdateDriver() {
     throw Error('Invalid Windows update configuration');
   windowsUpdateKey(config.publicKey);
   return createStockDriver(true, {
+    installEvents: autoUpdater,
     // Old unsigned caches remain untouched and cannot become trusted by migration.
     cacheDirectory: path.join(app.getPath('userData'), 'updates/windows-ed25519-v1'),
     mapInfo: (candidate, metadata) => signedWindowsUpdate(metadata, candidate, config.publicKey),

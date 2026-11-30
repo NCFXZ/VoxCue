@@ -180,7 +180,7 @@ try {
     };
   }
   async function physicalClick(locator) {
-    if(protocolOnly)await locator.scrollIntoViewIfNeeded();
+    await locator.scrollIntoViewIfNeeded();
     const p = await stableTarget(locator, projection).catch(async error=>{
       console.error('NATIVE_TARGET_FAILURE',JSON.stringify({target:String(locator),
         renderer:await page.evaluate(()=>({url:location.href,hidden:document.hidden,focus:document.activeElement?.tagName,
@@ -271,28 +271,44 @@ try {
         await paused.evaluate(node => node.remove());
       }
       let pid=await helperPid();
+      function runProbe(op, args) {
+        unlocked();
+        const result=spawnSync(executable,[owner.handle,owner.pid,pid,op,...args].map(String),
+          {encoding:'utf8',windowsHide:true,timeout:10000,env:{...process.env,VOXCUE_TEST_KEY_HELPER:syntheticHelper}});
+        assert.equal(result.status,0,`${op} ${theme} zoom=${zoom} ${result.stderr || result.error || ''}`);
+      }
       async function native(op, output) {
-        if(protocolOnly)await slot.scrollIntoViewIfNeeded();
+        await slot.scrollIntoViewIfNeeded();
         const p=await stableTarget(prompt,projection);
         const target=await projection(await slot.boundingBox());
-        const args=[owner.handle,owner.pid,pid,op,theme,p.left,p.top,p.right-p.left,p.bottom-p.top,target.x,target.y];
+        const args=[theme,p.left,p.top,p.right-p.left,p.bottom-p.top,target.x,target.y];
         if(op==='aligned') {
           const geometry=probe('geometry',owner.handle,owner.pid);
           args.push(geometry.clientX+target.left,geometry.clientY+target.top,geometry.clientX+target.right,geometry.clientY+target.bottom);
         }
         if(server && op==='empty') {
-          const plain=await projection(await prompt.getByLabel('名称',{exact:true}).boundingBox());
+          const reference=await prompt.evaluate(dialog=>{
+            const frame=dialog.querySelector('.api-key-input-frame').getBoundingClientRect();
+            for(const input of dialog.querySelectorAll('input')) {
+              const r=input.getBoundingClientRect(),y=r.top+r.height/2;
+              // Sample empty padding beyond any placeholder, and its visible left border.
+              if(r.height && document.elementFromPoint(r.right-12,y)===input &&
+                  document.elementFromPoint(r.left+0.5,y)===input &&
+                  dialog.querySelector('.api-key-input-frame').contains(document.elementFromPoint(frame.left+0.5,frame.top+frame.height/2)))
+                return {x:r.left,y:r.top,width:r.width,height:r.height};
+            }
+            throw Error('No simultaneously visible neighboring input and native frame');
+          });
+          const plain=await projection(reference);
+          const fill=await projection({x:reference.x+reference.width-12,y:reference.y+reference.height/2,width:0,height:0});
           const frame=await projection(await prompt.locator('.api-key-input-frame').boundingBox());
           const geometry=probe('geometry',owner.handle,owner.pid);
           const inset=await page.evaluate(()=>devicePixelRatio/2);
-          args.push(plain.x,plain.y,geometry.clientX+plain.left+Math.floor(inset),plain.y,
+          args.push(fill.x,fill.y,geometry.clientX+plain.left+Math.floor(inset),plain.y,
             geometry.clientX+frame.left+Math.floor(inset),frame.y);
         }
         if(output)args.push(output);
-        unlocked();
-        const result=spawnSync(executable,args.map(String),{encoding:'utf8',windowsHide:true,timeout:10000,
-          env:{...process.env,VOXCUE_TEST_KEY_HELPER:syntheticHelper}});
-        assert.equal(result.status,0,`${op} ${theme} zoom=${zoom} ${result.stderr || result.error || ''}`);
+        runProbe(op,args);
       }
       if(server) {
         const name=prompt.getByLabel('名称',{exact:true});
@@ -364,7 +380,7 @@ try {
           assert.equal(note.text,expected,'Protocol text updates directly with the selection');
           assert.equal(note.animations,0,'The protocol note has no animation');
         }
-        assert.equal(await url.getAttribute('placeholder'),'ws://主机:10095');
+        assert.equal(await url.getAttribute('placeholder'),'wss://主机:10095');
         await plainNote('通过 FunASR 接口实时转写。');
         assert.equal(await prompt.getByLabel('模型（可选）',{exact:true}).count(),0);
         await prompt.evaluate(node=>{
@@ -406,7 +422,7 @@ try {
           assert.ok(middle.dialog>heights.samples[0] && middle.dialog<heights.height,'The unconstrained dialog is partially expanded');
         }
         for(const geometry of heights.horizontal)stableHorizontal(geometry,'Protocol expansion');
-        assert.equal(await url.getAttribute('placeholder'),'http://主机:端口/v1');
+        assert.equal(await url.getAttribute('placeholder'),'https://主机:端口/v1');
         if(protocolOnly) {
           await streaming.click();
           await plainNote('通过 FunASR 接口实时转写。');
@@ -499,7 +515,7 @@ try {
         await plainNote('通过 FunASR 接口实时转写。');
         await stableTarget(prompt,projection);
         if(protocolOnly)stableHorizontal(await prompt.evaluate(()=>window.nativeProtocolGeometry()),'Reduced motion');
-        assert.equal(await url.getAttribute('placeholder'),'ws://主机:10095');
+        assert.equal(await url.getAttribute('placeholder'),'wss://主机:10095');
         assert.equal(await prompt.getByLabel('模型（可选）',{exact:true}).count(),0);
         assert.equal(await prompt.evaluate(node=>node.querySelector('.server-model-reveal')?.getAnimations({subtree:true}).length),0,
           'Reduced motion leaves no model animation');
@@ -514,7 +530,7 @@ try {
         await stableTarget(prompt,projection);
         if(protocolOnly)stableHorizontal(await prompt.evaluate(()=>window.nativeProtocolGeometry()),'Rapid protocol selection');
         assert.equal(await sentence.getAttribute('aria-checked'),'true','The latest rapid protocol selection wins');
-        assert.equal(await url.getAttribute('placeholder'),'http://主机:端口/v1');
+        assert.equal(await url.getAttribute('placeholder'),'https://主机:端口/v1');
         assert.ok(await prompt.getByLabel('模型（可选）',{exact:true}).isVisible());
         await native('aligned');
         await native('unfocused');
@@ -583,6 +599,60 @@ try {
       }
       await native('type');
       await native('masked');
+      if(server && zoom===2) {
+        const scroll=prompt.locator('.dialog-scroll');
+        const maxHeight=await scroll.evaluate(node=>{
+          const previous=node.style.maxHeight;
+          // Ensure both edges can cross the footer on a tall test display.
+          const slot=node.querySelector('[data-api-key-field]').getBoundingClientRect();
+          const fieldTop=slot.top-node.getBoundingClientRect().top+node.scrollTop;
+          if(fieldTop-node.clientHeight<4)node.style.maxHeight=Math.floor(fieldTop-slot.height)+'px';
+          return previous;
+        });
+        try {
+          let lastVisible;
+          for(const partial of [true,false]) {
+            await slot.evaluate((node,partial)=>{
+              const scroll=node.closest('.dialog-scroll'),r=node.getBoundingClientRect();
+              const boundary=scroll.getBoundingClientRect().bottom;
+              scroll.scrollTop+=r.top-boundary+(partial?r.height*0.7:-2);
+            },partial);
+            await stableTarget(slot,projection);
+            const points=await slot.evaluate((node,partial)=>{
+              const r=node.getBoundingClientRect(),dialog=node.closest('dialog');
+              const cut=dialog.querySelector('.dialog-scroll').getBoundingClientRect().bottom;
+              const x=r.left+r.width/2,visibleY=r.top+r.height/2;
+              const excludedY=partial?(cut+r.bottom)/2:visibleY;
+              if(!(partial ? (visibleY<cut && r.bottom>cut) : r.top>=cut))
+                throw Error('The test field did not cross the scrolling boundary');
+              if(partial && document.elementFromPoint(x,visibleY)!==node)
+                throw Error('The visible test point must lie inside the native field slot');
+              if(!dialog.querySelector('.modal-footer').contains(document.elementFromPoint(x,excludedY)))
+                throw Error('The clipped sample must lie over the rendered footer');
+              return {x,visibleY,excludedY};
+            },partial);
+            const screenPoint=async y=>projection({x:points.x,y,width:0,height:0});
+            const excluded=await screenPoint(points.excludedY);
+            runProbe('clip-excluded',[excluded.x,excluded.y]);
+            if(partial) {
+              lastVisible=await screenPoint(points.visibleY);
+              runProbe('clip-visible',[lastVisible.x,lastVisible.y]);
+            } else {
+              runProbe('clip-excluded',[lastVisible.x,lastVisible.y]);
+            }
+          }
+        } finally {
+          await scroll.evaluate((node,height)=>{node.style.maxHeight=height;},maxHeight);
+        }
+        await native('masked');
+        assert.equal(await helperPid(),pid,'Scrolling keeps the same native credential editor and draft');
+        await physicalClick(slot);
+        await native('focused');
+        await native('tab-forward');
+        await native('unfocused');
+        assert.ok(await button(prompt,showLabel).evaluate(node=>document.activeElement===node),
+          'After returning to view, the native editor tabs to its visibility button');
+      }
       await physicalClick(button(prompt,showLabel));
       await button(prompt,hideLabel).waitFor();
       await native('revealed');

@@ -170,6 +170,8 @@ it('opens server dialogs with the name field first and concise bilingual protoco
     expect(html).toContain(language === 'zh-CN' ? '通过 FunASR 接口实时转写。' : 'Transcribes speech in real time through a FunASR API.');
     expect(html).toContain(language === 'zh-CN' ? 'placeholder="wss://主机:10095"' : 'placeholder="wss://host:10095"');
     expect(html).not.toContain('边说边出字');
+    const model = renderToStaticMarkup(<SelfHostedServerDialog kind="model" onFinish={vi.fn()} />);
+    expect(model).toContain(language === 'zh-CN' ? 'placeholder="https://主机:端口/v1"' : 'placeholder="https://host:port/v1"');
   }
 });
 
@@ -188,6 +190,8 @@ it.each(['zh-CN', 'en'] as const)('shows the protocol-specific transport warning
   ] as const) {
     const server = { id: 'fixture', kind: 'speech' as const, name: 'Test speech', hasToken: false, protocol, url };
     const html = renderToStaticMarkup(<SelfHostedServerDialog kind="speech" server={server} onFinish={vi.fn()} />);
+    if (protocol === 'sentence')
+      expect(html).toContain(language === 'zh-CN' ? 'placeholder="https://主机:端口/v1"' : 'placeholder="https://host:port/v1"');
     const alerts = [...html.matchAll(/<p\b[^>]*role="alert"[^>]*>[\s\S]*?<span>([^<]+)<\/span>\s*<\/p>/g)];
     expect(alerts.map(match => match[1]), url).toEqual(warning ? [warning] : []);
   }

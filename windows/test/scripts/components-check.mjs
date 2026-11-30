@@ -99,9 +99,14 @@ export async function checkComponents(application) {
   await start.waitFor();
   assert.equal(await start.isDisabled(), true);
   assert.deepEqual(await application.evaluate(() => globalThis.componentRequests), []);
-  const notice = page.locator('.chat-settings-notices .components-notice[aria-label="本地组件提示"]');
-  await notice
-    .getByText('语音识别、知识库检索组件未下载，请在设置中下载或查看进度', { exact: true })
+  const notices = page.locator('.chat-settings-notices');
+  const speechNotice = notices.locator('.components-notice[aria-label="语音组件提示"]');
+  const ragNotice = notices.locator('.components-notice[aria-label="知识库组件提示"]');
+  await speechNotice
+    .getByText('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。', { exact: true })
+    .waitFor();
+  await ragNotice
+    .getByText('知识库检索组件未下载，请在设置中下载或查看进度', { exact: true })
     .waitFor();
   await page.getByRole('textbox', { name: '聊天消息', exact: true }).fill('模型尚未下载时准备聊天');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
@@ -123,9 +128,10 @@ export async function checkComponents(application) {
   assert.equal(blockedImport.ok, false);
   assert.match(blockedImport.error, /知识库检索/);
   assert.equal(await page.getByRole('button', { name: '下载', exact: true }).count(), 0);
-  await notice.getByRole('button', { name: '前往设置' }).click();
+  await ragNotice.getByRole('button', { name: '前往设置', exact: true }).click();
   let settings = page.getByRole('dialog', { name: '设置', exact: true });
   await settings.getByRole('heading', { name: '本地组件', exact: true }).waitFor();
+  await settings.locator('[data-settings-target="rag"][data-location-highlight]').waitFor();
   assert.equal(await settings.locator('.component-row').count(), 3);
   const speechGroup = settings.getByRole('region', { name: '语音识别组件', exact: true });
   assert.equal(await speechGroup.locator('.component-row').count(), 2);
@@ -254,7 +260,10 @@ export async function checkComponents(application) {
   );
   await page.getByRole('button', { name: '个人信息', exact: true }).click();
   await personal.waitFor({ state: 'hidden' });
-  await notice.getByRole('button', { name: '前往设置' }).click();
+  await ragNotice.waitFor({ state: 'detached' });
+  await speechNotice.getByRole('button', { name: '前往设置', exact: true }).click();
+  await settings.getByRole('heading', { name: '语音服务', exact: true }).waitFor();
+  assert.equal(await settings.getByRole('radio', { name: '本机模型', exact: true }).getAttribute('aria-checked'), 'true');
   console.log('Native components: real speech download and installation');
   await speech.getByRole('button', { name: '下载', exact: true }).click();
   await waitForAsync(
@@ -267,8 +276,8 @@ export async function checkComponents(application) {
   assert.equal(await speech.getByText('已就绪', { exact: true }).count(), 0);
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
   assert.equal(await start.isEnabled(), true);
-  await notice.waitFor({ state: 'detached' });
-  assert.equal(await notice.count(), 0);
+  await speechNotice.waitFor({ state: 'detached' });
+  assert.equal(await ragNotice.count(), 0);
   await page.getByRole('button', { name: '知识库', exact: true }).click();
   assert.equal(
     await page.getByRole('button', { name: '创建知识库', exact: false }).first().isEnabled(),

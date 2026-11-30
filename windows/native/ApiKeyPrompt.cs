@@ -36,7 +36,8 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
   readonly Stream output = Console.OpenStandardOutput();
   readonly System.Windows.Forms.Timer monitor = new System.Windows.Forms.Timer { Interval = 250 };
   readonly int[] points = new int[5];
-  bool dark, ready, complete, initialFocus = true;
+  readonly int[] clip = new int[4];
+  bool dark, ready, complete, hasClip, focusRequested, initialFocus = true;
   Color? fieldBackground, fieldForeground;
   uint dpi;
   Font textFont;
@@ -123,8 +124,19 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     double scale = dpi / 96000.0;
     int x = (int)Math.Round(points[0] * scale), y = (int)Math.Round(points[1] * scale);
     int w = (int)Math.Round(points[2] * scale), h = (int)Math.Round(points[3] * scale);
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > client.Right + 1 ||
-        y + h > client.Bottom + 1) { Hide(); return; }
+    var visible = Rectangle.FromLTRB(x, y, x + w, y + h);
+    if (hasClip) {
+      visible = Rectangle.FromLTRB(
+        clip[0] == 0 ? x : (int)Math.Ceiling((points[0] + clip[0]) * scale),
+        clip[1] == 0 ? y : (int)Math.Ceiling((points[1] + clip[1]) * scale),
+        clip[2] == points[2] ? x + w : (int)Math.Floor((points[0] + clip[2]) * scale),
+        clip[3] == points[3] ? y + h : (int)Math.Floor((points[1] + clip[3]) * scale));
+    }
+    visible.Intersect(Rectangle.FromLTRB(0, 0, client.Right, client.Bottom));
+    if (visible.Width <= 0 || visible.Height <= 0 || (hasClip && (clip[0] == clip[2] || clip[1] == clip[3]))) {
+      if (Visible) { focusRequested = input.ContainsFocus; Hide(); }
+      return;
+    }
     var background = SystemInformation.HighContrast ? SystemColors.Window :
       (fieldBackground ?? (dark ? Color.FromArgb(28, 32, 35) : Color.White));
     BackColor = input.BackColor = background;
@@ -140,20 +152,22 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
       if (old != null) old.Dispose();
     }
     var line = Math.Min(h, input.PreferredHeight + 2);
-    input.SetBounds(0, (h - line) / 2, w, line);
+    // Clip the containing HWND, preserving the edit's full line layout, selection and draft.
+    input.SetBounds(x - visible.X, y - visible.Y + (h - line) / 2, w, line);
     bool showing = !Visible;
     if (showing) {
       if (!SetLayeredWindowAttributes(Handle, 0, 0, 2)) throw new InvalidOperationException("Cannot compose native input");
-      Bounds = new Rectangle(x, y, w, h);
+      Bounds = visible;
       Show();
     }
-    if (!SetWindowPos(Handle, IntPtr.Zero, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE))
+    if (!SetWindowPos(Handle, IntPtr.Zero, visible.X, visible.Y, visible.Width, visible.Height, SWP_SHOWWINDOW | SWP_NOACTIVATE))
       { Finish(false); return; }
     // Present the layered child only after both the panel and the edit have painted their theme.
     if (showing && (!RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)
         || !SetLayeredWindowAttributes(Handle, 0, 255, 2))) throw new InvalidOperationException("Cannot present native input");
     // An offscreen layout while the dialog is opening has not presented an editor yet.
-    if (!ready && initialFocus && GetForegroundWindow() == parent) input.Focus();
+    if ((!ready && initialFocus || focusRequested) && GetForegroundWindow() == parent) input.Focus();
+    focusRequested = false;
     ready = true;
   }
 
@@ -162,22 +176,38 @@ sealed class ApiKeyPrompt : Panel, IMessageFilter {
     if (message == null || message == "cancel") { Finish(false); return; }
     if (message == "submit") { Finish(true); return; }
     if (message == "reveal" || message == "mask") { Mask(message == "mask"); return; }
-    if (message == "focus") { FocusInput(); return; }
-    if (message == "blur") { if (input.ContainsFocus) FocusWindow(IntPtr.Zero); return; }
+    if (message == "focus") { if (Visible) FocusInput(); else focusRequested = true; return; }
+    if (message == "blur") {
+      focusRequested = false;
+      initialFocus = false;
+      if (input.ContainsFocus) FocusWindow(IntPtr.Zero);
+      return;
+    }
     var parts = message.Split(' ');
     if (parts[parts.Length - 1] == "passive") {
       if (!ready) initialFocus = false;
       Array.Resize(ref parts, parts.Length - 1);
     }
-    if ((parts.Length != 7 && parts.Length != 9) || parts[0] != "layout" || (parts[6] != "0" && parts[6] != "1"))
+    int clipIndex = Array.IndexOf(parts, "clip");
+    hasClip = clipIndex >= 0;
+    int layoutLength = hasClip ? clipIndex : parts.Length;
+    if ((layoutLength != 7 && layoutLength != 9) || (hasClip && parts.Length != clipIndex + 5) ||
+        parts[0] != "layout" || (parts[6] != "0" && parts[6] != "1"))
       { Finish(false); return; }
     for (int i = 0; i < points.Length; i++) {
       if (!int.TryParse(parts[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
           out points[i]) || Math.Abs((long)points[i]) > 100000000) { Finish(false); return; }
     }
+    if (hasClip) {
+      for (int i = 0; i < clip.Length; i++) {
+        if (!int.TryParse(parts[clipIndex + i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out clip[i]) ||
+            clip[i] > points[2 + i % 2]) { Finish(false); return; }
+      }
+      if (clip[2] < clip[0] || clip[3] < clip[1]) { Finish(false); return; }
+    }
     dark = parts[6] == "1";
     fieldBackground = fieldForeground = null;
-    if (parts.Length == 9) {
+    if (layoutLength == 9) {
       int background, foreground;
       if (parts[7].Length != 6 || parts[8].Length != 6 ||
           !int.TryParse(parts[7], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out background) ||

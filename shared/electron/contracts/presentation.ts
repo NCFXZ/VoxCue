@@ -21,6 +21,8 @@ export interface ApiKeyField {
   y: number;
   width: number;
   height: number;
+  /** Visible edges in CSS pixels relative to the full slot. Omitted when fully visible. */
+  clip?: { left: number; top: number; right: number; bottom: number };
   dark: boolean;
   /** Resolved opaque sRGB colors of the surrounding field. */
   background?: string;

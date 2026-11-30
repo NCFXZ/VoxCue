@@ -50,13 +50,16 @@ export async function promptApiKey(
       if (command.action === 'visibility') {
         line = command.visible ? 'reveal' : 'mask';
       } else if (command.action === 'layout') {
-        const { x, y, width, height, dark } = command.field;
+        const { x, y, width, height, dark, clip } = command.field;
         const zoom = owner.webContents.getZoomFactor();
         // Thousandths of a DIP. Only the native side knows the owner's current monitor DPI.
-        const values = [x, y, width, height, 14].map((value) => Math.round(value * zoom * 1000));
+        const scaled = (value: number) => Math.round(value * zoom * 1000);
+        const values = [x, y, width, height, 14].map(scaled);
         line = 'layout ' + values.join(' ') + (dark ? ' 1' : ' 0');
         if (command.field.background && command.field.foreground)
           line += ' ' + command.field.background.slice(1) + ' ' + command.field.foreground.slice(1);
+        if (clip)
+          line += ' clip ' + [clip.left, clip.top, clip.right, clip.bottom].map(scaled).join(' ');
         if (command.field.focus === false) line += ' passive';
         if (line === lastLayout) return;
         lastLayout = line;

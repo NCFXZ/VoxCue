@@ -44,14 +44,14 @@ const speechConsoles: Record<SpeechApiProvider, { keys: string; billing: string 
 };
 function fieldBounds(value: unknown): ApiKeyField {
   if (!value || typeof value !== 'object' ||
-      Object.keys(value).some(key => !['x', 'y', 'width', 'height', 'dark', 'background', 'foreground', 'focus'].includes(key)))
+      Object.keys(value).some(key => !['x', 'y', 'width', 'height', 'clip', 'dark', 'background', 'foreground', 'focus'].includes(key)))
     throw Error('Invalid input field');
-  const { x, y, width, height, dark, background, foreground, focus } = value as ApiKeyField;
+  const { x, y, width, height, clip, dark, background, foreground, focus } = value as ApiKeyField;
   const bounded = (n: number, min: number, max: number) =>
     Number.isFinite(n) && n >= min && n <= max;
   if (
-    !bounded(x, 0, 32768) ||
-    !bounded(y, 0, 32768) ||
+    !bounded(x, clip ? -1024 : 0, 32768) ||
+    !bounded(y, clip ? -128 : 0, 32768) ||
     !bounded(width, 1, 1024) ||
     !bounded(height, 1, 128) ||
     typeof dark !== 'boolean' || (focus !== undefined && typeof focus !== 'boolean') ||
@@ -59,7 +59,13 @@ function fieldBounds(value: unknown): ApiKeyField {
       (typeof color !== 'string' || !/^#[a-f\d]{6}$/i.test(color)))
   )
     throw Error('Invalid input field');
+  if (clip !== undefined && (!clip || typeof clip !== 'object' ||
+      Object.keys(clip).some(key => !['left', 'top', 'right', 'bottom'].includes(key)) ||
+      !bounded(clip.left, 0, width) || !bounded(clip.right, clip.left, width) ||
+      !bounded(clip.top, 0, height) || !bounded(clip.bottom, clip.top, height)))
+    throw Error('Invalid input field');
   return { x, y, width, height, dark,
+    ...(clip ? { clip: { left: clip.left, top: clip.top, right: clip.right, bottom: clip.bottom } } : {}),
     ...(background ? { background } : {}), ...(foreground ? { foreground } : {}),
     ...(focus !== undefined ? { focus } : {}) };
 }

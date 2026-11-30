@@ -282,14 +282,20 @@ try {
           throw Error('Synthetic signature fixture received an unowned path');
       }
       const cacheDirectory = path.join(profile, cacheName + '-release-state');
-      const driver = configurePlatformUpdates(updater, 'windows-x64', undefined, { cacheDirectory });
+      const driver = configurePlatformUpdates(updater, 'windows-x64', undefined, {
+        cacheDirectory, installEvents: require('electron').autoUpdater,
+      });
       globalThis.platformUpdater = updater;
       globalThis.platformDriver = driver;
       globalThis.platformCacheDirectory = cacheDirectory;
+      globalThis.platformDeliveries = [];
       globalThis.platformUpdates = new UpdateService({
         currentVersion: '0.0.0',
         autoDownload,
         driver,
+        captureOperations: () => ({ record: event => {
+          if (event.type === 'update_delivery' && event.stage === 'download') globalThis.platformDeliveries.push(event);
+        } }),
         isInterviewActive: () => false,
         prepareInstall: async () => {
           throw Error('Installation is never allowed in this test');
@@ -332,6 +338,9 @@ try {
     return globalThis.platformUpdates.download();
   });
   assert.equal(platformReady.phase, 'downloaded');
+  assert.deepEqual(await app.evaluate(() => globalThis.platformDeliveries.at(-1)), {
+    type: 'update_delivery', stage: 'download', result: 'success', method: 'full', targetVersion: info.version,
+  });
   const platformHash = await app.evaluate(async () => {
     const fs = process.getBuiltinModule('fs');
     const crypto = process.getBuiltinModule('crypto');
@@ -361,6 +370,7 @@ try {
     }
     return {
       state: globalThis.platformUpdates.state(),
+      delivery: globalThis.platformDeliveries.at(-1),
       newInstance: previous !== globalThis.platformUpdater,
       file: globalThis.platformUpdater.installerPath,
       signatures: globalThis.platformSignatureChecks.slice(signatureCount),
@@ -369,6 +379,9 @@ try {
   });
   assert.equal(restore.newInstance, true);
   assert.equal(restore.state.phase, 'downloaded');
+  assert.deepEqual(restore.delivery, {
+    type: 'update_delivery', stage: 'download', result: 'success', method: 'cached', targetVersion: info.version,
+  });
   assert.equal(restore.state.autoDownload, false);
   assert.equal(restore.state.progress, 100);
   assert.equal(restore.state.availableVersion, info.version);
@@ -377,6 +390,29 @@ try {
   assert.ok(restore.signatures.some(({ file }) => file === completeFile), 'Complete-file restoration invokes this instance\'s synthetic signature verifier');
   assert.equal(restore.autoInstall, false);
   assert.deepEqual(transportCounts, beforeRestore, 'A complete package restores downloaded with auto-download disabled and no network requests');
+  const handoff = await app.evaluate(async ({ autoUpdater }) => {
+    const updater = globalThis.platformUpdater, driver = globalThis.platformDriver;
+    const originalInstall = updater.doInstall, originalQuit = updater.app.quit;
+    const listeners = autoUpdater.listenerCount('before-quit-for-update');
+    const order = [];
+    let accept = false;
+    // Exercise the installed BaseUpdater's real event ordering. Keep both the
+    // synthetic installer and the test app's actual quit outside the fixture.
+    updater.doInstall = () => { order.push(accept ? 'accepted' : 'declined'); return accept; };
+    updater.app.quit = () => order.push('quit');
+    try {
+      const install = () => driver.quitAndInstall(false, true, () => order.push('handoff'));
+      await process.getBuiltinModule('node:assert/strict').rejects(install(), /did not accept the installation handoff/);
+      accept = true;
+      await install();
+      return { order, reports: driver.reportsInstallHandoff,
+        extraListeners: autoUpdater.listenerCount('before-quit-for-update') - listeners };
+    } finally {
+      updater.doInstall = originalInstall;
+      updater.app.quit = originalQuit;
+    }
+  });
+  assert.deepEqual(handoff, { order: ['declined', 'accepted', 'handoff', 'quit'], reports: true, extraListeners: 0 });
   const beforeForced = { ...transportCounts };
   const forced = await app.evaluate(async () => {
     await globalThis.platformUpdates.dispose();

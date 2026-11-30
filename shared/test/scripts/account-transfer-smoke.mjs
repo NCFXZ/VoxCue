@@ -13,10 +13,7 @@ import { assertLoadingIcon } from './assert-loading-icon.mjs';
 import { assertMenuBackdrop } from './assert-menu-backdrop.mjs';
 import { assertPasswordVisibility, assertPasswordClearedOnClose } from './assert-password-visibility.mjs';
 import { captureRequested } from './capture-requested.mjs';
-const server061 = process.argv.includes('--server-0.6.1');
-const { Store, Auth, Services, loadConfig, createApi, routes } = server061
-  ? await import('./server-061-reference.mjs')
-  : await import('./server-reference.mjs');
+import { Store, Auth, Services, loadConfig, createApi, routes } from './server-reference.mjs';
 
 const config = loadConfig({
   AUTH_KEY: 'ab'.repeat(32),
@@ -705,13 +702,11 @@ try {
   await source.fill(a.password);
   await modal.getByRole('button', { name: '验证密码' }).click();
   await modal.getByRole('button', { name: '确认迁移', exact: true }).waitFor();
-  if (server061) {
-    assert.deepEqual(authResponses.slice(requestCount), [
-      ['/v1/auth/verify-password', 401],
-      ['/v1/auth/verify-password', 200],
-    ]);
-    assert.equal(store.sessions(a.id, Date.now()).length, 0);
-  }
+  assert.deepEqual(authResponses.slice(requestCount), [
+    ['/v1/auth/verify-password', 401],
+    ['/v1/auth/verify-password', 200],
+  ]);
+  assert.equal(store.sessions(a.id, Date.now()).length, 0);
   assert.deepEqual(await contents(main), originalB);
   assert.equal(await modal.locator('.dialog-subtitle').innerText(), migrationSubtitle);
   await modal.getByRole('checkbox', { name: /个人信息.*部分冲突/ }).waitFor();

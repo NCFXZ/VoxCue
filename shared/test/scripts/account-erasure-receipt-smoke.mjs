@@ -7,10 +7,10 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
-import { Store, Auth, Services, loadConfig, createApi, routes } from './server-061-reference.mjs';
+import { Store, Auth, Services, loadConfig, createApi, routes, serverVersion } from './server-reference.mjs';
 import workspace from '../../scripts/workspace.mjs';
 
-// Exercise the published 0.6.1 contracts separately from the older-server GUI fixture.
+// Exercise the published receipt contract across lost responses and client/server restarts.
 const require = createRequire(path.join(workspace.platformRoot, 'package.json'));
 const loadClient = name => require(path.join(workspace.platformRoot, 'dist-electron/shared/electron', name + '.js'));
 const { CloudAccountClient } = loadClient('backend/cloud/client'),
@@ -97,7 +97,7 @@ export async function verifyAccountErasureReceipts(crypto = testEncryption()) {
     await once(proxy, 'listening');
     const origin = 'http://127.0.0.1:' + proxy.address().port;
     const capabilities = await (await fetch(origin + '/v1/capabilities')).json();
-    assert.equal(capabilities.serverVersion, '0.6.1');
+    assert.equal(capabilities.serverVersion, serverVersion);
     assert.equal(capabilities.accountDeletionReceipt, 'sha256-v1');
     assert.equal(capabilities.profilePasswordVerification, 'password-only-v1');
     const sessionPath = directory => path.join(directory, 'cloud-account', 'session.bin');

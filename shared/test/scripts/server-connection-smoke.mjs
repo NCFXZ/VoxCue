@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import workspace from '../../scripts/workspace.mjs';
 import { testRoot } from './test-workspace.mjs';
-import { Store, Auth, loadConfig, createApi, Services, routes } from './server-reference.mjs';
+import { Store, Auth, loadConfig, createApi, Services, routes, serverVersion } from './server-reference.mjs';
 import { once } from 'node:events';
 
-// Actual client transport against a read-only 0.5.3 checkout and owner-only temporary database.
+// Actual client transport against the read-only server reference and an owner-only temporary database.
 // No production origin, mail, accounts or cloud data participate.
 const { CloudAccountClient, cloudOrigin } = workspace.platformRequire(
   path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/cloud/client.js'),
@@ -38,9 +38,11 @@ try {
   assert.equal(capabilities.body.backupFormat, 'opaque-bundle-v1');
   assert.deepEqual(capabilities.body.backupKinds, ['profile', 'history', 'knowledgebase']);
   assert.equal(capabilities.body.access, 'free');
-  assert.equal(capabilities.body.serverVersion, '0.5.3');
+  assert.equal(capabilities.body.serverVersion, serverVersion);
   assert.deepEqual(Object.keys(capabilities.body.features), ['backups']);
   assert.equal(capabilities.body.accountDeletion, 'account-erasure-v1');
+  assert.equal(capabilities.body.accountDeletionReceipt, 'sha256-v1');
+  assert.equal(capabilities.body.profilePasswordVerification, 'password-only-v1');
   assert.equal(capabilities.body.billing, undefined);
   assert.equal(capabilities.body.zeroCreditRetentionDays, undefined);
   assert.equal(capabilities.body.limits.storageCapacityBytes, 100000000);
@@ -87,7 +89,7 @@ try {
   assert.equal(cleared, true);
   assert.equal(status.state.configured, true);
   console.log(
-    `PASS: isolated 0.5.3 API contract, 100 MB capacity/password rules, authenticated boundaries, absent payment surfaces and actual client invalid-session cleanup; no mail or cloud data writes.`,
+    `PASS: isolated ${serverVersion} API contract, 100 MB capacity/password rules, authenticated boundaries, absent payment surfaces and actual client invalid-session cleanup; no mail or cloud data writes.`,
   );
 } finally {
   await api.close();

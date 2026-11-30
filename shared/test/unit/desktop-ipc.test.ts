@@ -479,6 +479,9 @@ describe('API key IPC boundary', () => {
       { ...field, background: '#12345678' }, { ...field, foreground: 123 },
       { ...field, background: '#123456\nfocus' }, { ...field, extra: true },
       { ...field, focus: 'false' }, { ...field, focus: 0 }, { ...field, focus: null },
+      { ...field, clip: null }, { ...field, clip: { left: 2, top: 0, right: 1, bottom: 2 } },
+      { ...field, clip: { left: 0, top: 0, right: field.width, bottom: field.height + 1 } },
+      { ...field, clip: { left: 0, top: 0, right: 0, bottom: 0, extra: true } },
     ]) {
       await expect(configure(owner, { provider: 'openai' }, dialogId, invalid)).rejects.toThrow('Invalid input field');
     }
@@ -490,6 +493,12 @@ describe('API key IPC boundary', () => {
     expect(sender.send).toHaveBeenCalledWith('api-keys:focus', dialogId);
     await update(owner, dialogId, { action: 'layout', field: colored });
     expect(control).toHaveBeenLastCalledWith({ action: 'layout', field: colored });
+    for (const clip of [{ left: 0, top: 4.5, right: field.width, bottom: field.height },
+      { left: 0, top: 0, right: 0, bottom: 0 }]) {
+      const clipped = { ...colored, y: -2, clip };
+      await update(owner, dialogId, { action: 'layout', field: clipped });
+      expect(control).toHaveBeenLastCalledWith({ action: 'layout', field: clipped });
+    }
     await update(owner, dialogId, { action: 'blur' });
     expect(control).toHaveBeenLastCalledWith({ action: 'blur' });
     expect(() => update(owner, dialogId, { action: 'blur', value: 'not-allowed' })).toThrow('Invalid input action');
