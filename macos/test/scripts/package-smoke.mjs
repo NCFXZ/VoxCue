@@ -26,6 +26,7 @@ import { requireGuestIsolation } from './guest-isolation.mjs';
 import { launchGuestAsar } from './guest-asar-host.mjs';
 import { productionFuses } from '../../scripts/production-runtime.mjs';
 import { numberedBuildReplicas } from '../../scripts/numbered-build-replicas.mjs';
+import { verifyWorkerModules } from '../../scripts/worker-asar.mjs';
 if (!process.argv.includes('--static-only')) await requireGuestIsolation();
 const args = process.argv.slice(2);
 const upgradeVersions = upgradeBaselinesFor(args);
@@ -70,6 +71,7 @@ for (const target of [bundle, path.join(resources, 'native/VoxCue.Audio')]) {
   );
 }
 assert.equal(run('/usr/bin/lipo', ['-archs', path.join(resources, 'native/VoxCue.AudioClock.node')]).trim(), 'arm64');
+assert.equal(run('/usr/bin/lipo', ['-archs', path.join(resources, 'native/VoxCue.WindowCursor.node')]).trim(), 'arm64');
 const { sileroModel, sileroLicense, validSileroAsset } = await import('../../../shared/scripts/silero-assets.mjs');
 for (const [directory, asset] of [['native', sileroModel], ['licenses', sileroLicense]]) {
   assert.ok(validSileroAsset(asset, await readFile(path.join(resources, directory, asset.name))), asset.name);
@@ -175,28 +177,7 @@ for (const file of [
   if (/\.(node|dylib)$/.test(file))
     assert.equal(run('/usr/bin/lipo', ['-archs', path.join(archive + '.unpacked', file)]).trim(), 'arm64');
 }
-assert.equal(
-  createRequire(path.join(archive + '.unpacked', 'dist-electron/shared/electron/backend/speech/controller.js')).resolve('../cancellable'),
-  path.join(archive + '.unpacked', 'dist-electron/shared/electron/backend/cancellable.js'),
-  'The physical speech utility controller must resolve its shared cancellation dependency',
-);
-const visitedKnowledgeFiles = new Set();
-async function verifyKnowledgeImports(relative) {
-  if (visitedKnowledgeFiles.has(relative)) return;
-  visitedKnowledgeFiles.add(relative);
-  const physical = path.join(archive + '.unpacked', relative);
-  assert.equal(asar.statFile(archive, relative).unpacked, true, relative);
-  const source = await readFile(physical);
-  assert.ok(source.equals(await readFile(path.join(workspace.platformRoot, relative))), relative);
-  const resolve = createRequire(physical).resolve;
-  for (const [, specifier] of source.toString().matchAll(/\brequire\(["'](\.[^"']+)["']\)/g)) {
-    const dependency = path.relative(archive + '.unpacked', resolve(specifier));
-    assert.ok(dependency.startsWith('dist-electron/'), dependency);
-    await verifyKnowledgeImports(dependency);
-  }
-}
-await verifyKnowledgeImports('dist-electron/shared/electron/backend/knowledge/process.js');
-assert.ok(visitedKnowledgeFiles.has('dist-electron/shared/electron/backend/atomicFile.js'));
+await verifyWorkerModules(archive);
 assert.equal(
   JSON.parse(
     asar.extractFile(path.join(resources, 'app.asar'), 'node_modules/ws/package.json').toString(),
@@ -481,6 +462,9 @@ try {
       const assert = require('node:assert/strict');
       const { Worker } = require('node:worker_threads');
       const unpacked = app.getAppPath().replace(/app\.asar$/, 'app.asar.unpacked');
+      await require(fixture.remoteWorkers)(unpacked,
+        path.join(process.resourcesPath, 'native/silero_vad.onnx'), fixture.remoteAudio,
+        path.join(app.getPath('userData'), 'absent-asr-components'));
       const screenshot = await require(fixture.screenshotChecks)({ runtimeRoot: app.getAppPath() });
       console.log(
         'PASS: final ASAR screenshot continuous encoding, actual Worker exits/RSS convergence and synthetic error/cancel/load/timeout boundaries; no screen capture.',
@@ -558,6 +542,7 @@ try {
         [],
         { serviceName: 'VoxCue temporary package verification', stdio: 'pipe' },
       );
+      const exited = new Promise(resolve => child.once('exit', resolve));
       try {
         await new Promise((resolve, reject) => {
           const timeout = setTimeout(() => reject(Error('Packaged speech utility timeout')), 15000);
@@ -586,6 +571,11 @@ try {
         });
       } finally {
         child.kill();
+        await Promise.race([
+          exited,
+          require('node:timers/promises').setTimeout(10000, undefined, { ref: false })
+            .then(() => { throw Error('Packaged speech utility did not exit'); }),
+        ]);
       }
       const { KnowledgeHost } = require(
         app.getAppPath() + '/dist-electron/shared/electron/backend/knowledge/host.js',
@@ -721,7 +711,7 @@ try {
         'PDF/DOCX/DOC parsing and real DOC Worker cancellation/recovery',
         'GB18030 TXT and UTF-16LE Markdown exact text/retrieval across restart',
         'Paraformer Worker with packaged local AEC WASM',
-        'speech utilityProcess',
+        'speech utilityProcess and remote recognizer workers with bundled Silero',
         'offline E5/LanceDB keyword/vector/hybrid',
         'pinned Sparkle updater configuration',
       ];
@@ -731,6 +721,8 @@ try {
         workspace.sharedRoot,
         'test/scripts/screenshot-worker-checks.cjs',
       ),
+      remoteWorkers: path.join(workspace.platformRoot, 'test/scripts/remote-worker-checks.cjs'),
+      remoteAudio: path.join(workspace.platformRoot, 'test/fixtures/remote-speech.wav'),
       pdf: Array.from(fixtures.pdf()),
       docx: Array.from(await fixtures.docx()),
       legacyDoc: Array.from(

@@ -3,13 +3,14 @@ import { mergeActivityLog, type ChatActivity } from '../../contracts/activity';
 import { GOOGLE_SEARCH_SUGGESTIONS_LIMIT, type ChatEvent, type ChatRequest, type ChatSource, type ModelProvider, type ReasoningEffort, type TokenUsage } from '../../contracts/chat';
 import { abortable } from '../cancellable';
 import { boundedJson } from '../boundedJson';
-import { ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
+import { chatCompletionWarnings, ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
 import { base64Chunks, noWebSearchInstructions, publicWebSearchInstructions, prepareResponseInput } from '../chat/input';
 import { ModelCatalog } from '../chat/modelCatalog';
 import { invalidCatalog, modelId, modelLabel, record } from '../chat/models';
 import { profileContext, profileFormat, profileSchemaInstructions, ProfileAnswerStream } from '../chat/profile';
 import { ProfilePreviews } from '../chat/profilePreviews';
 import { recoverApiProfileOutput } from '../chat/profileRecovery';
+import type { ChatUsageObserver } from '../chat/ports';
 import { verifySkillProposal } from '../chat/proposal';
 import { readErrorResponse, requestResponse, responseEvents } from '../chat/responses';
 import { sourceKey, validSource, validateRequest } from '../chat/validation';
@@ -223,7 +224,7 @@ export function createGeminiChatService(
         throw Error('API 连接已更改，请重新选择模型。');
       return [...models.values()];
     });
-  async function stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal) {
+  async function stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
     const secret = await secretFor(signal);
     const model = (await readModels(secret, false, signal)).find(model => model.id === request.modelId);
     if (!model) throw Error('所选 API 模型当前不可用，请刷新模型列表。');
@@ -263,6 +264,7 @@ export function createGeminiChatService(
     let searched = webSearch;
     let response: Response;
     try {
+      observer?.dispatched(provider.id);
       response = await generate(body);
     } catch (error) {
       if (!webSearch || !(error instanceof ChatServiceError) || error.detail.status !== 429) throw error;
@@ -338,10 +340,11 @@ export function createGeminiChatService(
     signal.throwIfAborted();
     let warning: string | undefined;
     if (usage) {
+      observer?.tokens(responseId, usage);
       try { await ledger.add(accountOf(secret), responseId, usage); }
-      catch { warning = '回答已接收，但本机用量保存失败。'; }
+      catch { warning = chatCompletionWarnings.usageWrite; }
     }
-    if (webSearch && !searched) warning ??= 'Google 搜索额度已用完，本次未联网回答。';
+    if (webSearch && !searched) warning ??= chatCompletionWarnings.searchUnavailable;
     signal.throwIfAborted();
     if (completedSearch && !googleSearchSuggestions)
       throw new ChatServiceError({ code: 'grounding_suggestions_missing', message: 'Google 搜索建议未完整返回，请重试。', discardPartial: true });
@@ -375,9 +378,10 @@ export function createGeminiChatService(
     },
     usage: async () => ledger.get(accountOf(await credential())),
     resetUsage: async () => ledger.reset(accountOf(await credential())),
-    async stream(value, emit, caller) {
+    async stream(value, emit, caller, observer) {
       const signal = catalog.signal(caller);
-      try { return await recoverApiProfileOutput(validateRequest(value), emit, signal, stream, 'preview'); }
+      try { return await recoverApiProfileOutput(validateRequest(value), emit, signal,
+        (request, publish, deadline) => stream(request, publish, deadline, observer), 'preview'); }
       catch (error) {
         if (!signal.aborted && invalidatesModelCatalog(error)) catalog.expire();
         throw error;

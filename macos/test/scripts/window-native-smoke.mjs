@@ -4,10 +4,107 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {
   connectUiAccount,
+  focusUiWindow,
   installUiAccount,
 } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { captureRequested } from '../../../shared/test/scripts/capture-requested.mjs';
+import { waitForAsync } from '../../../shared/test/scripts/wait-for-async.mjs';
 import { execFileSync } from 'node:child_process';
+
+async function checkMainWindowCursors(app, page, win) {
+  await win.evaluate(window => {
+    window.webContents.on('cursor-changed', (_event, type) => { globalThis.observedCursor = type; });
+    globalThis.cursorProbeEvents = [];
+    window.webContents.on('before-mouse-event', (_event, m) => {
+      globalThis.cursorProbeEvents.push([m.type, m.x, m.y, window.isFullScreen(), window.isResizable()]);
+      if (globalThis.cursorProbeEvents.length > 6) globalThis.cursorProbeEvents.shift();
+    });
+  });
+  const hover = async (x, y, css, chromium = css) => {
+    await page.mouse.move(x, y);
+    try {
+      await page.waitForFunction(({ x, y, css }) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit && getComputedStyle(hit).cursor === css;
+      }, { x, y, css }, { timeout: 5000 });
+      await waitForAsync(app, (_, wanted) => globalThis.observedCursor === wanted, chromium, { timeout: 5000 });
+    } catch (cause) {
+      const hit = await page.evaluate(([x, y]) => {
+        const node = document.elementFromPoint(x, y);
+        return node && [node.tagName, node.getAttribute('class'), getComputedStyle(node).cursor];
+      }, [x, y]);
+      const observed = await app.evaluate(() => [globalThis.observedCursor, globalThis.cursorProbeEvents]);
+      throw Error(`Expected ${css}/${chromium} at (${x},${y}); hit=${JSON.stringify(hit)}, events=${JSON.stringify(observed)}`, { cause });
+    }
+  };
+  const { width, height } = await win.evaluate(window => window.getContentBounds());
+  const edges = [
+    [1, 1, 'nwse-resize'], [width / 2, 1, 'ns-resize'], [width - 2, 1, 'nesw-resize'],
+    [width - 2, height / 2, 'ew-resize'], [width - 2, height - 2, 'nwse-resize'],
+    [width / 2, height - 2, 'ns-resize'], [1, height - 2, 'nesw-resize'], [1, height / 2, 'ew-resize'],
+  ];
+  for (const [x, y, cursor] of edges) await hover(x, y, cursor);
+
+  const toggle = page.locator('.sidebar-toggle-button');
+  assert.equal(await toggle.evaluate(node => getComputedStyle(node).webkitAppRegion), 'no-drag');
+  const center = async locator => {
+    const box = await locator.boundingBox();
+    return [Math.floor(box.x + box.width / 2), Math.floor(box.y + box.height / 2)];
+  };
+  await hover(...await center(toggle), 'default', 'pointer');
+  const input = page.getByRole('textbox', { name: '聊天消息', exact: true });
+  await hover(...await center(input), 'text');
+
+  // Use the flowing answer and scrollbar that share the main window's perimeter.
+  await app.evaluate(({ app }) => {
+    const require = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json');
+    const { ChatGPTService } = require(app.getAppPath() + '/dist-electron/shared/electron/backend/chat/service.js');
+    ChatGPTService.prototype.stream = async (request, emit) => {
+      const answerText = 'Synthetic paragraph.\n\n'.repeat(40) + '[Cursor link](https://example.test/reference)';
+      emit({ id: request.id, type: 'delta', text: answerText });
+      return { answerText, sources: [], usage: null };
+    };
+  });
+  await input.fill('Synthetic cursor check');
+  await page.getByRole('button', { name: '发送消息', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Cursor link', exact: true });
+  await link.scrollIntoViewIfNeeded({ timeout: 5000 });
+  await hover(...await center(link), 'pointer', 'hand');
+  const scroll = page.locator('.chat-scroll');
+  const track = await scroll.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    return { x: Math.floor(bounds.right - 5), y: Math.floor(bounds.top + bounds.height / 2), before: node.scrollTop };
+  });
+  assert.ok(track.before > 0, 'The chat scroll track must have content above it');
+  await hover(track.x, track.y, 'default', 'pointer');
+  await page.mouse.wheel(0, -150);
+  await page.waitForFunction(before => document.querySelector('.chat-scroll').scrollTop < before, track.before, { timeout: 5000 });
+
+  await focusUiWindow(app, page);
+  const fullscreen = enabled => win.evaluate((window, enabled) => new Promise((resolve, reject) => {
+    const event = enabled ? 'enter-full-screen' : 'leave-full-screen';
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => {
+      window.removeListener(event, done);
+      reject(Error(`Expected ${event}; native state=${window.isFullScreen()}, visible=${window.isVisible()}, focused=${window.isFocused()}, fullScreenable=${window.isFullScreenable()}`));
+    }, 7000);
+    window.once(event, done);
+    window.setFullScreen(enabled);
+  }), enabled);
+  await hover(1, height / 2, 'ew-resize');
+  await fullscreen(true);
+  try {
+    const full = await win.evaluate(window => window.getContentBounds());
+    await hover(1, Math.floor(full.height / 2), 'default', 'pointer');
+  } finally {
+    await fullscreen(false);
+  }
+  await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height,
+    { width, height }, { timeout: 5000 });
+  await focusUiWindow(app, page);
+  await page.mouse.move(width / 2, height / 2);
+  await hover(1, height / 2, 'ew-resize');
+}
 
 const materialProbe = path.join(testRoot, 'window-material-probe.node');
 execFileSync('/usr/bin/xcrun', [
@@ -82,7 +179,8 @@ try {
   const input = () => surface.getByRole('textbox', { name: '聊天消息', exact: true });
   await input().waitFor();
   await surface.waitForFunction(() => !document.querySelector('[aria-label="聊天消息"]').disabled);
-  const mainWindowId = await (await app.browserWindow(page)).evaluate((win) => win.id);
+  const main = await app.browserWindow(page);
+  const mainWindowId = await main.evaluate((win) => win.id);
   const material = await app.evaluate(
     ({ app, BrowserWindow }, { probePath, mainWindowId }) => {
       if (!app.getPath('userData').includes('/test/results/window-native-'))
@@ -96,6 +194,9 @@ try {
     { probePath: materialProbe, mainWindowId },
   );
   assert.ok(material.sidebars > 0 && material.visible > 0, JSON.stringify(material));
+  assert.equal(material.cursorViews, 0, 'The native frame has no intermediary VoxCue view');
+  assert.ok(material.frameOwnsTitle, 'The native frame itself receives the title-edge hit');
+  assert.equal(material.trafficLights, 3, 'All three native window buttons receive hit tests');
   assert.equal(
     await page.locator('body').evaluate((node) => getComputedStyle(node).backgroundColor),
     'rgba(0, 0, 0, 0)',
@@ -147,7 +248,8 @@ try {
   assert.equal(await page.locator('.window-controls').count(), 0);
   await captureRequested(page, 'mac-main-native-chrome-collapsed');
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
-  const main = await app.browserWindow(page);
+  await checkMainWindowCursors(app, page, main);
+  checks.push('主窗四边四角显示正确的缩放光标，文字、链接、滚动条与原生全屏恢复各自的光标');
   assert.equal(await main.evaluate((win) => win.isFullScreenable()), true);
   await main.evaluate(
     (win) =>

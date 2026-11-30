@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 export async function assertLoadingIcon(page, container) {
   const icon = container.locator('svg').first();
   await icon.waitFor({ state: 'visible' });
-  const mac = await page.evaluate(() => window.desktop.platform === 'macos');
-  if (mac) assert.ok(['progress.indicator', 'rays'].includes(await icon.getAttribute('data-sf-symbol')));
-  const animation = mac ? icon.locator('.macos-loading-sweep') : container;
+  const animation = await icon.evaluate(svg => getComputedStyle(svg).animationName !== 'none')
+    ? icon : container;
   const initial = await animation.evaluate((element) => ({
     name: getComputedStyle(element).animationName,
     transform: getComputedStyle(element).transform,

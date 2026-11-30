@@ -88,7 +88,7 @@ it('only creates remote usage sinks for explicitly attributed API requests', () 
 });
 
 it('attributes both audio lanes and each new sentence to its captured provider and region', async () => {
-  const tag = { session: 'synthetic-session', provider: 'aliyun' as const, region: 'singapore' as const };
+  const tag = { session: 'synthetic-session', provider: 'aliyun' as const, region: 'singapore' as const, measurementId: 'first-owner' };
   const f = fixture(() => {}, 'dashscope', tag);
   const microphone = f.addSource('microphone', 'mic-first');
   f.feed(false, 3);
@@ -96,6 +96,7 @@ it('attributes both audio lanes and each new sentence to its captured provider a
   f.feed(true);
   microphone.feed(true);
   const [system, mic] = f.streams;
+  f.engine.bindMeasurement('resumed-owner');
   system.usage!({ id: 'system-request', audioMs: 200 });
   mic.usage!({ id: 'mic-request', audioMs: 100 });
   f.feed(false);
@@ -109,7 +110,7 @@ it('attributes both audio lanes and each new sentence to its captured provider a
   expect(f.events.filter(event => event.type === 'usage')).toEqual([
     { type: 'usage', usage: { ...tag, id: 'system-request', audioMs: 200 } },
     { type: 'usage', usage: { ...tag, id: 'mic-request', audioMs: 100 } },
-    { type: 'usage', usage: { ...tag, id: 'next-system-request', audioMs: 64 } },
+    { type: 'usage', usage: { ...tag, measurementId: 'resumed-owner', id: 'next-system-request', audioMs: 64 } },
   ]);
 });
 

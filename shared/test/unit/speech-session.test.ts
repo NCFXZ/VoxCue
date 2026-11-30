@@ -143,6 +143,7 @@ it('仅转录暂停保留已确认单麦，重连不变输入方式，失败和�
   await coordinator.reconnect();
   expect(port.call).toHaveBeenLastCalledWith({
     op: 'start',
+    reconnect: true,
     options: confirmed.options,
     inputState: { inputMode: 'transcription', microphoneMuted: false },
   }, expect.any(AbortSignal));
@@ -380,6 +381,7 @@ it('音频恢复只改变本场设备，强制退休故障宿主并保留模型�
   expect(coordinator.configuration).toEqual({ ...before, options });
   expect(port.call).toHaveBeenLastCalledWith({
     op: 'start',
+    reconnect: true,
     options,
     inputState: { inputMode: 'remote', microphoneMuted: true },
   }, expect.any(AbortSignal));

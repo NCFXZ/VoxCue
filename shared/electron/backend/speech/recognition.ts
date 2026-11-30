@@ -15,6 +15,7 @@ type Slot = {
 };
 type Switch = {
   slot: Slot;
+  activated?(metadata: RecognizerMetadata): void;
   expedited?: boolean;
   resolve(value: RecognizerMetadata): void;
   reject(error: Error): void;
@@ -48,7 +49,7 @@ export class RecognitionRouter {
   private slot() {
     const slot: Slot = { abort: new AbortController(), priming: false, events: [] };
     const emit = (event: SpeechEvent) => {
-      if (event.type === 'usage') return this.emit(event);
+      if (event.type === 'usage' || event.type === 'api-transfer-meter') return this.emit(event);
       if (this.closed) return;
       if (this.current === slot) this.emit(event);
       else if (slot.priming && slot.events.length < 256) slot.events.push(event);
@@ -67,7 +68,8 @@ export class RecognitionRouter {
     this.history.clear();
     this.progress.clear();
   }
-  stage(options: object, phase: (value: 'loading' | 'waiting') => void) {
+  bindMeasurement(id?: string) { return this.current.port?.bindMeasurement?.(id); }
+  stage(options: object, phase: (value: 'loading' | 'waiting') => void, activated?: (metadata: RecognizerMetadata) => void) {
     if (this.closed || this.switching)
       return Promise.reject(Error('语音切换正在进行或服务已关闭。'));
     if (this.retiring.size || this.loading.size || this.cleanupErrors.length)
@@ -76,6 +78,7 @@ export class RecognitionRouter {
     return new Promise<RecognizerMetadata>((resolve, reject) => {
       const change: Switch = {
         slot,
+        activated,
         resolve,
         reject,
         timer: setTimeout(() => this.cancel('新识别器加载超时，仍使用原配置。'), 180000),
@@ -188,6 +191,8 @@ export class RecognitionRouter {
     change.slot.priming = false;
     this.switching = undefined;
     clearTimeout(change.timer);
+    // Publish the committed owner before any events buffered while priming it.
+    change.activated?.(change.slot.port!.metadata);
     for (const event of change.slot.events) this.emit(event);
     change.slot.events = [];
     change.resolve(change.slot.port!.metadata);

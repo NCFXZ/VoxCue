@@ -25,6 +25,13 @@ import {
   speechSwitchCancelled,
   speechSelection,
 } from '../../contracts/speechSettings';
+function sameServer(a?: SpeechServerAccess, b?: SpeechServerAccess) {
+  // The usage owner changes on resume. Credentials, provider and account changes still retire the worker.
+  const config = (server?: SpeechServerAccess) => server?.usage
+    ? { ...server, usage: { ...server.usage, measurementId: undefined } }
+    : server;
+  return JSON.stringify(config(a)) === JSON.stringify(config(b));
+}
 export interface NativeCapture {
   start(): Promise<void>;
   stop(intent?: 'recover'): Promise<void>;
@@ -69,6 +76,7 @@ export class SpeechController {
   private queued = 0;
   private pendingAudio = new Map<number, { source: AudioSource; ms: number; clockChanged: boolean }>();
   private recognitionClockOffsets = new Map<AudioSource, number>();
+  private captureTrustedFrom = new Map<AudioSource, number>();
   private pendingBySource = { system: 0, microphone: 0 };
   private drainingQwenQueue = false;
   private processedThrough = new Map<AudioSource, number>();
@@ -87,6 +95,8 @@ export class SpeechController {
   private restartAttempts = 0;
   private runningSince = 0;
   private lastProgress = 0;
+  private measurementId?: string;
+  private measuredAudioMs = 0;
   private wanted = false;
   private closed = false;
   private epoch = 0;
@@ -110,6 +120,7 @@ export class SpeechController {
   };
   private switching?: {
     id: number;
+    measurementId?: string;
     selection: ReturnType<typeof speechSelection>;
     server?: SpeechServerAccess;
     options: SpeechOptions;
@@ -146,7 +157,7 @@ export class SpeechController {
       if (this.changingInput) this.cancelRestart();
       return this.cancelInputState();
     }
-    if (call.op === 'switch-recognizer') return this.switchRecognizer(call.options, call.server);
+    if (call.op === 'switch-recognizer') return this.switchRecognizer(call.options, call.server, call.measurementId);
     if (call.op === 'control-switch') {
       const change = this.switching;
       if (change?.id === call.id && (call.action === 'cancel' || change.phase === 'waiting')) {
@@ -200,6 +211,10 @@ export class SpeechController {
     )
       this.state('error', '音频自动恢复已取消，请手动重新连接。', this.status.failureSource);
   }
+  private meter(phase: 'running' | 'progress' | 'retry' | 'error', failureSource?: SpeechStatus['failureSource']) {
+    if (this.measurementId)
+      this.emit({ type: 'recognition-meter', id: this.measurementId, phase, audioMs: this.measuredAudioMs, ...(failureSource ? { failureSource } : {}) });
+  }
   private state(
     state: SpeechStatus['state'],
     error?: string,
@@ -220,6 +235,7 @@ export class SpeechController {
       ...(this.switching ? { switching: this.switching.phase, switchId: this.switching.id } : {}),
       ...(this.managedInput ? { inputState: { ...this.inputState } } : {}),
     };
+    this.meter(state === 'running' || state === 'error' ? state : 'progress', failureSource);
     this.emit({ type: 'status', status: this.status });
     return this.status;
   }
@@ -236,7 +252,7 @@ export class SpeechController {
     if (publish) this.state(this.status.state);
     else this.status = { ...this.status, switching: undefined, switchId: undefined };
   }
-  private switchRecognizer(options: SpeechOptions, server?: SpeechServerAccess): Promise<SpeechStatus> {
+  private switchRecognizer(options: SpeechOptions, server?: SpeechServerAccess, measurementId?: string): Promise<SpeechStatus> {
     if (
       this.changingInput ||
       this.blockedInput.size ||
@@ -254,12 +270,13 @@ export class SpeechController {
     if (remoteSpeech(selection) && !server)
       return Promise.reject(Error('所选语音服务器不可用，请在设置中重新选择。'));
     if (JSON.stringify(selection) === JSON.stringify(this.selection) &&
-      JSON.stringify(server) === JSON.stringify(this.server))
+      sameServer(server, this.server))
       return Promise.resolve(this.status);
     return new Promise((resolve, reject) => {
       const id = ++this.sequence;
       this.switching = {
         id,
+        measurementId,
         selection,
         ...(remoteSpeech(selection) ? { server } : {}),
         options: structuredClone(options),
@@ -267,6 +284,7 @@ export class SpeechController {
         resolve,
         reject,
       };
+      if (measurementId) this.emit({ type: 'recognition-meter', phase: 'starting', id: measurementId, audioMs: 0 });
       this.state('running');
       this.worker!.postMessage({
         op: 'stage-recognizer',
@@ -451,6 +469,7 @@ export class SpeechController {
   }
   private capture(source: AudioSource, options: SpeechOptions, epoch: number, levelsOnly = false): NativeCapture {
     let wallOffset: number | undefined;
+    let expectedPacketAt: number | undefined;
     let sumSquares = 0;
     let sampleCount = 0;
     const capture = this.adapter.create(
@@ -477,6 +496,17 @@ export class SpeechController {
             wallOffset ??= Date.now() - timestamp;
             timestamp += wallOffset;
           }
+          if (this.measurementId) {
+            if (!validClock) this.captureTrustedFrom.set(source, Infinity);
+            else if (this.captureTrustedFrom.get(source) === Infinity &&
+                ((p.flags & 1) || expectedPacketAt === undefined || Math.abs(timestamp - expectedPacketAt) <= 100)) {
+              const nativeNow = this.adapter.captureClockNow?.();
+              this.captureTrustedFrom.set(source, nativeNow === undefined ? timestamp : timestamp + (Date.now() - nativeNow));
+            }
+            const base = this.captureTrustedFrom.get(source) === Infinity && !(p.flags & 1)
+              ? expectedPacketAt ?? timestamp : timestamp;
+            expectedPacketAt = base + p.samples.length / p.rate * 1000;
+          }
           this.audio(
             source, p.samples, p.rate, p.flags, timestamp,
             validClock ? p.timestamp : undefined,
@@ -500,6 +530,7 @@ export class SpeechController {
   private load() {
     if (this.ready) return this.ready;
     const worker = new Worker(path.join(__dirname, 'worker.js'));
+    let acknowledgedAudioMs = 0;
     this.worker = worker;
     this.failedWorker = undefined;
     this.ready = new Promise<void>((resolve, reject) => {
@@ -512,8 +543,14 @@ export class SpeechController {
       );
       this.loadingTimer = timer;
       worker.on('message', (m) => {
-        if (m.event?.type === 'usage') { this.emit(m.event); return; }
+        if (m.event?.type === 'usage' || m.event?.type === 'api-transfer-meter') { this.emit(m.event); return; }
         if (this.worker !== worker) return;
+        // The router owns an audio clock across recognizer swaps. A switch ACK includes
+        // the last frame processed by the old recognizer, even when it precedes its audio ACK.
+        if (Number.isFinite(m.audioMs) && m.audioMs >= acknowledgedAudioMs) {
+          this.measuredAudioMs += m.audioMs - acknowledgedAudioMs;
+          acknowledgedAudioMs = m.audioMs;
+        }
         if (m.ready) {
           clearTimeout(timer);
           this.chunkMs = m.chunkMs;
@@ -522,6 +559,9 @@ export class SpeechController {
         }
         if (m.event && this.failedWorker !== worker) {
           const source = m.event.type === 'segment' ? m.event.segment.source : m.event.source;
+          if (m.event.type === 'segment' && m.event.segment.final &&
+              m.event.segment.startMs < (this.captureTrustedFrom.get(source) ?? -Infinity))
+            m.event.segment.uncertainEndpointClock = true;
           if (m.event.type === 'gap' && source) this.processedThrough.delete(source);
           if (!source || this.inputEnabled(source)) this.emit(m.event);
         }
@@ -531,6 +571,9 @@ export class SpeechController {
           this.state('running');
         }
         if (change && m.switched === change.id) {
+          this.meter('progress');
+          this.measurementId = change.measurementId;
+          this.measuredAudioMs = 0;
           this.switching = undefined;
           // Qwen can have a valid backlog larger than Paraformer's 2s budget.
           // Keep its existing 30s cap while the new recognizer catches up;
@@ -574,7 +617,8 @@ export class SpeechController {
             if (update || (source === packet.source && !this.pendingBySource[source]))
               this.progress(source);
           }
-          if (m.ack % 100 === 0)
+          if (m.ack % 100 === 0) {
+            this.meter('progress');
             this.emit({
               type: 'metrics',
               queueMs: this.queued,
@@ -585,6 +629,7 @@ export class SpeechController {
               audioMs: m.audioMs,
               inferenceMs: m.inferenceMs,
             });
+          }
         }
         const completed = m.flushed ?? m.prepared ?? m.closed ?? m.inputSet;
         if (completed) {
@@ -762,6 +807,7 @@ export class SpeechController {
       clockChanged = previous !== undefined && Math.abs(offset - previous) > 100;
       if (previous === undefined || clockChanged) this.recognitionClockOffsets.set(source, offset);
       if (clockChanged) {
+        if (this.measurementId) this.captureTrustedFrom.set(source, timestamp + offset);
         this.worker.postMessage({ op: 'gap', source });
         this.emit({ type: 'gap', source, message: '系统时间已变化，转写已继续。' });
       }
@@ -819,6 +865,7 @@ export class SpeechController {
       this.restartAttempts = 0;
     const options = this.options && structuredClone(this.options);
     const inputState = this.managedInput ? { ...this.inputState } : undefined;
+    const server = this.server, measurementId = this.measurementId;
     this.cancelSwitch(false);
     this.state('error', message, failureSource);
     void this.enqueue(async () => {
@@ -855,8 +902,9 @@ export class SpeechController {
           const startup = new AbortController();
           this.restartStartup = startup;
           try {
+            this.meter('retry');
             return await this.execute(
-              { op: 'start', options: options!, inputState },
+              { op: 'start', options: options!, inputState, server, measurementId },
               { current, signal: startup.signal },
             );
           } finally {
@@ -1092,6 +1140,9 @@ export class SpeechController {
     }
     if (call.op !== 'start') throw Error('Invalid speech operation');
     if (this.captures.size) return this.status;
+    this.captureTrustedFrom.clear();
+    if (call.measurementId !== this.measurementId) this.measuredAudioMs = 0;
+    this.measurementId = call.measurementId;
     this.inputResumeClock.clear();
     this.managedInput = !!call.inputState;
     this.inputState = call.inputState
@@ -1109,17 +1160,23 @@ export class SpeechController {
     if (remoteSpeech(selection) && !server)
       throw Error('所选语音服务器不可用，请在设置中重新选择。');
     if (JSON.stringify(selection) !== JSON.stringify(this.selection) ||
-      JSON.stringify(server) !== JSON.stringify(this.server)) await this.retireWorker();
+      !sameServer(server, this.server)) await this.retireWorker();
+    const rebindUsage = this.worker && server?.usage &&
+      server.usage.measurementId !== this.server?.usage?.measurementId;
     this.selection = selection;
     this.server = server;
     const available = await waiting(this.adapter.devices(this.helper));
     if (!current()) return this.status;
     for (const source of call.options.sources) {
       const selected = call.options[source];
-      if (selected && !available.some((d) => d.source === source && d.id === selected))
+      if (selected && !available.some((d) => d.source === source && d.id === selected)) {
+        this.meter('error', source);
         throw Error('所选音频设备已不可用，请刷新设备列表。');
-      if (!available.some((d) => d.source === source))
+      }
+      if (!available.some((d) => d.source === source)) {
+        this.meter('error', source);
         throw Error('未发现' + (source === 'system' ? '播放' : '麦克风') + '设备。');
+      }
     }
     clearTimeout(this.idleModelTimer);
     this.state('loading');
@@ -1150,6 +1207,7 @@ export class SpeechController {
             this.worker!.postMessage({
               op: 'prepare',
               id,
+              ...(rebindUsage ? { measurementId: server!.usage!.measurementId ?? null } : {}),
               sources: call.options.sources,
               inputState: this.inputState,
             });

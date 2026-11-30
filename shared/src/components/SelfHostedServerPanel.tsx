@@ -8,6 +8,7 @@ import { t } from '../i18n';
 import { selfHostedServers } from '../services/selfHostedServers';
 import { userError } from '../services/errors';
 import { Button } from './ui/button';
+import { AnimatedCollection } from './ui/AnimatedCollection';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import { Edit, Play, Plus, Refresh, Server, ServerLink, Square } from './icons';
 import { InterviewReveal } from './InterviewReveal';
@@ -98,7 +99,7 @@ function ServerRow({ kind, server, use, expanded, onExpand, onEdit, onChanged, o
     }
   };
   return (
-    <div className="api-service" role="group" aria-label={server.name}>
+    <>
       <div className="settings-entry ai-service-row">
         <button type="button" className="ai-service-label api-service-disclosure"
           aria-expanded={expanded} aria-controls={details} onClick={() => onExpand(!expanded)}>
@@ -182,7 +183,7 @@ function ServerRow({ kind, server, use, expanded, onExpand, onEdit, onChanged, o
           ) : null}
         </InterviewReveal>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -218,18 +219,22 @@ export function SelfHostedServerPanel({ kind, use, targetServerId }: {
   const reload = () => setRevision((value) => value + 1);
   return (
     <section className="api-connections" aria-label={t('自建服务器')}>
-      {servers?.map((server) => (
-        <ServerRow key={server.id} kind={kind} server={server} use={use}
-          expanded={expanded === server.id}
-          onExpand={(open) => setExpanded(open ? server.id : null)}
-          onEdit={() => setEditing(server)}
-          onChanged={reload}
-          onRemoved={() => {
-            use.removed?.(server.id);
-            reload();
-          }}
-          onError={setError} />
-      ))}
+      <AnimatedCollection className="self-hosted-server-list" enabled={servers !== undefined} waitForDialogExit="change">
+        {(servers ?? []).map((server) => (
+          <div key={server.id} className="api-service" role="group" aria-label={server.name}>
+            <ServerRow kind={kind} server={server} use={use}
+              expanded={expanded === server.id}
+              onExpand={(open) => setExpanded(open ? server.id : null)}
+              onEdit={() => setEditing(server)}
+              onChanged={reload}
+              onRemoved={() => {
+                use.removed?.(server.id);
+                reload();
+              }}
+              onError={setError} />
+          </div>
+        ))}
+      </AnimatedCollection>
       <div className="settings-entry">
         <ServiceLabel icon={<ServerLink size={24} />} name={t('添加服务器')}
           status={kind === 'speech'

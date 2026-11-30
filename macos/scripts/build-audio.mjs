@@ -2,10 +2,12 @@ import workspace from '../../shared/scripts/workspace.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { prepareSilero } from './prepare-silero.mjs';
 if (path.resolve(process.cwd()) !== workspace.platformRoot)
   throw Error('Run from the macos installation.');
 if (process.platform !== 'darwin' || process.arch !== 'arm64')
   throw Error('Mac audio requires Apple Silicon.');
+await prepareSilero();
 mkdirSync('native/bin', { recursive: true });
 const binary = path.resolve('native/bin/VoxCue.Audio');
 const clock = path.resolve('native/bin/VoxCue.AudioClock.node');

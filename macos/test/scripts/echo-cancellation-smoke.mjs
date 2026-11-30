@@ -1,5 +1,7 @@
 import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import workspace from '../../../shared/scripts/workspace.mjs';
+import { workerAsarOptions, verifyWorkerModules, speechWorkerEntries } from '../../scripts/worker-asar.mjs';
+import { prepareSpeechFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
 import { readFile, writeFile, access, mkdir, cp } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -24,7 +26,9 @@ if (process.argv.includes('--runtime-bundle')) {
   );
   for (const file of [
     'shared/electron/backend/speech',
+    'shared/electron/backend/boundedJson.js',
     'shared/electron/backend/cancellable.js',
+    'shared/electron/backend/selfHosted/transcription.js',
     'shared/electron/contracts',
     'macos/electron/speech',
   ]) {
@@ -36,6 +40,7 @@ if (process.argv.includes('--runtime-bundle')) {
     '@ennuicastr/webrtcaec3.js',
     'sherpa-onnx-node',
     'sherpa-onnx-darwin-arm64',
+    'ws',
   ]) {
     const source = path.dirname(workspace.platformRequire.resolve(name + '/package.json'));
     const destination = path.join(input, 'node_modules', name);
@@ -46,10 +51,8 @@ if (process.argv.includes('--runtime-bundle')) {
     workspace.platformRequire.resolve('@electron/asar')
   );
   const archive = path.join(testRoot, 'app.asar');
-  await createPackageWithOptions(input, archive, {
-    unpackDir:
-      '{node_modules,dist-electron}',
-  });
+  await createPackageWithOptions(input, archive, workerAsarOptions);
+  await verifyWorkerModules(archive, speechWorkerEntries);
   runtime = archive + '.unpacked';
 }
 if (process.argv.length > 2) {
@@ -150,3 +153,17 @@ const code = await new Promise((resolve, reject) => {
   child.once('exit', resolve);
 });
 assert.equal(code, 0, 'Real Electron audio worker must exit successfully');
+if (process.argv.includes('--runtime-bundle')) {
+  const audio = await prepareSpeechFixtures();
+  const remote = spawnTestProcess(executable, [
+    path.join(import.meta.dirname, 'remote-worker-checks.cjs'), runtime,
+    path.join(workspace.platformRoot, 'native/bin/silero_vad.onnx'),
+    path.join(audio, 'english.wav'), path.join(testRoot, 'absent-asr-components'),
+  ], {
+    stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: '' },
+  });
+  assert.equal(await new Promise((resolve, reject) => {
+    remote.once('error', reject);
+    remote.once('exit', resolve);
+  }), 0, 'Remote workers must run from unpacked files');
+}

@@ -1,28 +1,25 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import workspace from '../../../shared/scripts/workspace.mjs';
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import { closeUiApp, focusUiWindow } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { requireUnlockedDesktop } from './desktop-session.mjs';
+import { buildSecureInputFixture } from './secure-input-fixture.mjs';
 
 requireUnlockedDesktop();
-const probe = path.join(testRoot, 'secure-input-probe.node');
-execFileSync('/usr/bin/xcrun', ['clang++', '-std=c++17', '-fobjc-arc', '-DNAPI_VERSION=8', '-bundle',
-  '-undefined', 'dynamic_lookup', '-arch', 'arm64', '-mmacosx-version-min=14.2',
-  '-I', path.join(workspace.platformRoot, '.cache/node-api-headers'),
-  path.join(workspace.platformRoot, 'test/fixtures/secure-input-probe.mm'), '-framework', 'AppKit', '-o', probe]);
 const fixture = path.join(testRoot, 'secure-input.cjs');
 await writeFile(fixture, `
 const { app, BrowserWindow } = require('electron');
-const { promptApiKey, controlApiKey } = require(app.getAppPath() + '/dist-electron/macos/electron/apiKeyPrompt.js');
+app.setAppPath(${JSON.stringify(workspace.platformRoot)});
+${buildSecureInputFixture()}
+const { promptApiKey, controlApiKey } = input;
 const field = { x: 40, y: 80, width: 160, height: 24, dark: false };
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ webPreferences: { sandbox:true, contextIsolation:true, nodeIntegration:false } });
   await win.loadURL('data:text/html,<title>Owned synthetic input</title><button>Tab target</button>');
   globalThis.input = {
-    probe: require(${JSON.stringify(probe)}).probe,
+    probe: secureInputProbe,
     open() {
       this.controller = new AbortController();
       this.tab = undefined;

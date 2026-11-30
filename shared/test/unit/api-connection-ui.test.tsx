@@ -222,6 +222,19 @@ it.each(['chat', 'interview'] as const)('restores the self-hosted model after sw
   ], { modelId: 'remote', effort: 'auto' })).toEqual({ modelId: 'chosen', effort: 'auto' });
 });
 
+it('distinguishes an unverified model from a confirmed missing model in both languages', () => {
+  const props = { models: [], modelId: 'selected', effort: 'auto' as const, onEffortChange: vi.fn(), onModelChange: vi.fn() };
+  const label = (loading: boolean, catalogVerified: boolean) =>
+    renderToStaticMarkup(<ModelReasoningControl {...props} loading={loading} catalogVerified={catalogVerified} />);
+  expect(label(true, false)).toContain('加载模型…');
+  expect(label(false, false)).toContain('暂时无法验证模型');
+  expect(label(false, true)).toContain('模型不可用');
+  useGeneralSettings.setState({ language: 'en' });
+  expect(label(true, false)).toContain('Loading models…');
+  expect(label(false, false)).toContain('Could not verify model availability');
+  expect(label(false, true)).toContain('Model unavailable');
+});
+
 it('shows the API default without presenting it as an explicit thinking level', () => {
   const model: ChatModel = {
     id: 'reasoner',

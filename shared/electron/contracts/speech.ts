@@ -61,7 +61,15 @@ export interface SpeechServerAccess {
   model?: string;
   name: string;
   /** Main-process accounting context, never included in public status. */
-  usage?: { session: string; provider: SpeechApiProvider; region?: SpeechApiRegion };
+  usage?: { session: string; provider: SpeechApiProvider; region?: SpeechApiRegion; measurementId?: string };
+}
+/** Per-socket deltas from actual WebSocket sends; terminal usage for the local ledger is independent. */
+export interface SpeechTransferSample {
+  id: string;
+  sequence: number;
+  minuteAt: number;
+  requests: number;
+  audioMs: number;
 }
 // Devices/model are confirmed before opening. Input state and autoAnswer can
 // change during the session through their controlled runtime operations.
@@ -96,16 +104,19 @@ export type InterviewAnswerRequest = {
   effort?: ReasoningEffort;
   question?: string;
   screenshotIds?: string[];
+  /** One-shot correlation for an automatic submission; null when the final segment is unknown. */
+  automaticTranscriptId?: string | null;
 };
 export type SpeechCall =
   { op: 'devices' | 'status' | 'pause' | 'stop' } | { op: 'start'; options: SpeechOptions };
 // Only the authenticated main-process interview coordinator can create these.
 export type SpeechServiceCall =
   | Exclude<SpeechCall, { op: 'start' }>
-  | { op: 'start'; options: SpeechOptions; inputState?: InterviewInputState; levelsOnly?: boolean; server?: SpeechServerAccess }
+  | { op: 'start'; options: SpeechOptions; inputState?: InterviewInputState; levelsOnly?: boolean; server?: SpeechServerAccess;
+      measurementId?: string; reconnect?: true }
   | { op: 'set-input-state'; state: InterviewInputState }
   | { op: 'cancel-input-state' }
-  | { op: 'switch-recognizer'; options: SpeechOptions; server?: SpeechServerAccess }
+  | { op: 'switch-recognizer'; options: SpeechOptions; server?: SpeechServerAccess; measurementId?: string }
   | { op: 'control-switch'; id: number; action: 'now' | 'cancel' }
   | { op: 'cancel-switch' }
   | { op: 'recording'; directory?: string };
@@ -146,9 +157,15 @@ export interface SpeechSegment {
   // Beginning of the VAD-confirmed trailing silence on the capture timeline.
   // It is independent of when final decoding / IPC finishes.
   silenceStartMs?: number;
+  /** A native capture timestamp was unavailable during this input period. */
+  uncertainEndpointClock?: true;
 }
+export type RemoteSpeechFailure = 'auth' | 'rate_limit' | 'timeout' | 'network' | 'disconnect' | 'response' | 'provider';
 export type SpeechEvent =
-  | { type: 'usage'; usage: { id: string; session: string; provider: SpeechApiProvider; region?: SpeechApiRegion; audioMs: number } }
+  | { type: 'api-transfer-meter'; measurementId: string; sample: SpeechTransferSample }
+  // Utility-to-main only. The main process consumes this before renderer dispatch.
+  | { type: 'recognition-meter'; id: string; phase: 'starting' | 'running' | 'progress' | 'retry' | 'error'; audioMs: number; failureSource?: SpeechStatus['failureSource'] }
+  | { type: 'usage'; usage: { id: string; session: string; provider: SpeechApiProvider; region?: SpeechApiRegion; measurementId?: string; audioMs: number } }
   | { type: 'recording'; active: boolean; draining?: true; error?: string }
   | { type: 'speech-start'; source: AudioSource }
   | {
@@ -163,6 +180,7 @@ export type SpeechEvent =
       message: string;
       /** Present for one failed remote sentence; absent for a source-wide audio discontinuity. */
       segmentId?: string;
+      failure?: RemoteSpeechFailure;
     }
   | { type: 'status'; status: SpeechStatus }
   | { type: 'segment'; segment: SpeechSegment }

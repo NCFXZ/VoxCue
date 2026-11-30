@@ -1,11 +1,19 @@
 import { t } from '../../i18n';
-import { useLayoutEffect, useRef, type ReactNode, type KeyboardEventHandler, type Ref } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type KeyboardEventHandler, type MouseEvent, type Ref } from 'react';
 import { headerCoverage } from '../../platform/chromeGeometry';
 import { X, Trash } from '../icons';
 import { Button } from './button';
 import { captureModalExit, clearModalExit } from './modal-motion';
 import { cancelViewSwitch } from './switchView';
 import './modal-motion.css';
+
+function isOnBackdrop(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right ||
+    event.clientY < rect.top || event.clientY > rect.bottom;
+}
+
 export function Modal({
   title,
   onClose,
@@ -48,6 +56,7 @@ export function Modal({
   backdrop?: 'viewport' | 'transparent';
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const backdropPointer = useRef<number | null>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -171,22 +180,22 @@ export function Modal({
         event.stopPropagation();
         onClose();
       }}
+      onPointerDownCapture={(event) => {
+        if (event.isPrimary && event.button === 0)
+          backdropPointer.current = isOnBackdrop(event) ? event.pointerId : null;
+      }}
+      onPointerCancelCapture={(event) => {
+        if (event.pointerId === backdropPointer.current) backdropPointer.current = null;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          const rect = event.currentTarget.getBoundingClientRect();
-          if (
-            event.clientX < rect.left ||
-            event.clientX > rect.right ||
-            event.clientY < rect.top ||
-            event.clientY > rect.bottom
-          ) {
-            // Consume the dismissing click; it must not activate a control
-            // beneath the native dialog or reach a different application.
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-          }
-        }
+        const startedOnBackdrop = backdropPointer.current !== null &&
+          'pointerId' in event.nativeEvent && event.nativeEvent.pointerId === backdropPointer.current;
+        backdropPointer.current = null;
+        if (!isOnBackdrop(event)) return;
+        // A selection drag ending outside can also produce a click on the native backdrop.
+        event.preventDefault();
+        event.stopPropagation();
+        if (startedOnBackdrop) onClose();
       }}
     >
       {fixedHeader && heading}

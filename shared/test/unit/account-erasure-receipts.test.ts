@@ -48,6 +48,8 @@ it('recovers a lost committed acknowledgement across a restart without erasing t
   const journal = receipts(fetcher);
   const initial = new CloudAccountClient({ origin, deviceLabel: 'test', vault, fetcher, erasures: journal });
   expect(await initial.call(deletion, 'account:' + first)).toMatchObject({ ok: false, error: expect.stringContaining('重新打开后会继续核实') });
+  expect(journal.hasPending(first)).toBe(true);
+  expect(journal.hasPending(second)).toBe(false);
   const pending = await journal.prepare(first, true);
   expect(pending.fresh).toBe(false);
   const bytes = await readFile(path.join(root, 'account-erasure-intents', first + '.bin'));
@@ -58,6 +60,7 @@ it('recovers a lost committed acknowledgement across a restart without erasing t
   const erased = vi.fn(async (_shared: boolean) => {});
   const after = receipts(fetcher);
   expect(await after.recover(id => restored.recoverErasedOwner(id, erased))).toEqual(new Set());
+  expect(after.hasPending(first)).toBe(false);
   expect(erased).toHaveBeenCalledExactlyOnceWith(false);
   expect(restored.snapshot().user?.id).toBe(second);
   expect(vault.clear).not.toHaveBeenCalled();
@@ -85,6 +88,8 @@ it('keeps old servers and wrong-account or unavailable receipts unconfirmed and 
   const offline = receipts(vi.fn(async () => { throw Error('offline'); }));
   await offline.recover(async id => { cleaned.push(id); });
   expect(cleaned).toEqual([valid, locked]);
+  for (const id of [legacy, unknown, corrupt]) expect(offline.hasPending(id)).toBe(true);
+  for (const id of [valid, locked]) expect(offline.hasPending(id)).toBe(false);
   expect((await journal.prepare(unknown, true)).fresh).toBe(false);
   expect((await journal.prepare(legacy, false)).fresh).toBe(false);
 });
@@ -99,8 +104,10 @@ it('discards a fresh explicit rejection but retains an older unresolved intent o
     vault: { read: async () => ({ origin, credentials: session(id) }), write: vi.fn(), clear: vi.fn() } });
   expect((await client.call(deletion, 'account:' + randomUUID())).ok).toBe(false);
   expect((await client.call(deletion, 'account:' + id)).ok).toBe(false);
+  expect(journal.hasPending(id)).toBe(false);
   expect((await journal.prepare(id, true)).fresh).toBe(true);
   expect((await client.call(deletion, 'account:' + id)).ok).toBe(false);
+  expect(journal.hasPending(id)).toBe(true);
   expect((await journal.prepare(id, true)).fresh).toBe(false);
 });
 

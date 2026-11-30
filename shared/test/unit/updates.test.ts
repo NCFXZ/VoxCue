@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { UpdateService, type UpdateDriver } from '../../../shared/electron/backend/updates/service';
+import type { UpdateDownloadMethod } from '../../electron/contracts/telemetryOperations';
 
 class Driver extends EventEmitter implements UpdateDriver {
   autoDownload = true;
@@ -16,10 +17,12 @@ class Driver extends EventEmitter implements UpdateDriver {
   restoreDownloadedUpdate = vi.fn(async (_signal?: AbortSignal) => false);
   isAutomaticDownloadAllowed = vi.fn(() => true);
   lastCheckedAt = vi.fn<() => number | null>(() => Date.now());
-  downloadUpdate = vi.fn(async (_signal?: AbortSignal) => {
+  lastCheckSource = vi.fn<() => 'network' | 'cache' | 'unknown'>(() => 'network');
+  downloadUpdate = vi.fn(async (_signal?: AbortSignal, _report?: (method: UpdateDownloadMethod) => void) => {
     this.emit('update-downloaded');
   });
   quitAndInstall = vi.fn();
+  reportsInstallHandoff = false;
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -32,11 +35,13 @@ function deferred<T>() {
 }
 function setup(autoDownload = true) {
   const driver = new Driver();
+  const record = vi.fn();
   const emit = vi.fn();
   const prepareInstall = vi.fn(async () => true);
   const context = { interview: false };
   const saveAutoDownload = vi.fn();
   const service = new UpdateService({
+    captureOperations: () => ({ record }),
     currentVersion: '0.1.0',
     autoDownload,
     saveAutoDownload,
@@ -45,10 +50,74 @@ function setup(autoDownload = true) {
     prepareInstall,
     isInterviewActive: () => context.interview,
   });
-  return { driver, emit, prepareInstall, context, service, saveAutoDownload };
+  return { driver, emit, prepareInstall, context, service, saveAutoDownload, record };
 }
 
 describe('应用更新生命周期', () => {
+  it('keeps confirmed offers, no-update checks, cached downloads and handoffs distinct by release', async () => {
+    const s = setup(false);
+    s.driver.lastCheckSource.mockReturnValueOnce('network').mockReturnValueOnce('cache');
+    s.driver.checkForUpdates.mockImplementationOnce(async () => {
+      s.driver.emit('update-not-available');
+      return { cancellationToken: { cancel() {} } };
+    }).mockImplementationOnce(async () => {
+      s.driver.emit('update-available', { version: '1.5.1+build.12' });
+      return { cancellationToken: { cancel() {} } };
+    });
+    await s.service.check();
+    s.driver.restoreDownloadedUpdate.mockResolvedValueOnce(true);
+    await s.service.check();
+    await s.service.install();
+    expect(s.record.mock.calls.flat().filter(event => event.type === 'update_delivery')).toEqual([
+      { type: 'update_delivery', stage: 'check', result: 'up_to_date', source: 'network' },
+      { type: 'update_delivery', stage: 'download', result: 'success', method: 'cached', targetVersion: '1.5.1' },
+      { type: 'update_delivery', stage: 'check', result: 'available', source: 'cache', targetVersion: '1.5.1' },
+      { type: 'update_delivery', stage: 'install', result: 'handed_off', targetVersion: '1.5.1' },
+    ]);
+  });
+  it('retains a verified download outcome if installation starts before its driver call returns', async () => {
+    const s = setup(false);
+    await s.service.check();
+    const returned = deferred<void>();
+    s.driver.downloadUpdate.mockImplementationOnce(async () => {
+      s.driver.emit('update-downloaded');
+      await returned.promise;
+    });
+    const pending = s.service.download();
+    await s.service.install();
+    returned.resolve();
+    await pending;
+    expect(s.record.mock.calls.flat()).toContainEqual({ type: 'update_operation', action: 'download', method: 'unknown', outcome: 'success' });
+  });
+  it('records one terminal check, one download method after fallback and the actual native handoff', async () => {
+    const s = setup(false);
+    s.driver.checkForUpdates.mockRejectedValueOnce(Error('private check error'));
+    await s.service.check();
+    await s.service.check();
+    s.driver.downloadUpdate.mockImplementationOnce(async (_signal, report) => {
+      report?.('delta');
+      report?.('full_fallback');
+      s.driver.emit('download-progress', { percent: 30 });
+      s.driver.emit('update-downloaded');
+    });
+    await Promise.all([s.service.download(), s.service.download()]);
+    s.driver.reportsInstallHandoff = true;
+    let commit!: () => void;
+    s.driver.quitAndInstall.mockImplementation((_silent, _force, done) => { commit = done; });
+    await s.service.install();
+    s.driver.emit('error', Error('private native error'));
+    const retired = commit;
+    await s.service.install();
+    retired();
+    expect(s.record.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ outcome: 'handed_off' }));
+    commit();
+    commit();
+    expect(s.record.mock.calls.flat().filter(event => event.type === 'update_operation')).toEqual([
+      { type: 'update_operation', action: 'check', outcome: 'failure' }, { type: 'update_operation', action: 'check', outcome: 'success' },
+      { type: 'update_operation', action: 'download', method: 'full_fallback', outcome: 'success' },
+      { type: 'update_operation', action: 'install', outcome: 'failure' }, { type: 'update_operation', action: 'install', outcome: 'handed_off' },
+    ]);
+  });
   it('关闭自动下载只提示更新；重新开启后下载但不会自动安装', async () => {
     const s = setup(false);
     await s.service.start();

@@ -69,6 +69,8 @@ import { providerCredentialMessages, type AccountService, type AIService } from 
 import { SelectedChatService } from './application/providers';
 import { registerChatIpc } from './ipc/chat';
 import { registerApiConnectionIpc } from './ipc/apiConnections';
+import { aiConfigurationTarget, interviewContextDetail } from './contracts/telemetryOperations';
+import { observeConfiguration } from './application/configurationMetrics';
 import { apiProviders, isApiProvider } from './contracts/apiConnections';
 import { speechApiProviders } from './contracts/speechApi';
 import { registerInterviewIpc } from './ipc/interview';
@@ -84,6 +86,7 @@ import { registerRecordingScheme, registerRecordings } from './ipc/recordings';
 import { RecordingLibrary } from './backend/interview/recordings';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { SpeechHost } from './backend/speech/host';
+import { SpeechMeasurements } from './backend/speech/measurements';
 import { SpeechHardwareProbe } from './backend/speech/hardware';
 import type {
   AudioDevice,
@@ -101,7 +104,7 @@ import {
   validateInterviewModel,
   validateInterviewInput,
 } from './application/speech';
-import { handleDesktop, isMainDocumentNavigation, onDesktop, sendDesktop } from './ipc/handle';
+import { handleDesktop, isMainDocumentNavigation, onDesktop, requireWindowFrame, sendDesktop } from './ipc/handle';
 import { InterviewShortcutController, interviewShortcutsBounds } from './interviewShortcuts';
 import { defaultShortcuts } from './contracts/shortcuts';
 import type { InterviewShortcutsState } from './contracts/desktop';
@@ -170,6 +173,7 @@ let interviewOpening = false;
 let updateFlush: { resolve(saved: boolean): void; reject(error: Error): void } | null = null;
 let speech: SpeechHost | undefined;
 let speechSessions: SpeechCoordinator | undefined;
+const speechMeasurements = new SpeechMeasurements();
 const interviewAudioIntent = new InterviewAudioIntent();
 const interviewContext = new InterviewContext();
 let demoSession = false;
@@ -1099,6 +1103,7 @@ function createMainWindow() {
   // Chromium binds custom media loaders when the document navigates.
   enableRecordingPlayback(session.fromPartition(options.webPreferences!.partition!));
   mainWindow = new BrowserWindow(options);
+  desktopPlatform.prepareMainWindowCursor?.(mainWindow);
   restrictWindowNavigation(mainWindow);
   whenWindowReady(mainWindow, desktopPlatform, () => {
     mainWindow?.show();
@@ -1272,6 +1277,7 @@ app.whenReady().then(async () => {
   const componentFetch: typeof fetch = (url, options) =>
     session.fromPartition('voxcue-components').fetch(String(url), options);
   components = new ComponentService({
+    captureOperations: () => telemetry?.captureDetail(),
     root: componentRoot,
     packages: packagesFor(process.platform, process.arch),
     managed: managedComponents,
@@ -1336,10 +1342,7 @@ app.whenReady().then(async () => {
       })
     : Promise.resolve();
   handleDesktop('appearance:language', (event, ...args) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || ![loginWindow, mainWindow, interviewWindow].includes(win))
-      throw Error('Unauthorized window');
-    if (event.senderFrame !== event.sender.mainFrame) throw Error('Unauthorized frame');
+    requireWindowFrame(event, [loginWindow, mainWindow, interviewWindow]);
     if (args.length !== 1 || !isUILanguage(args[0])) throw Error('Invalid UI language');
     const changedLanguage = uiLanguage !== args[0];
     uiLanguage = args[0];
@@ -1354,9 +1357,7 @@ app.whenReady().then(async () => {
       if (window && !window.isDestroyed()) window.setTitle(nativeText(title));
   });
   handleDesktop('appearance:theme', (event, ...args) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || ![loginWindow, mainWindow].includes(win)) throw new Error('Unauthorized window');
-    if (event.senderFrame !== event.sender.mainFrame) throw Error('Unauthorized frame');
+    requireWindowFrame(event, [loginWindow, mainWindow]);
     if (args.length !== 1 || !['system', 'light', 'dark'].includes(args[0]))
       throw Error('Invalid theme');
     if (!nativePresentation || !desktopPlatform.presentation?.nativeTheme)
@@ -1364,11 +1365,7 @@ app.whenReady().then(async () => {
     nativePresentation.setTheme(args[0]);
   });
   handleDesktop('appearance:accent', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || ![loginWindow, mainWindow, interviewWindow, interviewShortcutsWindow].includes(win))
-      throw new Error('Unauthorized window');
-    if (win === interviewShortcutsWindow && event.senderFrame !== event.sender.mainFrame)
-      throw Error('Unauthorized frame');
+    requireWindowFrame(event, [loginWindow, mainWindow, interviewWindow, interviewShortcutsWindow]);
     return systemAccent();
   });
   systemPreferences.on('accent-color-changed', () => {
@@ -1545,7 +1542,11 @@ app.whenReady().then(async () => {
     origin: cloudOrigin(environment.accountOrigin, environment.allowLocalAccount === true),
     fetcher: desktopPlatform.accountFetch,
     enabled: app.isPackaged,
-    storageReady: recoverErasures(),
+    storageReady: recoverErasures().then(async () => {
+      if (credentialEncryption?.unavailableReason) await erasures.loadPendingOwners();
+    }),
+    blockedErasureOwner: id => erasures.hasPending(id) || blockedErasures.has(id) ||
+      (!!credentialEncryption?.unavailableReason && legacyUnconfirmedOwner === 'account:' + id),
     proofVault: telemetryProofVault,
     identityProvider: (installationId, userId, signal) =>
       cloudAccount.telemetryIdentity(installationId, userId, signal),
@@ -1685,6 +1686,7 @@ app.whenReady().then(async () => {
     })();
     if (result.ok && call.action === 'delete') {
       erasingAccount = true;
+      speechMeasurements.release();
       await telemetry?.close();
       // Retire all writers before clearing browser databases. A persisted marker retries interrupted cleanup at startup.
       setTimeout(() => {
@@ -1800,6 +1802,7 @@ app.whenReady().then(async () => {
     if (activeProfile?.owner === owner) return;
     if (activeProfile || mainWindow || retiringProfile) throw Error('主窗口尚未完成退出，请稍后重试。');
     const profile = createAccountProfile(owner, {
+      captureOperations: () => telemetry?.captureDetail(),
       root: app.getPath('userData'), version: app.getVersion(), ragModel: resources.ragModel,
       prepareKnowledgeDatabase: platformPolicy.prepareKnowledgeDatabase,
       codexLoginStatus: desktopPlatform.codexLoginStatus,
@@ -1875,6 +1878,7 @@ app.whenReady().then(async () => {
       throw new Error('Unauthorized window');
   };
   updates = new UpdateService({
+    captureOperations: () => telemetry?.captureDetail(),
     currentVersion: app.getVersion(),
     autoDownload: false,
     saveAutoDownload: (enabled) => saveAutoDownload(
@@ -2081,6 +2085,13 @@ app.whenReady().then(async () => {
     if (isApiProvider(service) && profile.api.busy(service)) throw Error('API 密钥操作正在进行。');
     if (service === 'self-hosted' && profile.servers.busy()) throw Error('服务器操作正在进行。');
     signingIn = true;
+    const previous = selection.connected ? selection.service : undefined;
+    const scope = previous !== service ? telemetry?.captureDetail() : undefined;
+    const target = aiConfigurationTarget(service);
+    const recordEnabled = () => {
+      if (previous) scope?.record({ type: 'service_configuration', target: aiConfigurationTarget(previous), action: 'disable', outcome: 'success' });
+      scope?.record({ type: 'service_configuration', target, action: 'enable', outcome: 'success' });
+    };
     selection.changing();
     invalidateModels();
     try {
@@ -2093,6 +2104,7 @@ app.whenReady().then(async () => {
       if (service === 'chatgpt' || service === 'copilot') await profile.accounts.set(service, true, session.user);
       if (mainWindow && !mainCloseApproved) {
         await selection.set(service, true);
+        recordEnabled();
         chatIpc?.cancelActive();
         historyJobs?.cancelAll();
         return session;
@@ -2102,7 +2114,11 @@ app.whenReady().then(async () => {
       await selection.set(service, true);
       if (activeProfile !== profile) throw Error('登录已取消。');
       createMainWindow();
+      recordEnabled();
       return session;
+    } catch (error) {
+      scope?.record({ type: 'service_configuration', target, action: 'enable', outcome: 'failure' });
+      throw error;
     } finally {
       signingIn = false;
     }
@@ -2171,6 +2187,7 @@ app.whenReady().then(async () => {
     disconnecting = true;
     const target = service ?? selection.service;
     const selected = target === selection.service;
+    const scope = selected && selection.connected ? telemetry?.captureDetail() : undefined;
     try {
       if (selected) {
         selection.changing();
@@ -2181,7 +2198,7 @@ app.whenReady().then(async () => {
         interviewIpc?.cancel();
         interviewCloseApproved = true;
         interviewWindow?.close();
-        await selection.set(target, false);
+        await observeConfiguration(scope, aiConfigurationTarget(target), 'disable', () => selection.set(target, false));
       }
       const result = !logout || isApiProvider(target) || target === 'self-hosted' ? { warning: null }
         : await (target === 'copilot' ? copilotAuth : auth).signOut();
@@ -2282,6 +2299,12 @@ app.whenReady().then(async () => {
       return usage;
     },
     requireMain,
+    requireLinkWindow(event) {
+      if (event.sender === mainWindow?.webContents) return requireMain(event);
+      requireInterview(event);
+      if (!speechSessions?.configuration || interviewCloseApproved || closingMain)
+        throw Error('Unauthorized window');
+    },
     isDemo: () => demoSession,
     openLink: (url) => shell.openExternal(url),
     telemetry,
@@ -2532,6 +2555,7 @@ app.whenReady().then(async () => {
     },
     isDemo: () => demoSession,
     configuration: () => speechSessions?.configuration,
+    speechSource: () => speechMeasurements.runningSource(),
     updateModel: (value, models) => speechSessions!.updateModel(value, models),
     context: interviewContext,
     captureScreen: (signal) =>
@@ -2664,7 +2688,10 @@ app.whenReady().then(async () => {
     speechModelRoot,
     audioHelper,
     (event) => {
+      if (event.type === 'recognition-meter') { speechMeasurements.meter(event); return; }
+      if (event.type === 'api-transfer-meter') { speechMeasurements.transfer(event.measurementId, event.sample); return; }
       if (event.type === 'usage') {
+        speechMeasurements.usage(event.usage);
         const profile = activeProfile;
         if (profile && event.usage.session === profile.speechUsageSession &&
           profile.owner === expectedOwner() && !leavingAccount && !erasingAccount)
@@ -2693,14 +2720,20 @@ app.whenReady().then(async () => {
           }
         }
         if (coordinator.blocksInput(event) || !current()) return;
-        if (event.type === 'status') telemetry?.speechState(event.status.state);
+        if (event.type === 'status') {
+          telemetry?.speechState(event.status.state);
+          if (event.status.state === 'error') speechMeasurements.error(event.status.failureSource);
+        }
+        if (event.type === 'gap') speechMeasurements.gap(event);
         if (
           event.type === 'segment' &&
           event.segment.final &&
           event.segment.text.trim() &&
           event.segment.reason !== 'discontinuity'
-        )
-          telemetry?.transcript(event.segment.id);
+        ) {
+          const speechEndToFinalMs = speechMeasurements.final(event.segment);
+          telemetry?.transcript(event.segment.id, speechMeasurements.currentSource(), speechEndToFinalMs);
+        }
         if (!current()) return;
         interviewContext.event(event, questionSource(coordinator.inputState?.inputMode));
         if (current()) sendDesktop(owner.webContents, 'speech:event', event);
@@ -2715,22 +2748,30 @@ app.whenReady().then(async () => {
     // The selected speech server's token is read here and kept out of renderer-facing calls.
     async call(call, signal) {
       signal?.throwIfAborted();
-      if (call.op === 'start' || call.op === 'switch-recognizer') {
-        const profile = currentProfile();
-        const { speechModel, speechServer, speechProvider, speechApiModel, speechApiRegion } = call.options;
-        if (speechModel === 'server') call = { ...call, server: await profile.servers.speech(speechServer!) };
-        if (speechModel === 'api') {
-          const server = await profile.speechKeys.access(speechProvider!, speechApiModel!, speechApiRegion);
-          call = { ...call, server: { ...server, usage: { session: profile.speechUsageSession,
-            provider: speechProvider!, ...(speechApiRegion ? { region: speechApiRegion } : {}) } } };
+      const capture = !demoSession && speechSessions?.target === 'interview' ? () => telemetry?.captureDetail('interview') : undefined;
+      return speechMeasurements.call(call, capture, signal, async measurementId => {
+        if (call.op === 'start' || call.op === 'switch-recognizer') {
+          const profile = currentProfile();
+          const { speechModel, speechServer, speechProvider, speechApiModel, speechApiRegion } = call.options;
+          if (speechModel === 'server') call = { ...call, server: await profile.servers.speech(speechServer!) };
+          if (speechModel === 'api') {
+            const server = await profile.speechKeys.access(speechProvider!, speechApiModel!, speechApiRegion);
+            call = { ...call, server: { ...server, usage: { session: profile.speechUsageSession,
+              provider: speechProvider!, ...(speechApiRegion ? { region: speechApiRegion } : {}),
+              ...(measurementId ? { measurementId } : {}) } } };
+          }
+          signal?.throwIfAborted();
+          if (activeProfile !== profile || profile.owner !== expectedOwner() || leavingAccount || erasingAccount)
+            throw Error('账号已变化，请重新操作。');
+          if (measurementId) {
+            speechMeasurements.resolved(measurementId, call.options, call.server);
+            call = { ...call, measurementId };
+          }
         }
-        signal?.throwIfAborted();
-        if (activeProfile !== profile || profile.owner !== expectedOwner() || leavingAccount || erasingAccount)
-          throw Error('账号已变化，请重新操作。');
-      }
-      return speechHost.call(call, signal);
+        return speechHost.call(call, signal);
+      });
     },
-    stop: () => speechHost.stop(),
+    stop: () => { speechMeasurements.release(); speechHost.stop(); },
   });
   enableRecordingPlayback = registerRecordings({
     requireMain,
@@ -2944,7 +2985,11 @@ app.whenReady().then(async () => {
       openInterview();
       return;
     }
-    if (!demoSession) telemetry?.beginInterview();
+    if (!demoSession && telemetry) {
+      telemetry.beginInterview();
+      const scope = telemetry.captureDetail('interview');
+      if (scope?.interviewId) scope.record(interviewContextDetail(configuration, scope.interviewId));
+    }
     let stage: TelemetryStage = 'preflight';
     const openingAbort = new AbortController();
     const abortOpening = () => openingAbort.abort();
@@ -3335,6 +3380,7 @@ app.on('before-quit', (event) => {
     event.preventDefault();
     if (telemetryClosing) return;
     telemetryClosing = true;
+    speechMeasurements.release();
     void telemetry
       .close()
       .catch(() => console.error('Telemetry shutdown did not finish cleanly.'))

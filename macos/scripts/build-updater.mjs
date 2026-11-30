@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { sparkleTools } from './sparkle-tools.mjs';
 const root = workspace.platformRoot;
-const tools = await sparkleTools();
+await using sparkle = await sparkleTools();
 const headers = path.join(root, '.cache/node-api-headers');
 await mkdir(headers, { recursive: true });
 await mkdir(path.join(root, 'native/bin'), { recursive: true });
@@ -32,7 +32,7 @@ for (const [command, args] of [
       '-I',
       headers,
       '-F',
-      tools,
+      sparkle.path,
       '-Wl,-rpath,@loader_path/../../Frameworks',
       path.join(root, 'native/Updater.mm'),
       '-framework',

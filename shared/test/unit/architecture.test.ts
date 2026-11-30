@@ -56,28 +56,11 @@ describe('长期模块边界', () => {
     expect(result.cycles).toEqual([]);
   });
   it('平台不得恢复独立界面实现，哪怕不导入任何模块', () => {
-    for (const platform of ['macos', 'windows']) {
-      const graph = new Map([[`${platform}/src/Control.tsx`, []]]);
+    for (const file of ['macos/src/icons.tsx', 'macos/src/mobile/MobileIcon.tsx', 'windows/src/Control.tsx']) {
+      const graph = new Map([[file, []]]);
       expect(boundaryViolations(graph)).toHaveLength(1);
       expect(boundaryViolations(graph)[0]).toContain('shared/src');
     }
-  });
-  it('Mac仅允许SF Symbols图标适配，不扩大到控件或系统调用', () => {
-    const graph = (target: string) =>
-      new Map([['macos/src/icons.tsx', [{ target, line: 1, typeOnly: false }]]]);
-    expect(boundaryViolations(graph('react'))).toEqual([]);
-    expect(boundaryViolations(graph('macos/src/symbols.json'))).toEqual([]);
-    expect(boundaryViolations(graph('macos/src/control-symbols.css'))).toEqual([]);
-    for (const target of ['electron', 'node:fs', 'shared/src/components/ui/button.tsx'])
-      expect(boundaryViolations(graph(target))).not.toEqual([]);
-  });
-  it('Mac 手机符号适配仅导入共享图标类型与符号样式', () => {
-    const graph = (target: string, typeOnly = false) =>
-      new Map([['macos/src/mobile/MobileIcon.tsx', [{ target, line: 1, typeOnly }]]]);
-    expect(boundaryViolations(graph('shared/src/mobile/MobileIcon.tsx', true))).toEqual([]);
-    expect(boundaryViolations(graph('macos/src/mobile/symbols.css'))).toEqual([]);
-    expect(boundaryViolations(graph('shared/src/mobile/MobileIcon.tsx'))).not.toEqual([]);
-    expect(boundaryViolations(graph('electron'))).not.toEqual([]);
   });
   it('区分 type-only、重导出、动态 import 和 CommonJS require', () => {
     const edges = dependencies(

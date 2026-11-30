@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { SpeechCoordinator } from '../../electron/application/speech';
+import { SpeechMeasurements } from '../../electron/backend/speech/measurements';
 import type { SpeechOptions } from '../../electron/contracts/speech';
 import { defaultSpeechApiModel } from '../../electron/contracts/speechApi';
 const runtime = vi.hoisted(() => ({ fork: vi.fn() }));
@@ -52,9 +53,10 @@ function fixture(kind: 'server' | 'api') {
     const currentProfile = () => activeProfile;
     const expectedOwner = () => 'synthetic';
     const leavingAccount = false, erasingAccount = false;
+    const demoSession = false, speechSessions = { target: 'interview' }, telemetry = undefined;
     return { call: ({${callMethod.getText(source)}}).call, replace: (next) => { activeProfile = next; } };
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const ports = new Function('profile', 'speechHost', code)(profile, host);
+  const ports = new Function('profile', 'speechHost', 'speechMeasurements', code)(profile, host, new SpeechMeasurements());
   const coordinator = new SpeechCoordinator({ call: ports.call, stop: () => host.stop() });
   const options: SpeechOptions = { sources: ['system'], speechModel: kind, ...(kind === 'server'
     ? { speechServer: '11111111-1111-1111-1111-111111111111' }

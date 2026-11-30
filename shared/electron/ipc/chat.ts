@@ -1,5 +1,5 @@
 import type { AIChatService } from '../backend/chat/ports';
-import { publicFailure } from '../backend/chat/errors';
+import { completedWithNonFatalWarning, publicFailure } from '../backend/chat/errors';
 import { batchChatEvents } from '../backend/chat/events';
 import { validSource, validateRequest } from '../backend/chat/validation';
 import {
@@ -13,10 +13,12 @@ import { handleDesktop, sendDesktop } from './handle';
 import type { Telemetry } from '../backend/telemetry/service';
 import type { AccountService } from '../contracts/auth';
 import type { AccountUsage } from '../contracts/accountUsage';
+import { aiErrorCategory } from '../contracts/telemetryAi';
 
 interface Dependencies {
   chat: AIChatService;
   requireMain(event: Electron.IpcMainInvokeEvent): void;
+  requireLinkWindow(event: Electron.IpcMainInvokeEvent): void;
   isDemo(): boolean;
   openLink(url: string): Promise<void>;
   telemetry?: Pick<Telemetry, 'activity' | 'answer'>;
@@ -26,10 +28,13 @@ interface Dependencies {
 // orchestration has no Electron dependency and can be tested independently.
 export function registerChatIpc(dependencies: Dependencies) {
   const { chat } = dependencies;
-  const requireMain = (event: Electron.IpcMainInvokeEvent) => {
-    dependencies.requireMain(event);
+  const requireMainFrame = (event: Electron.IpcMainInvokeEvent) => {
     if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame)
       throw Error('Unauthorized frame');
+  };
+  const requireMain = (event: Electron.IpcMainInvokeEvent) => {
+    dependencies.requireMain(event);
+    requireMainFrame(event);
   };
   const activeChats = new Map<
     string, { sender: Electron.WebContents; controller: AbortController }
@@ -124,7 +129,7 @@ export function registerChatIpc(dependencies: Dependencies) {
     try {
       controller.signal.throwIfAborted();
       dependencies.telemetry?.activity('chat_send');
-      metric = dependencies.telemetry?.answer('chat');
+      metric = dependencies.telemetry?.answer('chat', { modelId: validated.modelId, effort: validated.effort });
       const result = await chat.stream(
         validated,
         (value) => {
@@ -146,19 +151,20 @@ export function registerChatIpc(dependencies: Dependencies) {
           }
         },
         controller.signal,
+        metric,
       );
       controller.signal.throwIfAborted();
       if (event.sender.isDestroyed()) throw new DOMException('Aborted', 'AbortError');
       if (result.answerText?.trim()) metric?.first();
-      metric?.finish(
-        !result.warning && (result.answerText ?? partial.answerText)?.trim()
-          ? 'success'
-          : 'failure',
-      );
+      const completedAnswer = !!(result.answerText ?? partial.answerText)?.trim();
+      metric?.finish(!result.warning && completedAnswer ? 'success' : 'failure', {
+        completedAnswer: completedWithNonFatalWarning(result.answerText, result.warning),
+        usage: result.usage, error: completedAnswer ? 'other' : 'empty_response',
+      });
       return { ok: true, ...result };
     } catch (error) {
-      metric?.finish(controller.signal.aborted ? 'cancelled' : 'failure');
       const failure = publicFailure(error);
+      metric?.finish(controller.signal.aborted ? 'cancelled' : 'failure', { error: aiErrorCategory(failure) });
       discardPartial = failure.discardPartial === true;
       return {
         ok: false,
@@ -179,7 +185,8 @@ export function registerChatIpc(dependencies: Dependencies) {
     if (active?.sender === event.sender) active.controller.abort();
   });
   handleDesktop('chat:open-link', async (event, value: unknown) => {
-    requireMain(event);
+    dependencies.requireLinkWindow(event);
+    requireMainFrame(event);
     const source = validSource({ url: value });
     if (!source) throw new Error('无效的链接。');
     await dependencies.openLink(source.url);

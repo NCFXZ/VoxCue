@@ -17,7 +17,7 @@ interface Props {
   enabled?: boolean;
   wrapped?: boolean;
   resizeDialog?: boolean;
-  waitForDialogExit?: boolean;
+  waitForDialogExit?: 'remove' | 'change';
 }
 
 interface ItemPosition {
@@ -131,10 +131,11 @@ export class AnimatedCollection extends Component<Props> {
     const style = getComputedStyle(root);
     const duration = style.getPropertyValue('--panel-motion-duration').trim();
     const removed = [...layout.items.values()].some(item => item.exit);
+    const waitForDialog = this.props.waitForDialogExit === 'change' || (removed && this.props.waitForDialogExit === 'remove');
     const timing = {
       duration: parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000),
       easing: style.getPropertyValue('--panel-motion-easing').trim(),
-      delay: removed && this.props.waitForDialogExit ? modalExitRemaining(root.ownerDocument) : 0,
+      delay: waitForDialog ? modalExitRemaining(root.ownerDocument) : 0,
     };
     if (!(timing.duration > 0) || !timing.easing) return;
     const height = root.getBoundingClientRect().height;

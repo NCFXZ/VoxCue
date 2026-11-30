@@ -326,8 +326,69 @@ describe('profile servers', () => {
   const run = (servers: ProfileSelfHostedServers, kind: 'model' | 'speech', draft: unknown, token: string | null) =>
     servers.configure(kind, () => draft, async () => token, vi.fn(), new AbortController().signal);
 
-  it('saves only verified servers and keeps the token when an edit leaves it blank', async () => {
+  it('retains a token only for the same canonical service URL', async () => {
     const { servers, store, ports } = setup();
+    const original = { ...modelInput, url: 'https://service.example.test/v1' };
+    const id = await store.save(original, 'synthetic-old');
+    const equivalent = { ...original, id, url: 'https://SERVICE.example.test:443/v1/' };
+    expect(await run(servers, 'model', equivalent, '')).toBe(true);
+    expect(ports.models).toHaveBeenCalledWith({ config: { ...original, id }, token: 'synthetic-old' }, expect.any(AbortSignal));
+    const previous = await store.read(id);
+    const verify = vi.spyOn(ports, 'models').mockClear();
+    const save = vi.spyOn(store, 'save');
+    for (const url of [
+      'https://other.example.test/v1', 'https://service.example.test:8443/v1',
+      'https://service.example.test/v2', 'http://service.example.test/v1',
+    ]) {
+      expect(await run(servers, 'model', { ...original, id, url }, '')).toEqual({ inputError: expect.stringContaining('服务地址已变更') });
+    }
+    expect(verify).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    await expect(store.save({ ...original, id, url: 'https://other.example.test/v1' }, null)).rejects.toThrow('服务地址已变更');
+    expect(await store.read(id)).toEqual(previous);
+  });
+
+  it('rejects a WebSocket downgrade and a server of another kind before any verification or write', async () => {
+    const { servers, store, ports } = setup();
+    const speech = { ...speechInput, protocol: 'streaming' as const, url: 'wss://asr.example.test/v1' };
+    const id = await store.save(speech, 'synthetic-old');
+    const previous = await store.read(id);
+    const save = vi.spyOn(store, 'save');
+    expect(await run(servers, 'speech', { ...speech, id, url: 'ws://asr.example.test/v1' }, ''))
+      .toEqual({ inputError: expect.stringContaining('服务地址已变更') });
+    for (const token of ['', 'synthetic-replacement']) {
+      expect(await run(servers, 'model', { ...modelInput, id }, token)).toEqual({ inputError: '服务器配置无效。' });
+    }
+    expect(ports.models).not.toHaveBeenCalled();
+    expect(ports.verifySpeech).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(await store.read(id)).toEqual(previous);
+  });
+
+  it('verifies an explicit replacement or an explicitly cleared token at the new destination', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ data: [{ id: 'synthetic-model' }] }));
+    const { servers, store } = setup({ models: (access, signal) => verifyServerModels(access, signal, fetcher) });
+    const id = await store.save(parseSelfHostedServerInput(modelInput), 'synthetic-old');
+    const previous = await store.read(id);
+    const next = { ...modelInput, id, url: 'https://other.example.test/v1' };
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect(await run(servers, 'model', next, 'synthetic-new')).toHaveProperty('inputError');
+    expect(await store.read(id)).toEqual(previous);
+    expect(await run(servers, 'model', next, 'synthetic-new')).toBe(true);
+    expect(await store.read(id)).toEqual({ config: next, token: 'synthetic-new' });
+    await servers.clearToken(id, vi.fn());
+    const cleared = { ...next, url: 'https://third.example.test/v1' };
+    expect(await run(servers, 'model', cleared, '')).toBe(true);
+    expect(await store.read(id)).toEqual({ config: cleared, token: '' });
+    expect(fetcher.mock.calls.map(([url, init]) => [String(url), new Headers(init?.headers).get('authorization')]))
+      .toEqual([[next.url + '/models', 'Bearer synthetic-new'], [next.url + '/models', 'Bearer synthetic-new'],
+        [cleared.url + '/models', null]]);
+  });
+
+  it('saves only verified servers and keeps the token when an edit leaves it blank', async () => {
+    const record = vi.fn();
+    const { servers, store, ports } = setup({ captureOperations: () => ({ record }) });
     expect(await run(servers, 'model', modelInput, null)).toBe(false);
     expect(await run(servers, 'model', { ...modelInput, name: '' }, 'token')).toEqual({ inputError: expect.stringContaining('名称') });
     expect(await run(servers, 'speech', modelInput, 'token')).toEqual({ inputError: '服务器配置无效。' });
@@ -336,6 +397,12 @@ describe('profile servers', () => {
     expect(await run(servers, 'model', { ...modelInput, id: saved.id, name: '改名' }, '')).toBe(true);
     expect(ports.models).toHaveBeenLastCalledWith(expect.objectContaining({ token: 'token' }), expect.any(AbortSignal));
     expect(await store.read(saved.id)).toMatchObject({ config: { name: '改名' }, token: 'token' });
+    await servers.select(saved.id);
+    await servers.select(saved.id);
+    await servers.clearToken(saved.id, vi.fn());
+    await servers.remove(saved.id, saved.kind);
+    expect(record.mock.calls.flat()).toEqual(['validate', 'add', 'validate', 'edit', 'select', 'clear_token', 'remove']
+      .map(action => ({ type: 'service_configuration', target: 'ai_server', action, outcome: 'success' })));
   });
   it('validates and saves model proposal settings while rejecting them for speech without verifying', async () => {
     const { servers, store, ports } = setup();

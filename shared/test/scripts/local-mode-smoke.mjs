@@ -1,4 +1,4 @@
-import { assertSystemSymbol } from './assert-system-symbol.mjs';
+import { assertUiIcon } from './assert-ui-icon.mjs';
 import { captureRequested } from './capture-requested.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -166,9 +166,8 @@ try {
     await app.evaluate(() => { delete globalThis.unavailableCredentials; });
     await main.evaluate(() => window.dispatchEvent(new Event('voxcue-cloud-expired')));
     await configurationError.waitFor({ state: 'detached' });
-    await assertSystemSymbol(settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: 'VoxCue 账号', exact: true }), 'Person', 'person.crop.circle', 18);
-    const symbols = JSON.parse(await readFile(path.join(workspace.platformRoot, 'public/sf-symbols/resolved.json'), 'utf8'));
-    await assertSystemSymbol(accountPanel.getByRole('button', { name: '登录', exact: true }), 'LogIn', symbols.LogIn, 16);
+    await assertUiIcon(settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: 'VoxCue 账号', exact: true }), 'Person24Regular', 18);
+    await assertUiIcon(accountPanel.getByRole('button', { name: '登录', exact: true }), 'LogIn', 16);
   }
   assert.equal(await settings.getByRole('switch').count(), 0);
   assert.equal(await settings.getByRole('button', { name: '删除账号', exact: true }).count(), 0);

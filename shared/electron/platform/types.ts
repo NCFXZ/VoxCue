@@ -26,6 +26,7 @@ export interface DesktopPlatform {
     signal: AbortSignal,
   ) => Promise<'signed-in' | 'empty'>;
   readonly iconFile: string;
+  readonly prepareMainWindowCursor?: (window: BrowserWindow) => void;
   readonly mainWindowOptions: Pick<
     BrowserWindowConstructorOptions,
     'backgroundMaterial' | 'vibrancy' | 'visualEffectState'

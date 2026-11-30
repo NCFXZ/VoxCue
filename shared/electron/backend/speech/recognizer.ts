@@ -13,6 +13,7 @@ export interface RecognizerPort {
   feed(source: AudioSource, samples: Float32Array, rate: number, timestamp: number): Promise<void>;
   flush(reason: 'pause' | 'stop'): Promise<void>;
   discontinuity(source: AudioSource): Promise<void>;
+  bindMeasurement?(id?: string): Promise<void>;
   discard(source: AudioSource): Promise<void>;
   processedThrough(source: AudioSource): number | undefined;
   canSwitch(source: AudioSource): boolean;
@@ -36,7 +37,7 @@ export class Recognizer implements RecognizerPort {
   private constructor(emit: (event: SpeechEvent) => void) {
     this.worker = new Worker(path.join(__dirname, 'recognizer-worker.js'));
     this.worker.on('message', (message) => {
-      if (message.event && (message.event.type === 'usage' || !this.closing)) emit(message.event);
+      if (message.event && (message.event.type === 'usage' || message.event.type === 'api-transfer-meter' || !this.closing)) emit(message.event);
       const pending = this.pending.get(message.id);
       if (!pending) return;
       clearTimeout(pending.timer);
@@ -102,6 +103,9 @@ export class Recognizer implements RecognizerPort {
   }
   async feed(source: AudioSource, samples: Float32Array, rate: number, timestamp: number) {
     await this.send({ op: 'audio', source, samples, rate, timestamp });
+  }
+  async bindMeasurement(id?: string) {
+    await this.send({ op: 'bind-measurement', measurementId: id });
   }
   async flush(reason: 'pause' | 'stop') {
     await this.send({ op: 'flush', reason });

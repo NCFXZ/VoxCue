@@ -3,8 +3,8 @@
 import { randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
-import type { SpeechServerAccess } from '../../contracts/speech';
-import { transcribeSentence } from '../selfHosted/transcription';
+import type { SpeechServerAccess, SpeechTransferSample } from '../../contracts/speech';
+import { speechHttpFailure, speechTransportError, transcribeSentence } from '../selfHosted/transcription';
 
 /** One recognition session per sentence found by the local VAD. */
 export interface RemoteStream {
@@ -15,7 +15,7 @@ export interface RemoteStream {
 }
 type Partial = (text: string) => void;
 export interface RemoteSpeechUsage { id: string; audioMs: number }
-type Usage = (usage: RemoteSpeechUsage) => void;
+type Usage = ((usage: RemoteSpeechUsage) => void) & { transfer?: (sample: SpeechTransferSample) => void };
 const maximumResponseBytes = 4 * 1024 * 1024;
 function transcriptText(...parts: string[]) {
   if (parts.reduce((size, text) => size + Buffer.byteLength(text, 'utf8'), 0) > maximumResponseBytes)
@@ -35,6 +35,14 @@ const handshakeFailure = (status?: number) =>
     : status === 429
       ? '语音服务繁忙或已达调用上限，请稍后重试。'
       : '无法连接到语音服务，请检查地址和网络。';
+function providerFailure(code: unknown) {
+  switch (code) {
+    case 'invalid_api_key': case 'authentication_error': case 'InvalidApiKey': case 'AccessDenied': return 'auth';
+    case 'rate_limit_exceeded': case 'rate_limit_error': case 'Throttling': case 'Throttling.RateQuota': return 'rate_limit';
+    case 'request_timeout': case 'RequestTimeout': return 'timeout';
+    default: return 'provider';
+  }
+}
 
 /** A protocol session: `start` runs once the socket opens; `deliver` sends a batch of PCM16. */
 abstract class SocketStream implements RemoteStream {
@@ -46,6 +54,11 @@ abstract class SocketStream implements RemoteStream {
   protected settled = false;
   private readonly usageId = randomUUID();
   private sentAudioMs = 0;
+  private transferMinute = 0;
+  private transferAudioMs = 0;
+  private transferRequests = 0;
+  private transferSequence = 0;
+  private transferTimer?: NodeJS.Timeout;
   private readonly cancel = () => this.abort();
   private resolve!: (text: string) => void;
   private reject!: (error: Error) => void;
@@ -67,17 +80,23 @@ abstract class SocketStream implements RemoteStream {
     this.socket = new WebSocket(url, subprotocol ? [subprotocol] : [], {
       headers, handshakeTimeout: 10000, followRedirects: false, maxPayload: maximumResponseBytes,
     });
+    if (usage?.transfer) {
+      this.transferMinute = Math.floor(Date.now() / 60000) * 60000;
+      this.transferRequests = 1;
+      this.flushTransfer();
+    }
     this.socket.on('open', () => { if (!this.settled) this.start(); });
     this.socket.on('message', (data, binary) => {
       if (this.settled) return;
       try {
         this.receive(Buffer.isBuffer(data) ? data : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]), binary);
       } catch {
-        this.fail(Error('语音服务返回的数据格式无效。'));
+        this.fail(speechTransportError('语音服务返回的数据格式无效。', 'response'));
       }
     });
-    this.socket.on('unexpected-response', (_request, response) => this.fail(Error(handshakeFailure(response.statusCode))));
-    this.socket.on('error', () => this.fail(Error(handshakeFailure())));
+    this.socket.on('unexpected-response', (_request, response) =>
+      this.fail(speechTransportError(handshakeFailure(response.statusCode), speechHttpFailure(response.statusCode))));
+    this.socket.on('error', () => this.fail(speechTransportError(handshakeFailure(), 'network')));
     this.socket.on('close', (code) => {
       if (!this.settled) this.closed(code);
     });
@@ -89,7 +108,7 @@ abstract class SocketStream implements RemoteStream {
   protected abstract deliver(audio: Buffer, last: boolean): void;
   /** The server closed without a final answer. */
   protected closed(_code: number) {
-    this.fail(Error('语音服务提前断开了连接。'));
+    this.fail(speechTransportError('语音服务提前断开了连接。', 'disconnect'));
   }
   /** Called by the protocol once it accepts audio. */
   protected open() {
@@ -126,7 +145,7 @@ abstract class SocketStream implements RemoteStream {
     if (!this.ended) {
       this.ended = true;
       if (this.ready) this.flush(true);
-      const timer = setTimeout(() => this.fail(Error('语音服务在 15 秒内没有返回识别结果。')), 15000);
+      const timer = setTimeout(() => this.fail(speechTransportError('语音服务在 15 秒内没有返回识别结果。', 'timeout')), 15000);
       void this.result.finally(() => clearTimeout(timer)).catch(() => {});
     }
     return this.result;
@@ -137,7 +156,27 @@ abstract class SocketStream implements RemoteStream {
     return true;
   }
   protected sendAudio(data: Buffer | string, pcm: Buffer, rate = 16000) {
-    if (this.send(data)) this.sentAudioMs += pcm.length / (rate * 2) * 1000;
+    if (!this.send(data)) return;
+    const duration = pcm.length / (rate * 2) * 1000;
+    this.sentAudioMs += duration;
+    if (!this.usage?.transfer || !duration) return;
+    const minute = Math.floor(Date.now() / 60000) * 60000;
+    if (minute !== this.transferMinute) {
+      this.flushTransfer();
+      this.transferMinute = minute;
+    }
+    this.transferAudioMs += duration;
+    this.transferTimer ??= setTimeout(() => this.flushTransfer(), 1000).unref();
+  }
+  private flushTransfer() {
+    clearTimeout(this.transferTimer);
+    this.transferTimer = undefined;
+    if (!this.usage?.transfer || !(this.transferAudioMs || this.transferRequests)) return;
+    try {
+      this.usage.transfer({ id: this.usageId, sequence: ++this.transferSequence, minuteAt: this.transferMinute,
+        requests: this.transferRequests, audioMs: this.transferAudioMs });
+    } catch { /* Reporting must not interrupt the speech stream. */ }
+    this.transferAudioMs = this.transferRequests = 0;
   }
   protected done(text: string) {
     if (this.settled) return;
@@ -154,6 +193,7 @@ abstract class SocketStream implements RemoteStream {
     this.socket.terminate();
   }
   private release() {
+    this.flushTransfer();
     // Accounting must not change recognition success or cancellation semantics.
     try { this.usage?.({ id: this.usageId, audioMs: this.sentAudioMs }); } catch {}
     this.signal.removeEventListener('abort', this.cancel);
@@ -178,7 +218,7 @@ class OpenAiStream extends SocketStream {
   private readonly configurationTimer: NodeJS.Timeout;
   constructor(private access: SpeechServerAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
     super(access.url, { authorization: 'Bearer ' + access.token }, partial, 4800, signal, undefined, usage);
-    this.configurationTimer = setTimeout(() => this.fail(Error('无法连接到语音服务，请检查地址和网络。')), 10000);
+    this.configurationTimer = setTimeout(() => this.fail(speechTransportError('无法连接到语音服务，请检查地址和网络。', 'timeout')), 10000);
     void this.result.finally(() => {
       clearTimeout(this.configurationTimer);
       this.completed.clear();
@@ -239,7 +279,8 @@ class OpenAiStream extends SocketStream {
   protected receive(data: Buffer) {
     const message = JSON.parse(data.toString('utf8'));
     const type = message?.type;
-    if (type === 'error') return this.fail(Error('OpenAI 语音识别失败，请检查服务权限和模型后重试。'));
+    if (type === 'error') return this.fail(speechTransportError('OpenAI 语音识别失败，请检查服务权限和模型后重试。',
+      providerFailure(message.error?.code ?? message.error?.type)));
     if (type === 'session.updated') {
       if (!this.ready) {
         clearTimeout(this.configurationTimer);
@@ -362,7 +403,7 @@ class DashScopeStream extends SocketStream {
     if (event === 'task-started') return this.open();
     if (event === 'task-failed') {
       const code = typeof message.header.error_code === 'string' ? message.header.error_code.slice(0, 64) : '';
-      return this.fail(Error(`阿里云百炼语音识别失败${code ? `（${code}）` : ''}。`));
+      return this.fail(speechTransportError(`阿里云百炼语音识别失败${code ? `（${code}）` : ''}。`, providerFailure(code)));
     }
     if (event === 'task-finished') return this.done(transcriptText(this.committed, this.current));
     const sentence = message?.payload?.output?.sentence;

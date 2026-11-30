@@ -23,7 +23,6 @@ export async function packageInstaller(output = path.join(root, 'release', versi
   if (await lstat(output).catch(() => false))
     throw Error('Release output already exists; do not overwrite an existing release');
   const { key, publicKey, privateKeyFile } = await updateSigningKey();
-  const tools = await sparkleTools();
   const stage = await realpath(await mkdtemp(path.join(os.tmpdir(), 'voxcue-package-')));
   let completed = false;
   let ownsOutput = false;
@@ -36,6 +35,7 @@ export async function packageInstaller(output = path.join(root, 'release', versi
       void cleanup().finally(() => process.exit(1));
     });
   try {
+    await using sparkle = await sparkleTools(stage);
     await mkdir(path.dirname(output), { recursive: true });
     await mkdir(output);
     ownsOutput = true;
@@ -44,7 +44,7 @@ export async function packageInstaller(output = path.join(root, 'release', versi
     const filename = `VoxCue-${version}-arm64.zip`;
     const zip = path.join(output, filename);
     run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
-    const edSignature = run(path.join(tools, 'bin/sign_update'), [
+    const edSignature = run(path.join(sparkle.path, 'bin/sign_update'), [
       '--ed-key-file',
       privateKeyFile,
       '-p',

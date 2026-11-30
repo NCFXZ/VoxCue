@@ -19,6 +19,9 @@ export function registerTelemetryIpc(d: {
     } else if (signal.type === 'feature') {
       d.requireMain(event);
       d.telemetry.activity(signal.feature);
+    } else if (signal.type === 'speech_service_selection') {
+      d.requireMain(event);
+      d.telemetry.recordDetail({ type: 'service_configuration', target: signal.target, action: signal.action, outcome: 'success' });
     } else {
       d.requireInterview(event);
       if (signal.type === 'manual_question') d.telemetry.manualQuestion();

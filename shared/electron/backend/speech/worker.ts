@@ -43,10 +43,9 @@ parentPort!.on('message', (m) => {
       return;
     }
     void engine
-      .stage(m.options, (phase) => parentPort!.postMessage({ switchPhase: m.id, phase }))
-      .then((metadata) => {
+      .stage(m.options, (phase) => parentPort!.postMessage({ switchPhase: m.id, phase }), (metadata) => {
         qwen = m.options.speechModel === 'qwen';
-        parentPort!.postMessage({ switched: m.id, ...metadata });
+        parentPort!.postMessage({ switched: m.id, audioMs: engine.audioMs, ...metadata });
       })
       .catch((error) =>
         parentPort!.postMessage({
@@ -104,6 +103,7 @@ parentPort!.on('message', (m) => {
         inputState = m.inputState ?? { inputMode: 'remote', microphoneMuted: false };
         blockedInput.clear();
         engine.prepare(m.sources.filter((source: AudioSource) => enabled(source)));
+        if (m.measurementId !== undefined) await engine.bindMeasurement(m.measurementId ?? undefined);
         parentPort!.postMessage({ prepared: m.id });
       } else if (m.op === 'set-input-state') {
         if (pendingInput === m) {
@@ -132,7 +132,7 @@ parentPort!.on('message', (m) => {
         await engine.discontinuity(m.source);
       } else if (m.op === 'flush') {
         await engine.flush(m.reason);
-        parentPort!.postMessage({ flushed: m.id });
+        parentPort!.postMessage({ flushed: m.id, audioMs: engine.audioMs });
       }
     })
     .catch(fail);

@@ -225,6 +225,24 @@ it('加载失败保留旧识别器、音频进度和后续转写，允许再次�
   await retry;
   expect(s.old.close).toHaveBeenCalledOnce();
 });
+it('publishes the committed recognizer before its primed transcript, at the previous input audio boundary', async () => {
+  const s = await setup();
+  await s.feed('system',100,1000);
+  const event = { type:'speech-start' as const, source:'system' as const };
+  s.candidate.feed.mockImplementationOnce(async () => { s.candidate.emit(event); });
+  let cut = -1, eventsAtCommit: SpeechEvent[] | undefined;
+  const pending = s.router.stage({}, () => {}, () => {
+    cut = s.router.audioMs;
+    eventsAtCommit = [...s.events];
+  });
+  s.load();
+  await Promise.resolve(); await Promise.resolve();
+  await s.feed('system',100,1100);
+  await pending;
+  expect(cut).toBe(200);
+  expect(eventsAtCommit).not.toContainEqual(event);
+  expect(s.events).toContainEqual(event);
+});
 it('候选预热失败或退出不会丢弃旧识别器，预热事件失败时不泄漏', async () => {
   for (const crash of [false, true]) {
     const s = await setup();

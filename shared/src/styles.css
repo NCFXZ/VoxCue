@@ -6602,6 +6602,9 @@ details[open] > summary > .disclosure-chevron {
 :root:lang(en) .floating-transcript > header {
   gap: 4px;
 }
+:root:lang(en) .floating-panels .floating-transcript > header {
+  padding-inline: 6px;
+}
 :root:lang(en) .interview-ready-badges {
   gap: 3px;
 }
@@ -7842,26 +7845,9 @@ small {
 .download-ring.is-indeterminate {
   animation: update-spin 1s linear infinite;
 }
-/* Keep the Mac SF Symbol stationary while its spokes brighten in sequence. */
-:root svg[data-sf-icon='Loader'] {
-  animation: none;
-}
-:is(.update-spinner, .download-ring.is-indeterminate):has(
-  > svg[data-sf-icon='Loader']
-) {
-  animation: none;
-}
-.download-ring > svg[data-sf-icon='Loader'] {
-  transform: none;
-}
-.macos-loading-sweep {
-  transform-origin: 12px 12px;
-  animation: update-spin 1s steps(12) infinite;
-}
 @media (prefers-reduced-motion: reduce) {
   .download-ring.is-indeterminate,
-  .update-spinner,
-  .macos-loading-sweep {
+  .update-spinner {
     animation: none;
   }
 }
@@ -9152,6 +9138,9 @@ svg[data-ui-icon] {
 :is(.api-service, .account-service) {
   border-bottom: 1px solid var(--border);
 }
+.self-hosted-server-list[data-collection-resizing] {
+  overflow: clip;
+}
 :is(.api-service, .account-service) > .settings-entry {
   border-bottom: 0;
 }
@@ -9328,8 +9317,6 @@ svg[data-ui-icon] {
   gap: 16px;
 }
 .server-profile-control {
-  /* Match the visible label inset above the preceding fields. */
-  margin-block-start: 3px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);

@@ -12,7 +12,6 @@ let args = ['-W', path.join(workspace.platformRoot, 'VoxCue.app')];
 let env = process.env;
 if (development) {
   const runtime = await prepareRuntime();
-  await import('./build-symbols.mjs');
   command = process.execPath;
   args = [path.resolve('../shared/scripts/dev.mjs')];
   env = { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: runtime.directory };

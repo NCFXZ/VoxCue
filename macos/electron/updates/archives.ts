@@ -93,7 +93,8 @@ export class MacArchiveOwnership {
           !before.isFile() ||
           before.isSymbolicLink() ||
           before.uid !== process.getuid!() ||
-          before.nlink !== 1
+          before.nlink !== 1 ||
+          info.fileIdentity !== identity(before)
         )
           throw Error('Unsafe owned update archive');
         const update = signedMacUpdate(info, info.selectedRelease, this.publicKey);
@@ -106,7 +107,9 @@ export class MacArchiveOwnership {
           before.ino !== after.ino ||
           before.size !== after.size ||
           before.mtimeMs !== after.mtimeMs ||
-          after.isSymbolicLink()
+          after.isSymbolicLink() ||
+          after.nlink !== 1 ||
+          identity(after) !== info.fileIdentity
         )
           throw Error('Owned update archive changed or became active');
         await unlink(file);

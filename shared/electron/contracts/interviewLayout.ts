@@ -6,8 +6,9 @@ export const interviewLayout = {
   panelHeight: 500,
   gap: 16,
   padding: 12,
-  // Reserve the toolbar and about 2.5 single-line status notices.
-  chromeHeight: 182,
+  // The toolbar, frame padding and gaps take 96px. The 90px left below the
+  // panels shows two single-line notices and half of the next one.
+  chromeHeight: 186,
   minimumScale: 0.75,
   collapsedWidth: 420,
   collapsedHeight: 72,

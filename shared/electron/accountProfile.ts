@@ -31,6 +31,7 @@ import { InterviewImageStore } from './backend/interview/images';
 import { KnowledgeHost } from './backend/knowledge/host';
 import type { PrepareKnowledgeDatabase } from './platform/types';
 import type { KnowledgeEvent } from './contracts/knowledge';
+import type { CaptureOperations } from './contracts/telemetryOperations';
 
 // Surface a failure only after every independent writer or runtime has settled.
 export async function waitForProfileCleanup(jobs: (Promise<unknown> | undefined)[]) {
@@ -49,6 +50,7 @@ export function createAccountProfile(
     codexLoginStatus: ConstructorParameters<typeof CodexUsageRuntime>[3];
     credentialLabel?: string;
     credentialEncryption?: CredentialEncryption;
+    captureOperations?: CaptureOperations;
     openBrowser(url: string): Promise<void>;
     emit(status: KnowledgeEvent): void;
     interviewActive(): boolean;
@@ -66,10 +68,12 @@ export function createAccountProfile(
   const auth = new ChatGPTAuthService(codex, ports.openBrowser);
   const ledger = new UsageLedger(path.join(root, 'chat-usage'));
   const api = new ProfileApiConnections(new ApiCredentialStore(root, ports.credentialEncryption), {
+    captureOperations: ports.captureOperations,
     chat: (provider, credential) => createApiChatService(provider, credential, ledger),
     balance: readApiBalance,
   });
   const servers = new ProfileSelfHostedServers(new SelfHostedServerStore(root, ports.credentialEncryption), {
+    captureOperations: ports.captureOperations,
     chat: (access) => createServerChatService(access, ledger),
     models: (access, signal) => verifyServerModels(access, signal),
     probe: (access, signal) => probeServer(access, signal),
@@ -77,7 +81,7 @@ export function createAccountProfile(
   });
   const speechKeys = new ProfileSpeechApiKeys(
     new ApiCredentialStore(root, ports.credentialEncryption, { folder: 'speech-api-keys', providers: speechApiCredentialIds }),
-    { verify: (access, signal) => verifyRemoteSpeech(access, signal) },
+    { verify: (access, signal) => verifyRemoteSpeech(access, signal), captureOperations: ports.captureOperations },
   );
   const speechUsage = new SpeechUsageLedger(path.join(root, 'speech-usage'));
   const speechUsageSession = randomUUID();

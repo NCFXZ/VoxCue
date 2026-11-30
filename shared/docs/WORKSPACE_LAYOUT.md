@@ -26,11 +26,10 @@ VoxCue/
     pnpm-lock.yaml             历史共同解析基准；现用锁在平台目录
     pnpm-workspace.yaml / tsconfig*.json / vite.config.mjs / vitest.config.mjs
   macos/
-    src/                       Mac 图标适配
     electron/                  Core Audio、权限、窗口、凭据、网络和更新适配
     native/                    本机助手源码；保留现用及旧正式恢复所需代码
     scripts/ / test/ / docs/    Mac 构建、回归及原生说明
-    public/                    PNG/ICNS 衍生物及 SF Symbols
+    public/                    品牌 PNG/ICNS 衍生物
     VoxCue.app/                本地开发启动入口（生成）
     .tools/                    受保护签名材料、已发行 v1/v11 规范助手和开发工具
     recovery/ / release/       恢复与发行基线，不能当作临时文件
@@ -70,7 +69,7 @@ corepack pnpm test
 corepack pnpm build:shared
 ```
 
-build:shared 构建 Renderer 和当前平台 Electron 代码；Mac 同时生成 SF Symbols。build 追加本机原生构建，Mac 还生成开发启动入口；dev 开发运行，start 使用已有构建。原生、打包及 GUI 测试的范围和门禁见 [测试说明](../test/README.md)，不能用共享单测代替本机验收。
+build:shared 构建共享桌面、移动 Renderer 和当前平台 Electron 代码。build 追加本机原生构建，Mac 还生成开发启动入口；dev 开发运行，start 使用已有构建。原生、打包及 GUI 测试的范围和门禁见 [测试说明](../test/README.md)，不能用共享单测代替本机验收。
 
 shared/package.json 是版本和共同配置的唯一来源；package.platform.json 声明差异。根 sync:workspace 只生成根与当前平台配置，另一平台只读报告。sync:workspace --check --all 只读检查全部漂移。共享依赖变更只更新当前平台安装和锁，另一平台交由其本机同步。Mac 上 Windows 全树只读，Windows 上 Mac 全树只读。
 

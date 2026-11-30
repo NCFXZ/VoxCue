@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { openRemoteStream, verifyRemoteSpeech, type RemoteStream } from '../../electron/backend/speech/remote';
-import type { SpeechServerAccess } from '../../electron/contracts/speech';
+import type { SpeechServerAccess, SpeechTransferSample } from '../../electron/contracts/speech';
 
 // Public protocol: https://developers.openai.com/api/docs/guides/realtime-transcription.md
 // Every packet and audio sample belongs to this local synthetic server.
@@ -68,6 +68,44 @@ function finishAudio(url: string, partial: (text: string) => void = () => {}) {
 }
 
 describe('OpenAI Realtime transcription', () => {
+  it('attributes actual PCM bytes on either side of UTC midnight and retains a single request count', async () => {
+    let wall = Date.UTC(2026, 9, 30, 23, 59, 59);
+    vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    const first = Promise.withResolvers<void>();
+    const audioByMinute = new Map<number, number>();
+    const url = await listen(socket => socket.on('message', data => {
+      const packet = JSON.parse(String(data));
+      if (packet.type === 'session.update') configured(socket);
+      if (packet.type === 'input_audio_buffer.append') {
+        const minute = Math.floor(wall / 60000) * 60000;
+        audioByMinute.set(minute, (audioByMinute.get(minute) ?? 0) + Buffer.from(packet.audio, 'base64').length);
+        first.resolve();
+      }
+      if (packet.type === 'input_audio_buffer.commit') { committed(socket); completed(socket, '合成转写'); }
+    }));
+    const firstProgress = Promise.withResolvers<void>();
+    const usage = Object.assign(vi.fn(), { transfer: vi.fn((sample: SpeechTransferSample) => {
+      if (sample.audioMs > 0) firstProgress.resolve();
+    }) });
+    const stream = openRemoteStream(access(url), () => {}, new AbortController().signal, usage);
+    streams.push(stream);
+    stream.push(new Float32Array(2400));
+    await first.promise;
+    // Even an idle stream with no later frame or provider acknowledgement reports the first bytes.
+    await firstProgress.promise;
+    expect(usage).not.toHaveBeenCalled();
+    wall += 2000;
+    stream.push(new Float32Array(3200));
+    await expect(stream.finish()).resolves.toBe('合成转写');
+    const samples = usage.transfer.mock.calls.map(([s]) => s);
+    expect(samples.reduce((n, s) => n + s.requests, 0)).toBe(1);
+    expect(new Set(samples.map(s => s.minuteAt)).size).toBe(2);
+    for (const [minute, bytes] of audioByMinute) {
+      const ms = samples.filter(s => s.minuteAt === minute).reduce((n, s) => n + s.audioMs, 0);
+      expect(ms).toBeCloseTo(bytes / 48, 6);
+    }
+    expect(usage).toHaveBeenCalledTimes(1);
+  });
   it('authenticates a transcription session, waits for session.updated and commits queued audio exactly once', async () => {
     const packets: any[] = [], audio: Buffer[] = [];
     const update = Promise.withResolvers<WebSocket>();

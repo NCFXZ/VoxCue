@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   interviewCanvas,
+  interviewToolbarPoint,
   fitInterviewBounds,
   draggedInterviewScale,
 } from '../../../shared/electron/contracts/interviewLayout';
@@ -34,7 +35,7 @@ it('小屏幕保留面板比例和固定控件空间，不能超出工作区', (
       expect(bounds.y).toBeGreaterThanOrEqual(0);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(small.width);
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(small.height);
-      expect((bounds.height - 182) / 500).toBeCloseTo(
+      expect((bounds.height - 186) / 500).toBeCloseTo(
         (bounds.width - (visible ? 40 : 24)) / (visible ? 1020 : 600),
         2,
       );
@@ -66,11 +67,17 @@ it('两侧边角跟随指针，工具栏中心和顶部固定，逆向回到原�
   }
 });
 it('靠近屏幕边缘时限制扩展，不移动工具栏来腾出空间', () => {
-  const start = { x: -1900, y: 500, ...interviewCanvas(true, false, 0.75) };
-  const after = fitInterviewBounds(start, area, 10);
-  expect(after.y).toBe(start.y);
-  expect(after.x + after.width / 2).toBe(start.x + start.width / 2);
-  expect(after.x).toBeGreaterThanOrEqual(area.x);
-  expect(after.y + after.height).toBeLessThanOrEqual(area.y + area.height);
-  expect(after.x + after.width).toBeLessThanOrEqual(area.x + area.width);
+  for (const y of [496, 500]) {
+    const start = { x: -1900, y, ...interviewCanvas(true, false, 0.75) };
+    const after = fitInterviewBounds(start, area, 10);
+    expect(after.y).toBe(start.y);
+    expect(interviewToolbarPoint(after)).toEqual(interviewToolbarPoint(start));
+    // Integral window bounds preserve the exact center for equal width parity.
+    // For opposite parity a half-pixel shift is mathematically unavoidable.
+    const centerShift = (after.x + after.width / 2) - (start.x + start.width / 2);
+    expect(Math.abs(centerShift)).toBe((Math.abs(after.width - start.width) % 2) / 2);
+    expect(after.x).toBeGreaterThanOrEqual(area.x);
+    expect(after.y + after.height).toBeLessThanOrEqual(area.y + area.height);
+    expect(after.x + after.width).toBeLessThanOrEqual(area.x + area.width);
+  }
 });

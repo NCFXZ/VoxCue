@@ -285,13 +285,10 @@ try {
   await checkMobileGutters(page,'.mobile-answer-scroll,.mobile-composer');
   assert.equal(await page.locator('.mobile-markdown math').count(), 2);
   assert.equal(await page.locator('.katex-error').count(), 0);
-  if (process.platform === 'darwin') {
-    for (const name of ['more', 'microphone', 'send', 'radio']) {
-      const icon = page.locator(`[data-mobile-symbol="${name}"]`).first();
-      const mask = await icon.evaluate(element => getComputedStyle(element).maskImage);
-      assert.match(mask, /^url\("http:\/\/[^"]+\/assets\/[\w-]+\.png"\)$/);
-    }
-    assert.equal(await page.locator('button svg').count(), 0);
+  for (const button of ['.mobile-more', '.mobile-microphone', 'button[type="submit"]']) {
+    const glyph = page.locator(button).locator('svg[aria-hidden="true"]');
+    assert.equal(await glyph.getAttribute('viewBox'), '0 0 24 24');
+    assert.ok(await glyph.locator('path, circle').count() > 0);
   }
   const setLanguage = async (language, close) => {
     await page.getByRole('button', { name: /更多|More/, exact: true }).click();
@@ -333,7 +330,7 @@ try {
   await page.getByRole('switch', { name: 'Turn microphone on', exact: true }).waitFor();
   assert.equal(await app.evaluate(() => globalThis.mobileUi.snapshot.microphoneMuted), true);
   const autoAnswerDot = page.locator('.mobile-auto-answer').locator(
-    '[data-mobile-symbol^="radio"], .mobile-toggle-dot',
+    '.mobile-toggle-dot',
   );
   const assertDotSize = async (label) => {
     const { css, rendered, expected } = await autoAnswerDot.evaluate((element) => {

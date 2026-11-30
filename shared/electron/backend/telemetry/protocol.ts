@@ -1,6 +1,7 @@
-import { telemetryTimestamp, type TelemetryEvent } from '../../contracts/telemetry';
+import { telemetryTimestamp, type TelemetrySchema } from '../../contracts/telemetry';
 
 export const telemetryRoute = '/v2/telemetry/events';
+export const telemetryDetailRoute = '/v3/telemetry/events';
 export const terminalRejections = [
   'invalid_event',
   'invalid_identity',
@@ -11,12 +12,12 @@ export const terminalRejections = [
 ] as const;
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
-export function validCapabilities(v: unknown) {
+export function validCapabilities(v: unknown, version: TelemetrySchema = 2) {
   if (!object(v) || !object(v.limits)) return false;
   return (
-    v.schemaVersion === 2 &&
+    v.schemaVersion === version &&
     Array.isArray(v.versions) &&
-    v.versions.includes(2) &&
+    v.versions.includes(version) &&
     telemetryTimestamp(v.serverTime) &&
     v.anonymous === true &&
     v.accountAttribution === 'event-time-ticket' &&
@@ -29,10 +30,14 @@ export function validCapabilities(v: unknown) {
   );
 }
 /** Validate the entire receipt before removing anything. Unmentioned events remain queued. */
-export function receiptIds(value: unknown, events: TelemetryEvent[]) {
+export function receiptIds(
+  value: unknown,
+  events: ReadonlyArray<{ id: string }>,
+  version: TelemetrySchema = 2,
+) {
   if (
     !object(value) ||
-    value.schemaVersion !== 2 ||
+    value.schemaVersion !== version ||
     value.healthAccepted !== true ||
     !Array.isArray(value.acceptedIds) ||
     !Array.isArray(value.rejected) ||

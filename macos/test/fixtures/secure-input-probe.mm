@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <node_api.h>
 #include <cstring>
+#include <cmath>
 
 static NSView *findView(NSView *view, void *address) {
     if ((__bridge void *)view == address) return view;
@@ -58,12 +59,17 @@ static napi_value probe(napi_env env, napi_callback_info info) {
         [field isKindOfClass:NSSecureTextField.class] ? @"masked" : @"visible";
     if (!strcmp(action, "geometry")) {
         NSRect bounds = field.superview.bounds, frame = field.frame;
+        NSColor *ink = [field.textColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
         NSDictionary *geometry = @{@"state": state,
             @"x": @(NSMinX(frame) - NSMinX(bounds)),
             @"y": @(field.superview.isFlipped ? NSMinY(frame) - NSMinY(bounds) : NSMaxY(bounds) - NSMaxY(frame)),
             @"width": @(NSWidth(frame)), @"height": @(NSHeight(frame)),
             @"font": @(field.font.pointSize), @"dark": @([field.appearance.name isEqual:NSAppearanceNameDarkAqua]),
             @"length": @((editor.string ?: field.stringValue).length),
+            @"focused": @(editor && field.window.firstResponder == editor),
+            @"transparent": @(!field.drawsBackground),
+            @"foreground": @((lround(ink.redComponent * 255) << 16) |
+                (lround(ink.greenComponent * 255) << 8) | lround(ink.blueComponent * 255)),
             @"backingScale": @(field.window.backingScaleFactor)};
         NSData *json = [NSJSONSerialization dataWithJSONObject:geometry options:0 error:nil];
         napi_create_string_utf8(env, (const char *)json.bytes, json.length, &result);
@@ -71,9 +77,15 @@ static napi_value probe(napi_env env, napi_callback_info info) {
     } else if (!strcmp(action, "type")) {
         if (!editor) { napi_throw_error(env, nullptr, "Synthetic field has no editor"); return nullptr; }
         [editor insertText:@"synthetic-api-key" replacementRange:editor.selectedRange];
-    } else if (!strcmp(action, "tab") || !strcmp(action, "enter")) {
+    } else if (!strcmp(action, "focus")) {
+        [field.window makeFirstResponder:field];
+    } else if (!strcmp(action, "tab") || !strcmp(action, "backtab") || !strcmp(action, "escape") || !strcmp(action, "enter")) {
         if (!editor) { napi_throw_error(env, nullptr, "Synthetic field lost focus"); return nullptr; }
-        [editor doCommandBySelector:!strcmp(action, "tab") ? @selector(insertTab:) : @selector(insertNewline:)];
+        SEL command = @selector(insertNewline:);
+        if (!strcmp(action, "tab")) command = @selector(insertTab:);
+        if (!strcmp(action, "backtab")) command = @selector(insertBacktab:);
+        if (!strcmp(action, "escape")) command = @selector(cancelOperation:);
+        [editor doCommandBySelector:command];
     }
     napi_create_string_utf8(env, state.UTF8String, NAPI_AUTO_LENGTH, &result);
     return result;

@@ -53,7 +53,7 @@ int main(int argc, const char *argv[]) {
     for (const [key, value] of Object.entries(localized)) {
       if (language === 'zh-Hans' || language === 'zh-CN') {
         assert.equal(value, original[key]);
-        if (key !== 'NSScreenCaptureUsageDescription') assert.match(value, /启用面试录音.*本机.*不上传/);
+        if (key !== 'NSScreenCaptureUsageDescription') assert.match(value, /本机模型.*选择远程语音服务时.*发送给所选服务.*启用面试录音时.*本机/);
       } else {
         assert.ok(
           value.length > 40 && !/\p{Script=Han}/u.test(value),
@@ -63,7 +63,7 @@ int main(int argc, const char *argv[]) {
           value,
           key === 'NSScreenCaptureUsageDescription'
             ? /only.*Screenshot.*only.*Send/
-            : /locally.*saved on this Mac only when interview recording is enabled.*never uploaded/,
+            : /local model.*on this Mac.*choose a remote speech service.*sends audio to that service.*saved on this Mac only when recording is enabled/,
         );
       }
     }

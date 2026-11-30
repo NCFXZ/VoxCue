@@ -1,10 +1,10 @@
 # Mac 安装与免费自动更新
 
-当前源码面向 Apple Silicon arm64、macOS 14.2及以上，使用共用网页控件、SF Symbols和原生侧栏材质，不再要求Liquid Glass。运行时依赖以 `shared/package.json` 与 `macos/pnpm-lock.yaml` 为准；模型与ONNX Web不内嵌，最终用户无需另装Node/Python。首次下载DMG后将VoxCue拖入Applications。应用按本平台最高完整正式资产选择更新，不依赖统一Latest；面试期间禁止安装，重启前等待保存成功，普通退出不触发安装。Mac 1.3.6 的本轮源码实现见 [6615878](https://github.com/NCFXZ/VoxCue/commit/66158781bb67b488d93a5e3b4c87ffb8a100e64a)，源码沿用 `main`，两平台资产共用已有 `v1.3.6` 发行；固定旧版升级基线见 [guest 准备](TEST_GUEST.md)，未发布 Mac 中间版本不作为恢复或测试入口。当前线上发行与任务范围见[进度](../../PROGRESS.md)。
+当前源码面向 Apple Silicon arm64、macOS 14.2及以上，使用共用网页控件、Fluent UI Regular 图标和原生侧栏材质，不再要求Liquid Glass。运行时依赖以 `shared/package.json` 与 `macos/pnpm-lock.yaml` 为准；模型与ONNX Web不内嵌，最终用户无需另装Node/Python。首次下载DMG后将VoxCue拖入Applications。应用按本平台最高完整正式资产选择更新，不依赖统一Latest；面试期间禁止安装，重启前等待保存成功，普通退出不触发安装。Mac 1.3.6 的本轮源码实现见 [6615878](https://github.com/NCFXZ/VoxCue/commit/66158781bb67b488d93a5e3b4c87ffb8a100e64a)，源码沿用 `main`，两平台资产共用已有 `v1.3.6` 发行；固定旧版升级基线见 [guest 准备](TEST_GUEST.md)，未发布 Mac 中间版本不作为恢复或测试入口。当前线上发行与任务范围见[进度](../../PROGRESS.md)。
 
 采用 [Sparkle](https://sparkle-project.org/documentation/) 2.10.0 的免费 Ed25519 更新签名。已发布至0.3.1的应用使用ad-hoc代码签名；2026-10-19起的源码打包流程改为复用固定本地自签名证书；0.5.5 再增加独立固定签名凭据助手，保留其代码哈希，修复仅固定应用证书仍反复要求钥匙串授权的问题。首次导入历史密码仍可能需要一次系统授权，详见[凭据与版本升级](CREDENTIALS.md)。未购买Developer ID，也未经过Apple公证。首次打开时macOS仍可能阻止运行，需用户在“系统设置 → 隐私与安全性”明确允许该应用；更新不会替用户关闭系统安全检查或移除隔离属性。现有发行资产没有自动重建。
 
-更新选项位于“设置 → 关于与更新”，自动下载默认开启并保存在本机；关闭后仅检查和提醒。侧栏使用共用36px圆形操作，展开时悬停/键盘聚焦以中性胶囊显示下载、取消或重启，收起侧栏保持图标。首秒取消保护、主题色进度环、保存确认和面试禁装保持；Mac加载使用SF Symbols静态遮罩与12段扫亮。关闭设置不停止进度刷新，关闭自动下载不取消已开始的下载；只有明确安装且保存成功后才进入Sparkle。
+更新选项位于“设置 → 关于与更新”，自动下载默认开启并保存在本机；关闭后仅检查和提醒。侧栏使用共用36px圆形操作，展开时悬停/键盘聚焦以中性胶囊显示下载、取消或重启，收起侧栏保持图标。首秒取消保护、主题色进度环、保存确认和面试禁装保持。更新加载指示使用桌面共用图标和动效。关闭设置不停止进度刷新，关闭自动下载不取消已开始的下载；只有明确安装且保存成功后才进入Sparkle。
 
 ## 持久检查与完整包恢复
 
@@ -24,7 +24,7 @@ Mac 元数据保留 `edSignature` 与 `voxcueSignature`，每次缓存读取重�
 
 当前运行版本的已验证 ZIP 保留作下一次更新的基线。由 DMG 首装且没有旧 ZIP 时，先用全量下载建立基线。已发布的 1.3.2 客户端仍用原有全量更新流程，增量能力随新版客户端生效。
 
-在 `macos/` 执行 `pnpm package:installer --delta-from=/绝对路径/旧版发行目录` 生成增量计划。该目录包含旧版原始 ZIP 和 `latest-mac.yml`，打包器使用已有固定公钥认证旧包。`node test/scripts/updates-differential-smoke.mjs` 验证真实 Electron 回环传输、两渠道选择、全量回退和取消。用 `--base=/绝对路径/旧版.zip --target=/绝对路径/新版.zip` 可核对实际归档的传输量和组装摘要。
+在 `macos/` 执行 `pnpm package:installer --delta-from=/绝对路径/旧版发行目录` 生成增量计划。该目录包含旧版原始 ZIP 和 `latest-mac.yml`，打包器使用已有固定公钥认证旧包。`node test/scripts/updates-differential-smoke.mjs` 验证真实 Electron 回环传输、两渠道选择、全量回退和取消。传入 `--base=/绝对路径/旧版.zip --target=/绝对路径/新版.zip` 时，两个 ZIP 的同目录各需保留正式 `latest-mac.yml`，新版目录还需原始 `.delta.json`。脚本用项目固定公钥认证清单及计划，核对签名绑定的基线和两份 ZIP 的摘要，再分别验证差量下载及 Range 失效后的整包回退。
 
 ## 历史发行
 

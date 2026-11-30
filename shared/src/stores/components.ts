@@ -8,6 +8,7 @@ import type {
 
 interface ComponentsStore {
   state: ComponentState | null;
+  checkedState: ComponentState | null;
   error: string | null;
   connect(): () => void;
   run(call: ComponentCall): Promise<boolean>;
@@ -15,12 +16,18 @@ interface ComponentsStore {
 export const useComponents = create<ComponentsStore>((set, get) => {
   const receive = (state: ComponentState) => {
     if (!get().state || state.revision >= get().state!.revision) {
-      set({ state, error: null });
+      // Pending rows can still be installed while the cache scan is in progress.
+      set({
+        state,
+        error: null,
+        ...(state.phase === 'ready' || state.phase === 'needed' ? { checkedState: state } : {}),
+      });
       useInterviewSettings.getState().reconcileSpeechModel(state);
     }
   };
   return {
     state: null,
+    checkedState: null,
     error: null,
     connect() {
       const api = window.desktop;

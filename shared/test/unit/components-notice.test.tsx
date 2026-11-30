@@ -3,13 +3,26 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ComponentState } from '../../electron/contracts/components';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
 import { componentSettingsTargets } from '../../src/services/componentSettingsTargets';
-beforeEach(() => useGeneralSettings.setState({ language: 'zh-CN' }));
-const current = vi.hoisted(() => ({ state: null as ComponentState | null }));
-vi.mock('../../src/stores/components', () => ({ useComponents: (select: any) => select(current) }));
+import { useComponents } from '../../src/stores/components';
 import { ComponentsNotice } from '../../src/components/ComponentsNotice';
-afterEach(() => vi.unstubAllGlobals());
-function state(speech: boolean, qwen: boolean, rag = true): ComponentState {
+// Static markup uses the current renderer store snapshot, just as a mounted page does.
+vi.mock('../../src/stores/components', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/stores/components')>();
+  return { ...original, useComponents: Object.assign(
+    <T,>(select: (store: ReturnType<typeof original.useComponents.getState>) => T) => select(original.useComponents.getState()),
+    original.useComponents,
+  ) };
+});
+beforeEach(() => {
+  useGeneralSettings.setState({ language: 'zh-CN' });
+  useComponents.setState(useComponents.getInitialState());
   vi.stubGlobal('window', { desktop: { components() {} } });
+});
+afterEach(() => vi.unstubAllGlobals());
+function checked(snapshot: ComponentState) {
+  useComponents.setState({ state: snapshot, checkedState: snapshot });
+}
+function state(speech: boolean, qwen: boolean, rag = true): ComponentState {
   return {
     revision: 1,
     phase: 'needed',
@@ -34,9 +47,50 @@ function state(speech: boolean, qwen: boolean, rag = true): ComponentState {
     ],
   };
 }
+it('shows only confirmed missing components in the two preparation page notice slots', async () => {
+  const homeNotices = () => {
+    const html = renderToStaticMarkup(<>
+      <ComponentsNotice only="speech" speechOptions={{ sources: ['system'], speechModel: 'paraformer' }} />
+      <ComponentsNotice only="rag" />
+    </>);
+    return [...html.matchAll(/<aside\b[^>]*aria-label="([^"]+)"/g)].map(match => match[1]);
+  };
+  const status = Promise.withResolvers<ComponentState>();
+  let publish!: (snapshot: ComponentState) => void;
+  vi.stubGlobal('window', { desktop: {
+    components: () => status.promise,
+    onComponentEvent(listener: typeof publish) { publish = listener; return () => {}; },
+  } });
+  const disconnect = useComponents.getState().connect();
+  try {
+    const initial = { ...state(false, false, false), phase: 'checking' as const };
+    publish(initial);
+    expect(homeNotices()).toEqual([]);
+    const partial = state(true, false, false);
+    partial.items[2].phase = 'checking';
+    publish({ ...partial, phase: 'checking', revision: 2 });
+    expect(homeNotices()).toEqual([]);
+    for (const [i, phase] of (['error', 'cancelled'] as const).entries()) {
+      publish({ ...initial, phase, revision: 3 + i, error: phase === 'error' ? '检查失败' : null });
+      expect(homeNotices()).toEqual([]);
+    }
+    status.resolve({ ...state(false, false, true), revision: 5 });
+    await status.promise;
+    expect(homeNotices()).toEqual(['语音组件提示']);
+    publish({ ...initial, revision: 6 });
+    expect(homeNotices()).toEqual(['语音组件提示']);
+    publish({ ...initial, phase: 'error', revision: 7, error: '检查失败' });
+    expect(homeNotices()).toEqual(['语音组件提示']);
+    publish({ ...state(true, false, false), revision: 8 });
+    expect(homeNotices()).toEqual(['知识库组件提示']);
+    publish({ ...state(true, false, true), phase: 'ready', revision: 9 });
+    expect(homeNotices()).toEqual([]);
+  } finally { disconnect(); }
+});
 it('renders separate speech and knowledge requirements with their available choices', () => {
-  current.state = state(false, false, false);
-  current.state.items[1].optional = false;
+  const missing = state(false, false, false);
+  missing.items[1].optional = false;
+  checked(missing);
   const html = renderToStaticMarkup(<ComponentsNotice />);
   expect(html.match(/<aside\b/g)).toHaveLength(2);
   expect(html).toContain('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。');
@@ -64,28 +118,28 @@ it('renders separate speech and knowledge requirements with their available choi
   }
 });
 it.each(['api', 'server'] as const)('does not require local speech components for selected %s recognition', speechModel => {
-  current.state = state(false, false, false);
+  checked(state(false, false, false));
   const html = renderToStaticMarkup(<ComponentsNotice speechOptions={{ sources: ['system'], speechModel }} />);
   expect(html.match(/<aside\b/g)).toHaveLength(1);
   expect(html).toContain('知识库组件提示');
   expect(html).not.toContain('语音组件提示');
   expect(html).not.toContain('语音识别组件未下载');
-  current.state = state(false, false, true);
+  checked(state(false, false, true));
   expect(renderToStaticMarkup(<ComponentsNotice speechOptions={{ sources: ['system'], speechModel }} />)).toBe('');
 });
 it('routes the two requirements independently and keeps performance settings separate', () => {
-  current.state = state(false, false, false);
+  checked(state(false, false, false));
   const onSettings = vi.fn(), onSpeechSettings = vi.fn(), onPerformanceSettings = vi.fn();
-  const notices = ComponentsNotice({ onSettings, onSpeechSettings, onPerformanceSettings }).props.children;
+  const notices = ComponentsNotice({ onSettings, onSpeechSettings, onPerformanceSettings })!.props.children;
   notices[0].props.onSettings();
   expect(onSpeechSettings).toHaveBeenCalledOnce();
   expect(onSettings).not.toHaveBeenCalled();
   notices[1].props.onSettings();
   expect(onSettings).toHaveBeenCalledExactlyOnceWith({ required: ['rag'] });
-  current.state = state(false, true);
+  checked(state(false, true));
   const performance = ComponentsNotice({ only: 'speech', onSettings, onSpeechSettings, onPerformanceSettings,
     speechOptions: { sources: ['system'], speechModel: 'qwen', inferenceDevice: 'cpu' } });
-  performance.props.children[0].props.onSettings();
+  performance!.props.children[0].props.onSettings();
   expect(onPerformanceSettings).toHaveBeenCalledOnce();
 });
 it('chooses only missing, listed speech alternatives and preserves explicit targets', () => {
@@ -109,13 +163,13 @@ it.each([
   [false, true],
   [true, true],
 ])('任意语音模型就绪(%s/%s)不显示缺模型提示', (speech, qwen) => {
-  current.state = state(speech, qwen);
+  checked(state(speech, qwen));
   expect(renderToStaticMarkup(<ComponentsNotice />)).toBe('');
 });
 it('都未下载时显示缺失语音模型，Qwen/CPU已就绪时只显示性能提示', () => {
-  current.state = state(false, false);
+  checked(state(false, false));
   expect(renderToStaticMarkup(<ComponentsNotice />)).toContain('语音识别组件未下载');
-  current.state = state(false, true);
+  checked(state(false, true));
   const html = renderToStaticMarkup(
     <ComponentsNotice
       speechOptions={{ sources: ['system'], speechModel: 'qwen', inferenceDevice: 'cpu' }}
@@ -128,7 +182,7 @@ it('都未下载时显示缺失语音模型，Qwen/CPU已就绪时只显示性�
   expect(html).not.toContain('组件未下载');
 });
 it('Paraformer/CPU与Qwen/Metal不显示CPU性能提示，知识库缺失单独保留', () => {
-  current.state = state(true, true);
+  checked(state(true, true));
   for (const options of [
     {
       sources: ['system'] as ['system'],
@@ -142,7 +196,7 @@ it('Paraformer/CPU与Qwen/Metal不显示CPU性能提示，知识库缺失单独�
     },
   ])
     expect(renderToStaticMarkup(<ComponentsNotice speechOptions={options} />)).toBe('');
-  current.state = state(false, true, false);
+  checked(state(false, true, false));
   const html = renderToStaticMarkup(<ComponentsNotice />);
   expect(html).toContain('知识库检索');
   expect(html).not.toContain('语音识别');

@@ -87,13 +87,15 @@ it('限制五张，移除后可继续截取；手动问题带全部图像引用'
   });
   expect(useInterview.getState().screenshots).toHaveLength(0);
 });
-it('自动问题只发文字，不带走待发送截图，也不再次捕获', async () => {
+it.each([true, false])('自动问题只发文字，缺少原生片段关联时显式标为未知（原生 ID：%s）', async (nativeId) => {
   await useInterview.getState().captureScreenshot();
   useInterview.getState().setAutoAnswer(true);
+  const finalId = nativeId ? crypto.randomUUID() : 'synthetic-segment';
+  answer.mockResolvedValueOnce({ ok: false, error: { message: '测试错误' } });
   emit({
     type: 'segment',
     segment: {
-      id: 'automatic',
+      id: finalId,
       source: 'system',
       text: '自动问题',
       final: true,
@@ -111,10 +113,12 @@ it('自动问题只发文字，不带走待发送截图，也不再次捕获', a
     processedThroughMs: Date.now(),
   });
   await vi.advanceTimersByTimeAsync(0);
-  expect(answer.mock.calls[0][0]).toMatchObject({ question: '自动问题' });
+  expect(answer.mock.calls[0][0]).toMatchObject({ question: '自动问题', automaticTranscriptId: nativeId ? finalId : null });
   expect(answer.mock.calls[0][0]).not.toHaveProperty('screenshotIds');
   expect(useInterview.getState().screenshots).toHaveLength(1);
   expect(captureCount).toBe(1);
+  await useInterview.getState().retryAnswer(useInterview.getState().answers.at(-1)!.id);
+  expect(answer.mock.calls[1][0]).not.toHaveProperty('automaticTranscriptId');
 });
 it('失败重试使用相同截图而不重新采集，移除后明确拒绝重试', async () => {
   await useInterview.getState().captureScreenshot();

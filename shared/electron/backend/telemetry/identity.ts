@@ -1,7 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { telemetryTimestamp, telemetryUuid } from '../../contracts/telemetry';
+import { abortable } from '../cancellable';
 
 const ttl = 30 * 86400000;
+/** Local UUIDv8 placeholder while the vault is locked. Tickets use random UUIDv4.
+ * It is bound to this installation and origin, and never leaves the spool. */
+export function deferredOwnerRef(origin: string, install: string, owner: string) {
+  const bytes = createHash('sha256').update(JSON.stringify(['telemetry-owner/v1', origin, install, owner])).digest();
+  bytes[6] = (bytes[6] & 15) | 0x80;
+  bytes[8] = (bytes[8] & 63) | 0x80;
+  const hex = bytes.subarray(0, 16).toString('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+export const isDeferredOwnerRef = (ref: string) => ref[14] === '8';
 interface Ticket {
   id: string;
   userId: string;
@@ -102,10 +113,15 @@ export function storedTelemetryProofs(
 }
 export class TelemetryProofs {
   private tickets: Ticket[] = [];
+  private deferredOwners = new Map<string, string>();
   private available = false;
+  private loading?: Promise<void>;
+  private nextReadAt = 0;
+  private readonly lifetime = new AbortController();
   private pending?: { userId: string; work: Promise<void> };
   private controller?: AbortController;
   private writing: Promise<void> = Promise.resolve();
+  private pruning = false;
   private retryAt = 0;
   private retryUser?: string;
   private closed = false;
@@ -118,21 +134,33 @@ export class TelemetryProofs {
       now(): number;
     },
   ) {}
-  async load() {
-    if (!this.options.vault) return;
-    try {
-      const value = await this.options.vault.read();
-      if (value !== null && value !== undefined) {
-        this.tickets = storedTelemetryProofs(
-          value,
-          this.options.origin,
-          this.options.installationId,
-        ).tickets;
+  get readable() { return this.available; }
+  private setTickets(tickets: Ticket[]) {
+    this.tickets = tickets;
+    this.deferredOwners.clear();
+    for (const owner of new Set(tickets.map(t => t.userId)))
+      this.deferredOwners.set(this.deferredRef(owner), owner);
+  }
+  deferredRef(owner: string) {
+    return deferredOwnerRef(this.options.origin, this.options.installationId, owner);
+  }
+  load(): Promise<void> {
+    if (this.loading) return this.loading;
+    const vault = this.options.vault;
+    if (!vault || this.available || this.closed || this.options.now() < this.nextReadAt) return Promise.resolve();
+    this.loading = (async () => {
+      try {
+        const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(8000)]);
+        const value = await abortable(vault.read(), signal);
+        if (this.closed) return;
+        this.setTickets(value == null ? [] : storedTelemetryProofs(value, this.options.origin, this.options.installationId).tickets);
+        this.available = true;
+      } catch {
+        // An unavailable vault does not prove that a durable reference is invalid.
+        this.nextReadAt = this.options.now() + 60000;
       }
-      this.available = true;
-    } catch {
-      /* Fail closed for account attribution; anonymous collection is independent. */
-    }
+    })().finally(() => { this.loading = undefined; });
+    return this.loading;
   }
   private persist(next: Ticket[]) {
     const work = this.writing.then(async () => {
@@ -143,7 +171,7 @@ export class TelemetryProofs {
         installationId: this.options.installationId,
         tickets: next,
       });
-      this.tickets = next;
+      this.setTickets(next);
     });
     this.writing = work.catch(() => {});
     return work;
@@ -157,10 +185,16 @@ export class TelemetryProofs {
         return this.tickets[i];
   }
   proof(ref: string, at: number) {
+    const owner = this.deferredOwners.get(ref);
+    if (owner) return this.find(owner, at)?.identityProof;
     const t = this.tickets.find((t) => t.id === ref);
     return t && this.covers(t, at) ? t.identityProof : undefined;
   }
+  owner(ref: string) {
+    return this.deferredOwners.get(ref) ?? this.tickets.find(ticket => ticket.id === ref)?.userId;
+  }
   async warm(userId: string, force = false) {
+    if (!this.available) await this.load();
     if (!this.available || this.closed || !this.options.provider) return;
     if (!force && this.find(userId, this.options.now() + 60000)) return;
     if (this.pending) {
@@ -189,6 +223,8 @@ export class TelemetryProofs {
           return;
         const next = ticket(raw, this.options.installationId, userId);
         if (!this.covers(next, this.options.now())) throw Error('Expired proof');
+        await this.writing;
+        if (this.closed || controller.signal.aborted) return;
         const retained = this.tickets.filter((t) => t.deliverUntil > this.options.now());
         if (retained.length >= 128) throw Error('Proof capacity');
         await this.persist([...retained, next]); // Durable before any normal-queue reference is published.
@@ -209,6 +245,11 @@ export class TelemetryProofs {
     }
   }
   async reference(userId: string, at: number, currentUserId?: string) {
+    if (!this.available) await this.load();
+    if (!this.available && this.options.vault) return this.deferredRef(userId);
+    // A previous receipt may already be retiring an unreferenced ticket from disk.
+    // Choose the new event's reference only after that existing write has settled.
+    await this.writing;
     let found = this.find(userId, at);
     if (!found && currentUserId === userId) await this.warm(userId);
     else if (!found && this.pending?.userId === userId) await this.pending.work;
@@ -216,15 +257,20 @@ export class TelemetryProofs {
     return found?.id;
   }
   async prune(references: Set<string>, users: Set<string>) {
-    if (!this.available || this.closed || this.pending) return;
+    if (!this.available || this.closed || this.pending || this.pruning) return;
     const latest = new Set([...users].map((userId) => this.find(userId, this.options.now())));
     const next = this.tickets.filter(
-      (t) => t.deliverUntil > this.options.now() && (references.has(t.id) || latest.has(t)),
+      (t) => t.deliverUntil > this.options.now() &&
+        (references.has(t.id) || references.has(this.deferredRef(t.userId)) || latest.has(t)),
     );
-    if (next.length !== this.tickets.length) await this.persist(next);
+    if (next.length !== this.tickets.length) {
+      this.pruning = true;
+      try { await this.persist(next); } finally { this.pruning = false; }
+    }
   }
   async close() {
     this.closed = true;
+    this.lifetime.abort();
     this.controller?.abort();
     await this.writing;
   }

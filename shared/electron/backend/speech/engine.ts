@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { AudioSource, SpeechEvent, SpeechSegment } from '../../contracts/speech';
+import type { AudioSource, SpeechEvent, SpeechSegment, RemoteSpeechFailure, SpeechServerAccess, SpeechTransferSample } from '../../contracts/speech';
 import { SampleBuffer } from './buffer';
 import { verifyModel, paraformerFiles } from './models';
 import { speechSegmentationSilenceMs } from '../../contracts/speechSettings';
 import { transcribeSentence } from '../selfHosted/transcription';
-import { openRemoteStream, type RemoteStream } from './remote';
-import type { SpeechServerAccess } from '../../contracts/speech';
+import { openRemoteStream, type RemoteStream, type RemoteSpeechUsage } from './remote';
 // Official JS package has JSDoc, but no TypeScript declarations. Keep it inside this adapter.
 const sherpa = require('sherpa-onnx-node');
 const preRollSamples = 8000; // 500ms at 16kHz, covering VAD confirmation latency after short sounds.
@@ -178,9 +177,16 @@ export class SpeechEngine {
       });
     };
     const usage = this.remote!.usage;
-    return usage ? openRemoteStream(this.remote!, partial, this.lifetime.signal,
-      report => this.emit({ type: 'usage', usage: { ...usage, ...report } }))
-      : openRemoteStream(this.remote!, partial, this.lifetime.signal);
+    if (!usage) return openRemoteStream(this.remote!, partial, this.lifetime.signal);
+    const report = (value: RemoteSpeechUsage) => this.emit({ type: 'usage', usage: { ...usage, ...value } });
+    const { measurementId } = usage;
+    if (measurementId) report.transfer = (sample: SpeechTransferSample) =>
+      this.emit({ type: 'api-transfer-meter', measurementId, sample });
+    return openRemoteStream(this.remote!, partial, this.lifetime.signal, report);
+  }
+  bindMeasurement(measurementId?: string) {
+    // Each existing socket holds its own usage object. Only future sentences see this owner.
+    if (this.remote?.usage) this.remote.usage = { ...this.remote.usage, measurementId };
   }
   private cancelUploads(source: AudioSource) {
     const state = this.sources.get(source);
@@ -249,7 +255,9 @@ export class SpeechEngine {
         } });
       } catch (error) {
         if (this.lifetime.signal.aborted || task.abort.signal.aborted) return;
-        this.emit({ type: 'gap', source, segmentId: segment.id, message: signal.aborted
+        this.emit({ type: 'gap', source, segmentId: segment.id,
+          failure: signal.aborted ? 'timeout' : (error as { speechFailure?: RemoteSpeechFailure } | null)?.speechFailure ?? 'provider',
+          message: signal.aborted
           ? '语音服务在 30 秒内没有返回识别结果。'
           : error instanceof Error ? error.message : '语音服务识别失败。' });
       } finally {

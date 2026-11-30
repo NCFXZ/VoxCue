@@ -70,7 +70,7 @@ export class SpeechHost {
     let model: string = speechModelLabels.paraformer;
     let capturing = false;
     child.on('message', (m) => {
-      if (m.event?.type === 'usage') { this.emit(m.event); return; }
+      if (m.event?.type === 'usage' || m.event?.type === 'api-transfer-meter') { this.emit(m.event); return; }
       if (this.child !== child) return;
       if (m.event?.type === 'status') {
         const status = m.event.status;

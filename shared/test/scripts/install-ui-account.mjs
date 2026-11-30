@@ -3,6 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import workspace from '../../scripts/workspace.mjs';
 import { testRoot } from './test-workspace.mjs';
+import { waitForAsync } from './wait-for-async.mjs';
 export async function focusUiWindow(app, page) {
   if (process.platform === 'win32') {
     const { focusOwnedWindow } = await import(
@@ -233,7 +234,16 @@ export async function showInterviewWindow(page, click = button => button.click()
 
 export async function connectUiAccount(app, login, service = 'chatgpt') {
   await login.waitForLoadState('domcontentloaded');
-  const main = login.url().endsWith('#login') ? await enterPrimaryUiAccount(app, login) : login;
+  let entry = login;
+  if (process.platform === 'darwin' && login.url().endsWith('#login')) {
+    // The hidden language bootstrap can yield either a login or a restored main
+    // window. Wait for the product to select the user's visible entry before acting.
+    const visible = await waitForAsync(app, ({ BrowserWindow }) => BrowserWindow.getAllWindows()
+      .filter(window => window.isVisible()).map(window => window.webContents.getURL())
+      .find(url => url.endsWith('/index.html#login') || url.endsWith('/index.html')));
+    if (visible.endsWith('/index.html')) entry = await waitForRestoredMainWindow(app);
+  }
+  const main = entry.url().endsWith('#login') ? await enterPrimaryUiAccount(app, entry) : entry;
   // Exercise the same explicit provider selection as a user. This updates the
   // renderer that owns the test without requiring a probe on the next reload.
   await main.getByRole('button', { name: '用户菜单', exact: true }).click();

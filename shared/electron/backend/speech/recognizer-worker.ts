@@ -19,7 +19,9 @@ parentPort!.on('message', (m) => {
   messages = messages.then(async () => {
     try {
       let value: unknown;
-      if (m.op === 'init') {
+      if (m.op === 'bind-measurement') {
+        if (engine instanceof SpeechEngine) engine.bindMeasurement(m.measurementId);
+      } else if (m.op === 'init') {
         if (m.speechModel === 'qwen') {
           const loaded = await QwenEngine.load(
             m.directory,

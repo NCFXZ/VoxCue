@@ -14,6 +14,7 @@ for (const name of ['node_api.h', 'node_api_types.h', 'js_native_api.h', 'js_nat
 for (const [name, framework, identifier] of [
   ['ScreenPermission', 'CoreGraphics', 'screen-permission'],
   ['SecureInput', 'AppKit', 'secure-input'],
+  ['WindowCursor', 'AppKit', 'window-cursor'],
 ]) {
   const output = path.join(root, 'native/bin/VoxCue.' + name + '.node');
   for (const [command, args] of [
@@ -27,4 +28,4 @@ for (const [name, framework, identifier] of [
     if (result.status !== 0) throw Error(command + ' failed (' + result.status + ').');
   }
 }
-console.log('Built arm64 screen permission and AppKit secure input bindings.');
+console.log('Built arm64 screen permission, secure input and window cursor bindings.');

@@ -1,9 +1,10 @@
 import { lstat, readFile, readdir, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { CredentialEncryption } from '../auth/storage';
-import { atomicFile } from '../atomicFile';
-import { storedTelemetryProofs, type TelemetryProofState } from '../telemetry/identity';
-import { telemetryQueueFile } from '../telemetry/queue';
+import { atomicFile, clearAtomicStaging } from '../atomicFile';
+import { deferredOwnerRef, storedTelemetryProofs, type TelemetryProofState } from '../telemetry/identity';
+import { queueFileByteLimit } from '../telemetry/queue';
+import { telemetryErasureQueueSchemas } from '../accountErasure';
 import { storedCloudCredentials } from './client';
 import { createCredentialVault } from './vault';
 
@@ -21,19 +22,25 @@ export async function eraseOwnerDeviceData(userData: string, origin: string, use
   const root = await realpath(userData);
   const dir = path.join(root, 'cloud-account');
   const exists = await inspect(dir, true);
+  await clearAtomicStaging(root, Object.keys(telemetryErasureQueueSchemas));
+  const credentialFiles = ['telemetry.bin', 'session.bin'];
+  if (exists) await clearAtomicStaging(dir, credentialFiles, credentialFiles);
   const proofsFile = path.join(dir, 'telemetry.bin');
   const vault = createCredentialVault<TelemetryProofState>(proofsFile, crypto, 262144);
   const saved = exists && await inspect(proofsFile) ? await vault.read() : null;
   const proofs = saved === null ? undefined : storedTelemetryProofs(saved, origin);
   const owned = new Set(proofs?.tickets.filter(ticket => ticket.userId === userId).map(ticket => ticket.id));
-  const queue = path.join(root, telemetryQueueFile);
-  const stat = await inspect(queue);
-  if (stat) {
-    if (stat.size > 4 * 1024 * 1024) throw Error('本机统计队列无效。');
+  for (const [name, versions] of Object.entries(telemetryErasureQueueSchemas)) {
+    const queue = path.join(root, name);
+    const stat = await inspect(queue);
+    if (!stat) continue;
+    if (stat.size > queueFileByteLimit) throw Error('本机统计队列无效。');
     const state = JSON.parse(await readFile(queue, 'utf8'));
-    if (![1, 2].includes(state?.schemaVersion) || !Array.isArray(state.events)) throw Error('本机统计队列无效。');
-    const belongs = (event: { userId?: string; identityRef?: string } | undefined) =>
-      event?.userId === userId || (typeof event?.identityRef === 'string' && owned.has(event.identityRef));
+    if (!versions.includes(state?.schemaVersion) || !Array.isArray(state.events)) throw Error('本机统计队列无效。');
+    const belongs = (event: { userId?: string; identityRef?: string; installationId?: string } | undefined) =>
+      event?.userId === userId || (typeof event?.identityRef === 'string' &&
+        (owned.has(event.identityRef) || (event.installationId !== undefined &&
+          deferredOwnerRef(origin, event.installationId, userId) === event.identityRef)));
     const events = state.events.filter((event: Parameters<typeof belongs>[0]) => !belongs(event));
     if (events.length !== state.events.length || belongs(state.active)) {
       if (belongs(state.active)) delete state.active;

@@ -1,4 +1,5 @@
-import type { AIChatService, ChatRequestScope } from '../backend/chat/ports';
+import { chatCompletionWarnings } from '../backend/chat/errors';
+import type { AIChatService, ChatUsageObserver, ChatRequestScope } from '../backend/chat/ports';
 import { createHash } from 'node:crypto';
 import type { RagTrace } from './ragDiagnostics';
 import { RAG_SELECTION, selectRagCandidates } from './ragSelection';
@@ -70,9 +71,9 @@ export class RagChatService implements AIChatService {
       };
     } = {};
     return {
-      stream: (request, emit, signal) => {
+      stream: (request, emit, signal, observer) => {
         if (disposed) return Promise.reject(new DOMException('Disposed', 'AbortError'));
-        return this.run(request, emit, signal, options, reuse);
+        return this.run(request, emit, signal, observer, options, reuse);
       },
       dispose: () => {
         disposed = true;
@@ -93,13 +94,14 @@ export class RagChatService implements AIChatService {
   resetUsage() {
     return this.provider.resetUsage();
   }
-  async stream(value: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal) {
-    return this.run(value, emit, signal);
+  async stream(value: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
+    return this.run(value, emit, signal, observer);
   }
   private async run(
     value: ChatRequest,
     emit: (event: ChatEvent) => void,
     signal: AbortSignal,
+    observer?: ChatUsageObserver,
     options: { retrievalQuery?: string; references?: boolean } = {},
     reuse?: {
       disposed?: boolean;
@@ -129,7 +131,7 @@ export class RagChatService implements AIChatService {
         (event) => {
           if (!signal.aborted) emit(event);
         },
-        signal,
+        signal, observer,
       );
       signal.throwIfAborted();
       return result;
@@ -194,6 +196,7 @@ export class RagChatService implements AIChatService {
         cached.context,
         cached.hits,
         performance.now() - started,
+        observer,
         options.references,
       );
     }
@@ -328,6 +331,7 @@ export class RagChatService implements AIChatService {
       context,
       scoped.length,
       retrievalMs,
+      observer,
       options.references,
     );
   }
@@ -338,6 +342,7 @@ export class RagChatService implements AIChatService {
     context: ReturnType<typeof buildRagContext>,
     hits: number,
     retrievalMs: number,
+    observer?: ChatUsageObserver,
     references = true,
   ) {
     const includeContext = context.json.length + evidenceLabel.length <= roomAfterInstructions(request, evidenceInstructions);
@@ -361,12 +366,12 @@ export class RagChatService implements AIChatService {
       (event) => {
         if (!signal.aborted) emit(event);
       },
-      signal,
+      signal, observer,
     );
     signal.throwIfAborted();
     return {
       ...result,
-      ...(!includeContext ? { warning: [result.warning, '对话已接近长度上限，本次回答未使用知识库资料。'].filter(Boolean).join('\n') } : {}),
+      ...(!includeContext ? { warning: [result.warning, chatCompletionWarnings.contextOmitted].filter(Boolean).join('\n') } : {}),
       ...(references
         ? {
             localSources: evidence.flatMap(({ content: _content, ...source }) =>

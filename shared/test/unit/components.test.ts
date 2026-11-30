@@ -50,6 +50,22 @@ async function fixture() {
   return { root, pkg, bytes, data, fetcher, service };
 }
 describe('独立组件下载与版本缓存', () => {
+  it('records finished package operations once and excludes cache hits and progress', async () => {
+    const f = await fixture();
+    const record = vi.fn();
+    let busy = true;
+    const service = new ComponentService({ root: f.root, packages: [f.pkg], managed: true,
+      fetch: f.fetcher as typeof fetch, captureOperations: () => ({ record }), prepareRemove: async () => !busy, emit() {} });
+    f.fetcher.mockRejectedValueOnce(Error('private failure'));
+    expect((await service.download('speech')).phase).toBe('error');
+    await Promise.all([service.download('speech'), service.download('speech')]);
+    expect((await service.download('speech')).phase).toBe('ready');
+    await service.remove('speech');
+    busy = false;
+    await service.remove('speech');
+    expect(record.mock.calls.flat()).toEqual([['download', 'failure'], ['download', 'success'], ['remove', 'failure'], ['remove', 'success']]
+      .map(([action, outcome]) => ({ type: 'component_operation', component: 'speech', action, outcome })));
+  });
   it('大陆组件下载使用同一固定 CNB 仓库，继续校验归档及解包后的摘要', async () => {
     const f = await fixture();
     const source = vi.fn(async () => 'cnb' as const);

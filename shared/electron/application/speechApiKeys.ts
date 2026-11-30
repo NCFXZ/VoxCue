@@ -11,6 +11,8 @@ import {
 } from '../contracts/speechApi';
 import { publicFailure } from '../backend/chat/errors';
 import type { ApiCredentialStore } from '../backend/api/credentials';
+import { speechConfigurationTarget, type CaptureOperations } from '../contracts/telemetryOperations';
+import { observeConfiguration } from './configurationMetrics';
 
 function recordFailure(error: unknown): never {
   if (error instanceof Error && 'path' in error) throw Error('无法访问本机语音 API 密钥记录。');
@@ -29,7 +31,7 @@ export class ProfileSpeechApiKeys {
   private mutation?: SpeechApiProvider;
   constructor(
     private store: Pick<ApiCredentialStore<SpeechApiCredentialId>, 'list' | 'read' | 'save' | 'remove' | 'dispose'>,
-    private ports: { verify(access: SpeechServerAccess, signal: AbortSignal): Promise<void> },
+    private ports: { verify(access: SpeechServerAccess, signal: AbortSignal): Promise<void>; captureOperations?: CaptureOperations },
   ) {}
 
   async list(region?: SpeechApiRegion) {
@@ -57,6 +59,8 @@ export class ProfileSpeechApiKeys {
   ) {
     const id = credentialId(provider, region);
     return this.change(provider, async () => {
+      const scope = this.ports.captureOperations?.();
+      const target = speechConfigurationTarget(provider);
       const signal = AbortSignal.any([this.lifetime.signal, ownerSignal]);
       const key = await prompt(signal);
       signal.throwIfAborted();
@@ -79,19 +83,22 @@ export class ProfileSpeechApiKeys {
           }
         }
         if (!verified) throw failure;
+        scope?.record({ type: 'service_configuration', target, action: 'validate', outcome: 'success' });
       } catch (error) {
+        scope?.record({ type: 'service_configuration', target, action: 'validate', outcome: signal.aborted ? 'cancelled' : 'failure' });
         signal.throwIfAborted();
         return { inputError: publicFailure(error).message };
       }
       signal.throwIfAborted();
       check();
-      await this.store.save(id, { key }, signal).catch(recordFailure);
+      await observeConfiguration(scope, target, 'configure', () => this.store.save(id, { key }, signal).catch(recordFailure), signal);
       return true;
     });
   }
   remove(provider: SpeechApiProvider, region?: SpeechApiRegion) {
     const id = credentialId(provider, region);
-    return this.change(provider, () => this.store.remove(id).catch(recordFailure));
+    return this.change(provider, () => observeConfiguration(this.ports.captureOperations?.(), speechConfigurationTarget(provider),
+      'remove', () => this.store.remove(id).catch(recordFailure), this.lifetime.signal));
   }
   /** Credentials for the speech process of one interview; never published in status. */
   async access(provider: SpeechApiProvider, model: string, region?: SpeechApiRegion) {
