@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { sileroModel, sileroLicense } from './silero-assets.mjs';
+import { cachedPublicFile } from './public-model-cache.mjs';
 const root = path.join(workspace.sharedRoot, 'local-models/speech');
 await mkdir(root, { recursive: true });
 const revision = '8e40c43232a1c5c66c82111efc5820d3accca11b';
@@ -44,11 +45,17 @@ for (const name of [
     if (expected && createHash('sha256').update(bytes).digest('hex') !== expected)
       bytes = undefined;
   } catch {}
-  if (!bytes) {
+  const download = async () => {
     const r = await fetch(url);
     if (!r.ok) throw Error(`${name}: HTTP ${r.status}`);
-    bytes = Buffer.from(await r.arrayBuffer());
-  }
+    return Buffer.from(await r.arrayBuffer());
+  };
+  if (expected) {
+    const cached = await cachedPublicFile(expected, async (temporary) => {
+      await writeFile(temporary, bytes ?? (await download()));
+    });
+    bytes ??= await readFile(cached);
+  } else bytes ??= await download();
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (expected && sha256 !== expected) throw Error('Model checksum mismatch: ' + name);
   await writeFile(file + '.part', bytes);

@@ -9,6 +9,7 @@ import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-wo
 import { watchTestDesktop } from '../../../shared/test/scripts/desktop-guard.mjs';
 import { probe } from './window-probe.mjs';
 import { stageModelFixtures, prepareSpeechFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
+import { publicModelCache } from '../../../shared/scripts/public-model-cache.mjs';
 import { prepareFillerAudio } from './filler-audio-fixtures.mjs';
 
 assert.equal(process.platform, 'win32', 'This native end-to-end fixture runs only on Windows');
@@ -21,7 +22,9 @@ const option = (name, fallback) =>
   args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
 const model = option('model', 'paraformer');
 assert.ok(['paraformer', 'qwen'].includes(model));
-const cache = option('cache', process.env.VOXCUE_TEST_COMPONENT_CACHE);
+const cache = option(
+  'cache', process.env.VOXCUE_TEST_COMPONENT_CACHE ?? publicModelCache('components'),
+);
 assert.ok(cache, 'Pass the explicitly authorized public model cache with --cache=');
 const compiled = path.join(workspace.platformRoot, 'dist-electron/shared/electron');
 const { packagesFor } = workspace.platformRequire(

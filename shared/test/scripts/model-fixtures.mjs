@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import workspace from '../../scripts/workspace.mjs';
 import { testRoot } from './test-workspace.mjs';
 import { verifyCachedComponent } from './verify-model-cache.mjs';
+import { publicModelCache } from '../../scripts/public-model-cache.mjs';
 
 export async function stageModelFixtures(cache, staged, packages, componentLocation) {
   const relative = path.relative(testRoot, path.resolve(staged));
@@ -30,7 +31,7 @@ export async function stageModelFixtures(cache, staged, packages, componentLocat
   }
 }
 
-// Only verified public assets persist in the platform cache. Test processes
+// Only verified public assets persist in the user cache. Test processes
 // receive independent files; profiles, databases and results remain temporary.
 export async function prepareModelFixtures() {
   const { ComponentService, componentPaths, componentLocation } = workspace.platformRequire(
@@ -55,7 +56,7 @@ export async function prepareModelFixtures() {
     );
     return { ...componentPaths(staged, packages), speechFixtures: await prepareSpeechFixtures() };
   }
-  const root = path.join(workspace.platformRoot, '.cache/test-components');
+  const root = publicModelCache('components');
   let previous;
   const service = new ComponentService({
     root,

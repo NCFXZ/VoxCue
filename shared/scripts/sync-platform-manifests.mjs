@@ -15,11 +15,6 @@ const npmConfig = await readText(path.join(sharedRoot, '.npmrc'));
 let stale = false;
 for (const platform of ['windows', 'macos']) {
   const root = path.join(repositoryRoot, platform);
-  // macOS uses pnpm's user-level store/cache; Windows keeps its current layout.
-  const platformWorkspaceConfig =
-    platform === 'macos'
-      ? workspaceConfig.replace(/^(?:storeDir|cacheDir):.*\n/gm, '')
-      : workspaceConfig;
   const overrides = JSON.parse(await readFile(path.join(root, 'package.platform.json'), 'utf8'));
   const manifest = { ...common };
   for (const field of ['scripts', 'dependencies', 'devDependencies', 'optionalDependencies']) {
@@ -63,7 +58,7 @@ for (const platform of ['windows', 'macos']) {
     'vite.config.mjs': "export { default } from '../shared/vite.config.mjs';\n",
     '.npmrc': npmConfig,
     'pnpm-workspace.yaml':
-      platformWorkspaceConfig +
+      workspaceConfig +
       `\nsupportedArchitectures:\n  os: [${platform === 'windows' ? 'win32' : 'darwin'}]\n  cpu: [${platform === 'windows' ? 'x64' : 'arm64'}]\n`,
   };
   for (const [name, expected] of Object.entries(files)) {

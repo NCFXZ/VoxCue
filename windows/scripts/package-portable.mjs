@@ -2,8 +2,7 @@ import { packager } from '@electron/packager';
 import { createRequire } from 'node:module';
 import { readFile, cp, mkdir, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createReadStream, existsSync, realpathSync as fsRealPath, lstatSync, readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { existsSync, realpathSync as fsRealPath, lstatSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { prepareVcRuntime } from './vc-runtime.mjs';
@@ -63,17 +62,7 @@ const storeStage = path.join(output, 'VoxCue-win32-x64');
 if (store && existsSync(storeStage) && path.relative(storeStage, fsRealPath(storeStage)) !== '')
   throw Error('Unexpected Store staging path');
 const electronVersion = require('electron/package.json').version;
-const electronZipDir = path.resolve('.cache/electron');
-const electronZipName = `electron-v${electronVersion}-win32-x64.zip`;
-const electronZip = path.join(electronZipDir, electronZipName);
 const checksums = require('electron/checksums.json');
-const hasLocalZip = existsSync(electronZip);
-if (hasLocalZip) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(electronZip)) hash.update(chunk);
-  if (hash.digest('hex') !== checksums[electronZipName])
-    throw Error('Cached Electron SDK archive does not match its published SHA-256');
-}
 const { createMobileAssets } = require(
   path.join(root, 'dist-electron/shared/electron/backend/remoteConnection/assets.js'),
 );
@@ -90,7 +79,7 @@ const paths = await packager({
   platform: 'win32',
   arch: 'x64',
   electronVersion,
-  ...(hasLocalZip ? { electronZipDir } : { download: { cacheRoot: electronZipDir, checksums } }),
+  download: { cacheRoot: process.env.electron_config_cache, checksums },
   overwrite: true,
   prune: false,
   asar: {

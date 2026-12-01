@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { access, copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import workspace from '../../../shared/scripts/workspace.mjs';
+import { publicModelCache } from '../../../shared/scripts/public-model-cache.mjs';
 import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import { verifyCachedComponent } from '../../../shared/test/scripts/verify-model-cache.mjs';
 import { prepareQwenAudio } from './qwen-fixtures.mjs';
@@ -27,7 +28,9 @@ try {
   const { packagesFor } = workspace.platformRequire(path.join(compiled, 'catalog.js'));
   const { componentLocation } = workspace.platformRequire(path.join(compiled, 'service.js'));
   const pkg = packagesFor('win32', 'x64').find((value) => value.id === 'qwen');
-  const source = componentLocation(path.join(workspace.platformRoot, '.cache/test-components'), pkg);
+  const source = componentLocation(
+    process.env.VOXCUE_TEST_COMPONENT_CACHE ?? publicModelCache('components'), pkg,
+  );
   await verifyCachedComponent(source, pkg);
   // Do not make prepareQwenAudio enter its download branch in this measurement.
   const publicAudio = path.join(workspace.platformRoot, '.cache/test-public-audio/qwen-c5ef09646af6278d2ba8b8ceaf543ffb32d1a5dc');

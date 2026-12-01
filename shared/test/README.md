@@ -73,7 +73,7 @@ Windows 另用 `node ../shared/test/scripts/interview-shortcuts-smoke.mjs --nati
 
 新增定向入口：`legacy-doc.test.ts` 覆盖有效 OLE DOC、恶意目录图/名称及索引；`text-encoding.test.ts` 覆盖传统编码与歧义拒绝；`knowledge-host.test.ts`、`knowledge-coordinator.test.ts` 核对取消后真实任务退休与入站预算、进程退出确认、超时和模型卸载边界。`conversations-smoke.mjs` 保留删除流程并覆盖聊天阅读位置、流式回复、固定上下栏、快速切换和减少动态效果。
 
-Windows 在 `windows/` 串行运行 `node test/scripts/interview-real-audio-smoke.mjs --model=paraformer --cache=.cache/test-components --all`，再以 `--model=qwen` 运行。每个独立用例使用新的合成账号资料和面试窗口。Paraformer 的预卷用例在同一访谈中依次识别本机 SAPI 合成的问题、摘要固定的公开 WAV 中 64ms 非静音片段及原问题，核对 VAD 负例、静音处理确认、空草稿与前后首音节、尾词和全文。正向语气词用例须获得非空自然终稿、保留手动发送，正常问题须自动发送。`--all` 分别检查原短音及慢速持续发音的 `um-sustained`、`ah-sustained`、`uh-sustained`，运行完独立用例后汇总，任一失败均以非零码退出。可用 `--cases=ack,question,mixed,followup` 定向复测。
+Windows 在 `windows/` 串行运行 `node test/scripts/interview-real-audio-smoke.mjs --model=paraformer --all`，再以 `--model=qwen` 运行。默认读取当前用户的公共组件模型缓存，也可用 `--cache=` 指定只读来源。每个独立用例使用新的合成账号资料和面试窗口。Paraformer 的预卷用例在同一访谈中依次识别本机 SAPI 合成的问题、摘要固定的公开 WAV 中 64ms 非静音片段及原问题，核对 VAD 负例、静音处理确认、空草稿与前后首音节、尾词和全文。正向语气词用例须获得非空自然终稿、保留手动发送，正常问题须自动发送。`--all` 分别检查原短音及慢速持续发音的 `um-sustained`、`ah-sustained`、`uh-sustained`，运行完独立用例后汇总，任一失败均以非零码退出。可用 `--cases=ack,question,mixed,followup` 定向复测。
 
 Mac 在 `macos/` 串行运行 `node test/scripts/interview-real-audio-smoke.mjs --model=paraformer --cache=.cache/test-components --all`，再以 `--model=qwen --device=metal` 运行，可另验 `--device=cpu`。使用已安装中文 voice 的文件 TTS，不播放、不下载 voice；默认 `Tingting`，可传 `--voice=`。模型全摘要校验后复制到 owner 临时目录，实际 Controller/Worker、silence 终稿、真实 ACK、Renderer 自动/手动发送及记录关联均保留。五档矩阵包含 `conversations` 的延迟 scroll 通知与真实 provider delta 回归。最终 `package-smoke.mjs --install-archive` 另验 DOC/编码/Worker 取消与重开，以及真实 1.0.0 临时副本到最终新 ZIP 覆盖升级后的资料、设置、原件和旧索引；归档覆盖不等同于 Sparkle 提交重启。
 
@@ -398,7 +398,7 @@ Qwen专项串行执行CPU/Metal原生流、实际裁剪、44.1kHz生产Worker/AE
 
 新增 `interview-retry-smoke.mjs`，覆盖首次请求加三次重试、第四次恢复、耗尽/手动重试、部分正文替换、等待/活动请求停止、迟到输出与下一题；同时检查服务名旁固定字号状态和连续圆角。入口纳入共享功能矩阵（35项）及 Windows 五档DPI（每档9项）。`interview-screenshot-smoke.mjs` 检查警告随对应回答等量滚动、输入位置固定、与回答气泡共用32px连续角及原截图复用。
 
-默认将固定公开模型保留在本平台`.cache/test-components`，固定revision与SHA256的公开音频保留在`.cache/test-public-audio`；运行前校验并复制至自有系统临时目录，测试不能修改缓存原件。也可通过`VOXCUE_TEST_COMPONENT_CACHE`显式指定已授权的只读组件缓存；该目录不调用下载/修复/删除。测试结束清理副本、账号、数据库和结果，公共缓存不提交Git。`verify-model-cache.test.ts`覆盖只读成功、损坏、缺失、额外文件、错误标记、链接拒绝、副本独立性和临时目标边界。
+固定公开模型默认跨项目复用当前用户缓存：Windows `%LOCALAPPDATA%/VoxCue/Cache/public-models`，Mac `~/Library/Caches/VoxCue/public-models`。`components/` 沿用组件版本与整包 SHA256 的目录，`files/` 以固定文件 SHA256 存储原始模型下载；原下载来源、版本和校验保持。`node_modules`、开发模型目录及测试执行副本独立，固定 revision/SHA256 的公开音频仍在本平台 `.cache/test-public-audio`。运行前校验模型并复制至自有系统临时目录；也可通过 `VOXCUE_TEST_COMPONENT_CACHE` 显式指定只读来源，该目录不调用下载/修复/删除。测试结束清理副本、账号、数据库和结果，公共缓存不提交 Git。`public-model-cache.test.ts` 验证跨项目复用、损坏拒绝、失败清理与并发，`verify-model-cache.test.ts` 继续覆盖完整组件校验、源保护与副本隔离。Mac 专属旧缓存入口须在本机接续，见 `PROGRESS.md`。
 
 Windows 示例（PowerShell，源码根目录）：
 

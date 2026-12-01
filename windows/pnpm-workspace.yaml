@@ -1,7 +1,5 @@
 packages:
   - .
-storeDir: .pnpm-store
-cacheDir: .cache/pnpm
 nodeLinker: hoisted
 verifyDepsBeforeRun: false
 # These recent releases were checked against npm registry signatures and the locked tarball hashes.

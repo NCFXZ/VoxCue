@@ -41,7 +41,7 @@ VoxCue/
     scripts/ / test/ / docs/    Windows 构建、回归及原生说明
     public/voxcue.ico           Windows 图标
     Start-VoxCue.cmd            既有构建启动入口
-    node_modules/ / .pnpm-store/ / dist/ / dist-electron/
+    node_modules/ / .cache/ / dist/ / dist-electron/
     package.platform.json      Windows 命令及依赖差异
     package.json / pnpm-lock.yaml / pnpm-workspace.yaml / tsconfig*.json / vite.config.mjs
 ```
@@ -57,7 +57,7 @@ cd macos # Windows 本机使用 windows
 corepack pnpm install --frozen-lockfile
 ```
 
-不在根或 shared 安装依赖，不共享项目或平台的 node_modules，不手动拆删厂商包内部文件。Mac 使用 nvm 的用户级 Node/npm/Corepack 工具，仓库根 `.nvmrc` 固定 Node；pnpm store/cache 和 Electron 下载缓存由本机用户共用，路径和准备入口见 [Mac 构建准备](../../macos/docs/MACOS_PORT.md)。其他辅助缓存、公开测试模型/音频、编译输出、私有运行时、专用宿主和签名身份仍属本平台。Windows 保持当前工具及缓存布局。
+不在根或 shared 安装依赖，不共享项目或平台的 node_modules，不手动拆删厂商包内部文件。Mac 使用 nvm 的用户级 Node/npm/Corepack 工具，仓库根 `.nvmrc` 固定 Node；两端 pnpm store/cache 和 Electron 下载归档采用官方用户级缓存。固定版本与 SHA256 的公开模型缓存也跨项目复用，位置与接续见 [PROGRESS.md](../../PROGRESS.md)。模型执行副本、其他辅助缓存、公开测试音频、编译输出、私有运行时、专用宿主和签名身份仍保持独立。Mac 工具准备入口见 [Mac 构建准备](../../macos/docs/MACOS_PORT.md)。
 
 安装后可在根目录运行以下命令，它们会转发到本机平台：
 
