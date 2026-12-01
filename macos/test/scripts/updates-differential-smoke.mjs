@@ -184,9 +184,9 @@ try {
     const result = await host.evaluate(async ({ app, net }, options) => {
       const require = process.getBuiltinModule('module').createRequire(options.root + '/package.json');
       const { MacUpdateDriver } = require(options.root + '/dist-electron/macos/electron/updates/driver.js');
+      const { UpdateService } = require(options.root + '/dist-electron/shared/electron/backend/updates/service.js');
       const fetch = net.fetch;
       const urls = new Map(options.urls);
-      const cancel = new AbortController();
       let timer;
       app.getVersion = () => options.baseVersion;
       net.fetch = async (input, init) => {
@@ -195,21 +195,24 @@ try {
           (url.startsWith('https://api.github.com/repos/NCFXZ/VoxCue/releases?') ? 'releases' : undefined);
         if (!item) throw Error('Unexpected differential request: ' + url);
         if (options.mode === 'cancel' && new Headers(init?.headers).has('range'))
-          timer = setTimeout(() => cancel.abort(), 250);
+          timer = setTimeout(() => service.cancel(), 250);
         return fetch('http://127.0.0.1:' + options.port + '/' + options.source + '/' + item, init);
       };
       const driver = new MacUpdateDriver(options.publicText, { cancel() {} }, options.cache);
-      const methods = [];
+      const events = [];
+      const automatic = options.source === 'cnb';
+      const service = new UpdateService({
+        driver, currentVersion: options.baseVersion, autoDownload: automatic,
+        isInterviewActive: () => false, prepareInstall: async () => false, emit() {},
+        captureOperations: () => ({ record(event) { if (event.stage === 'download') events.push(event); } }),
+      });
       try {
-        await driver.checkForUpdates();
-        await driver.downloadUpdate(cancel.signal, method => methods.push(method));
-        return { state: 'downloaded', methods };
-      } catch (error) {
-        if (options.mode === 'cancel' && error.name === 'AbortError') return { state: 'cancelled', methods };
-        throw error;
+        await service.start();
+        if (!automatic) await service.download();
+        return { state: service.state().phase, events };
       } finally {
         clearTimeout(timer);
-        await driver.dispose();
+        await service.dispose();
         net.fetch = fetch;
       }
     }, {
@@ -224,14 +227,18 @@ try {
     const archive = path.join(archives, file.url);
     await assert.rejects(access(archive + '.partial'), { code: 'ENOENT' });
     if (mode === 'cancel') {
-      assert.deepEqual(result, { state: 'cancelled', methods: ['delta'] });
+      assert.deepEqual(result, { state: 'available', events: [
+        { type: 'update_delivery', stage: 'download', method: 'delta', result: 'cancelled', targetVersion: version },
+      ] });
       assert.equal(traffic.full, 0);
       assert.equal(traffic.ranges, 1);
       await assert.rejects(access(archive), { code: 'ENOENT' });
     } else {
-      const methods = mode === 'delta' ? ['delta']
-        : ['missing-plan', 'bad-signature'].includes(mode) ? ['full'] : ['delta', 'full_fallback'];
-      assert.deepEqual(result, { state: 'downloaded', methods });
+      const method = mode === 'delta' ? 'delta'
+        : ['missing-plan', 'bad-signature', 'no-baseline', 'bad-baseline'].includes(mode) ? 'full' : 'full_fallback';
+      assert.deepEqual(result, { state: 'downloaded', events: [
+        { type: 'update_delivery', stage: 'download', method, result: 'success', targetVersion: version },
+      ] });
       await verifyDownload(archive, file);
       if (mode === 'delta') {
         assert.equal(traffic.full, 0);

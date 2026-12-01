@@ -4,7 +4,8 @@ import type { ApiKeyField, ApiKeyPromptCommand } from '../../shared/electron/con
 
 interface NativeInput {
   begin(handle: Buffer, label: string, notify: (action: 'focus' | 'tab' | 'backtab' | 'submit' | 'cancel') => void): void;
-  layout(x: number, y: number, width: number, height: number, font: number, dark: boolean, foreground: number): void;
+  layout(x: number, y: number, width: number, height: number, left: number, top: number,
+    right: number, bottom: number, font: number, dark: boolean, foreground: number): void;
   command(action: 'submit'): string;
   command(action: 'focus' | 'close' | 'mask' | 'reveal'): void;
   certificatePassword(handle: Buffer, english: boolean, result: (value: string | null) => void): void;
@@ -41,9 +42,11 @@ export async function promptApiKey(owner: BrowserWindow, name: string, language:
       if (settled) return;
       try {
         if (command.action === 'layout') {
-          const { x, y, width, height, dark, foreground } = command.field;
+          const { x, y, width, height, clip, dark, foreground } = command.field;
           const zoom = owner.webContents.getZoomFactor();
-          native.layout(x * zoom, y * zoom, width * zoom, height * zoom, 14 * zoom, dark,
+          native.layout(x * zoom, y * zoom, width * zoom, height * zoom,
+            (clip?.left ?? 0) * zoom, (clip?.top ?? 0) * zoom,
+            (clip?.right ?? width) * zoom, (clip?.bottom ?? height) * zoom, 14 * zoom, dark,
             foreground ? Number.parseInt(foreground.slice(1), 16) : -1);
         } else if (command.action === 'visibility') native.command(command.visible ? 'reveal' : 'mask');
         else if (command.action === 'focus') native.command('focus');

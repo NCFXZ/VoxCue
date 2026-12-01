@@ -33,7 +33,6 @@ const client = new CopilotClient({
   workingDirectory: directory,
   env,
   useLoggedInUser: false,
-  enableRemoteSessions: false,
   logLevel: 'none',
 });
 let timer;
@@ -44,6 +43,7 @@ try {
       if (client.cliProcess) trackTestProcess(client.cliProcess);
       const reply = await client.ping('voxcue-isolated-runtime');
       assert.equal(reply.message, 'pong: voxcue-isolated-runtime');
+      assert.equal((await client.rpc.sessions.getRemoteControlStatus()).status.state, 'off');
     })(),
     new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('Copilot runtime handshake timed out')), 20000);

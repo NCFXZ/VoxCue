@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
-import path from 'node:path';
+import { open, type FileHandle } from 'node:fs/promises';
 import type { ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
 import {
   macArchiveByteLimit,
@@ -43,16 +42,19 @@ export async function downloadDifferential(
   candidate: ReleaseCandidate,
   update: SignedMacUpdate,
   delta: MacDeltaFile,
+  baseline: string,
   partial: string,
   signal: AbortSignal,
   fetcher: ReleaseFetch,
   progress: (percent: number) => void,
+  started: () => void,
+  created: (output: FileHandle) => Promise<void>,
 ) {
   if (update.size > macArchiveByteLimit) throw Error('Update archive too large');
-  const baseline = path.join(path.dirname(partial), `VoxCue-${delta.base.version}-arm64.zip`);
   const verified = await verifyDownload(baseline, delta.base, signal);
   const plan = Buffer.alloc(delta.size);
   let planOffset = 0;
+  started();
   await transferUpdateBytes(releaseAssetUrl(candidate, delta.url), plan.length, signal, fetcher, chunk => {
     plan.set(chunk, planOffset);
     planOffset += chunk.length;
@@ -66,6 +68,7 @@ export async function downloadDifferential(
     signal.throwIfAborted();
     const output = await open(partial, 'wx', 0o600);
     try {
+      await created(output);
       const buffer = Buffer.allocUnsafe(1024 * 1024);
       const target = releaseAssetUrl(candidate, update.url);
       let written = 0;

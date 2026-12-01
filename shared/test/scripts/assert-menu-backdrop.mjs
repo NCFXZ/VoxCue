@@ -19,12 +19,14 @@ export async function assertMenuBackdrop(app, page, backdrop) {
         width: 56, height: 1,
       };
     }
-    const left = Math.ceil(rect.left) + 12;
-    const right = Math.min(rect.right, document.querySelector('.sidebar').getBoundingClientRect().right);
+    const sidebar = document.querySelector('.sidebar').getBoundingClientRect();
+    const left = Math.ceil(Math.max(rect.left, sidebar.left)) + 8;
+    const right = Math.floor(Math.min(rect.right, sidebar.right)) - 8;
+    const width = Math.min(56, right - left);
     return {
-      x: left, y: Math.floor(rect.top + rect.height / 2),
-      width: Math.min(56, Math.floor(right) - left - 8),
-      height: 1,
+      // Sample the material inside both surfaces, away from their edge falloff.
+      x: left + Math.floor((right - left - width) / 2),
+      y: Math.floor(rect.top + rect.height / 2), width, height: 1,
     };
   }, backdrop);
   assert.ok(clip.width >= 18, 'The sample must cover several stripes beneath the menu');
@@ -32,15 +34,18 @@ export async function assertMenuBackdrop(app, page, backdrop) {
   const probe = await page.addStyleTag({ content: `
     .dropdown-content > .dropdown-scroll { visibility: hidden !important; }
     .settings-dialog::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; }
-    ${target} { background-image: repeating-linear-gradient(to right,
-      var(--foreground) 0 3px, transparent 3px 6px) !important; }
+    ${target} { background-image: repeating-linear-gradient(45deg,
+      var(--probe-stripe) 0 5px, var(--probe-gap) 5px 10px) !important; }
   ` });
   const win = await app.browserWindow(page);
-  const sample = async (phase) => {
-    await probe.evaluate((style, phase) => {
+  const sample = async (inverted) => {
+    await probe.evaluate((style, inverted) => {
       const texture = Array.from(style.sheet.cssRules).at(-1).style;
-      texture.backgroundPositionX = phase + 'px';
-    }, phase);
+      // Directly invert the diagonal texture so fractional device scales do not
+      // align the entire scanline with a single phase of the blur's sample grid.
+      texture.setProperty('--probe-stripe', inverted ? 'transparent' : 'var(--foreground)');
+      texture.setProperty('--probe-gap', inverted ? 'var(--foreground)' : 'transparent');
+    }, inverted);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     return win.evaluate(async (w, rect) => {
       const image = await w.webContents.capturePage(rect);
@@ -53,9 +58,9 @@ export async function assertMenuBackdrop(app, page, backdrop) {
   const contrast = async () => {
     // Invert the fine stripes in place. The wide gradient at the sidebar edge
     // is real blurred content and cancels out between these two frames.
-    const original = await sample(0);
-    const shifted = await sample(3);
-    return original.reduce((sum, level, x) => sum + Math.abs(level - shifted[x]), 0) / original.length;
+    const original = await sample(false);
+    const inverted = await sample(true);
+    return original.reduce((sum, level, x) => sum + Math.abs(level - inverted[x]), 0) / original.length;
   };
   let disabled;
   try {

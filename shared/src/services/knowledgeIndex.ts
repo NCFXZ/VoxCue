@@ -12,6 +12,7 @@ export function knowledgeStatusLabel(status: KnowledgeStatus): string {
   if (status.phase === 'ready') return '索引完成';
   if (status.phase === 'failed') return '索引失败';
   if (status.phase === 'cancelled') return '已取消';
+  if (status.phase === 'waiting-to-write') return '等待写入索引…';
   // The embedding counter finishes before the separate index commit starts.
   // That commit has no incremental counter, so its zero is not a task restart.
   if (status.phase === 'indexing') return '正在写入索引…';
@@ -24,7 +25,7 @@ export function knowledgeStatusLabel(status: KnowledgeStatus): string {
 // Parsing has no counter. By the write phase all the file's embeddings are prepared,
 // even though the separate disk commit can still fail or be cancelled.
 export function documentIndexFraction(status: KnowledgeStatus): number {
-  if (status.phase === 'ready' || status.phase === 'indexing') return 1;
+  if (status.phase === 'ready' || status.phase === 'indexing' || status.phase === 'waiting-to-write') return 1;
   if (status.phase !== 'embedding' || status.total <= 0) return 0;
   return Math.min(1, Math.max(0, status.completed / status.total));
 }

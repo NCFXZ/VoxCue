@@ -622,8 +622,8 @@ try {
         const channels = color.match(/[\d.]+/g).map(Number);
         assert.deepEqual(
           channels.slice(0, 3),
-          [0, 0, 0],
-          'Input shadows remain black in dark mode',
+          dark ? [0, 0, 0] : [24, 35, 40],
+          `Focused input shadow uses the ${dark ? 'dark' : 'light'} theme color`,
         );
         assert.ok((channels[3] ?? 1) > 0);
       }

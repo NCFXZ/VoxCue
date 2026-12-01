@@ -1,27 +1,40 @@
 packages:
   - .
 storeDir: .pnpm-store
+cacheDir: .cache/pnpm
 nodeLinker: hoisted
 verifyDepsBeforeRun: false
-# Official stable release verified against electron/electron; includes #52633.
+# These recent releases were checked against npm registry signatures and the locked tarball hashes.
 minimumReleaseAgeExclude:
-  - electron@44.10.0
+  - '@lancedb/lancedb-darwin-arm64@0.42.1'
+  - '@lancedb/lancedb-linux-arm64-gnu@0.42.1'
+  - '@lancedb/lancedb-linux-arm64-musl@0.42.1'
+  - '@lancedb/lancedb-linux-x64-gnu@0.42.1'
+  - '@lancedb/lancedb-linux-x64-musl@0.42.1'
+  - '@lancedb/lancedb-win32-arm64-msvc@0.42.1'
+  - '@lancedb/lancedb-win32-x64-msvc@0.42.1'
+  - '@lancedb/lancedb@0.42.1'
+  - jose@6.2.19
+  - minimatch@11.0.10
+  - tailwind-merge@3.7.2
 # VoxCue uses its own pinned text embedder, not LanceDB's optional providers.
 # Mammoth's argparse dependency belongs only to its unused standalone CLI.
 overrides:
   # GHSA-238p-pmpm-9mq7: reject inherited renderer settings/macros in every math path.
-  'katex': '0.18.2'
+  'katex': '0.19.1'
   # GHSA-mrhx-c7xc-m3w5: reject oversized collections before walking elements.
-  '@github/copilot-sdk>zod': '4.6.6'
+  '@github/copilot-sdk>zod': '4.6.7'
   # Security fixes for the build tools; runtime/provider versions stay pinned.
   'undici@6': '6.29.1'
   'fast-uri': '3.1.9'
-  # GHSA-g3hv-75wg-m249 / GHSA-3g3m-2fjr-6pw4: build-only glob safety.
-  'glob@13': '14.0.2'
-  'minimatch': '11.0.1'
+  # Keep the ASAR packager's glob and subprocess dependencies on patched releases.
+  'glob@13': '14.0.7'
+  'glob@14': '14.0.7'
+  'minimatch': '11.0.10'
+  'cross-spawn@7': '7.1.2'
   # Reuse the modern ASAR/Universal APIs already used by Packager; remove
   # NSIS-unused Squirrel and EJS's CLI task runner instead of retaining legacy globs.
-  '@electron/asar@3': '4.3.1'
+  '@electron/asar': '4.3.4'
   '@electron/universal@2': '3.0.6'
   'app-builder-lib>electron-builder-squirrel-windows': '-'
   'ejs>jake': '-'

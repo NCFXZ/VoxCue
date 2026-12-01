@@ -1,10 +1,18 @@
 import { app, type BrowserWindow } from 'electron';
 import path from 'node:path';
 
+function windowBinding() {
+  const directory = app.isPackaged ? path.join(process.resourcesPath, 'native') : path.join(app.getAppPath(), 'native/bin');
+  return require(path.join(directory, 'VoxCue.WindowCursor.node'));
+}
+
+export function styleUpdateSaveSheet(win: BrowserWindow) {
+  windowBinding().styleUpdateSaveSheet(win.getNativeWindowHandle());
+}
+
 /** AppKit resizes the main window. Change only Chromium's cursor at its perimeter. */
 export function prepareMainWindowCursor(win: BrowserWindow) {
-  const directory = app.isPackaged ? path.join(process.resourcesPath, 'native') : path.join(app.getAppPath(), 'native/bin');
-  require(path.join(directory, 'VoxCue.WindowCursor.node')).attach(win.getNativeWindowHandle());
+  windowBinding().attach(win.getNativeWindowHandle());
   const contents = win.webContents;
   let cursor = '';
   let revision = 0;

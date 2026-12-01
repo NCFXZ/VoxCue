@@ -13,7 +13,7 @@ module.exports = async function screenshotWorkerChecks({ runtimeRoot, hostPath, 
   hostPath = load.resolve(hostPath);
   const sharp = load(sharpPath ?? 'sharp');
   if (runtimeRoot)
-    assert.equal(load(path.join(runtimeRoot, 'node_modules/sharp/package.json')).version, '0.35.5');
+    assert.equal(load(path.join(runtimeRoot, 'node_modules/sharp/package.json')).version, '0.35.6');
   const workerPath = path.join(path.dirname(hostPath), 'worker.js')
     .replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
   const originalWorker = threads.Worker;

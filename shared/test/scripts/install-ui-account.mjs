@@ -232,17 +232,21 @@ export async function showInterviewWindow(page, click = button => button.click()
   await page.getByRole('button', { name: '开启截图保护', exact: true, pressed: false }).waitFor();
 }
 
-export async function connectUiAccount(app, login, service = 'chatgpt') {
+export async function waitForUiEntry(app, login) {
   await login.waitForLoadState('domcontentloaded');
-  let entry = login;
   if (process.platform === 'darwin' && login.url().endsWith('#login')) {
     // The hidden language bootstrap can yield either a login or a restored main
     // window. Wait for the product to select the user's visible entry before acting.
     const visible = await waitForAsync(app, ({ BrowserWindow }) => BrowserWindow.getAllWindows()
       .filter(window => window.isVisible()).map(window => window.webContents.getURL())
       .find(url => url.endsWith('/index.html#login') || url.endsWith('/index.html')));
-    if (visible.endsWith('/index.html')) entry = await waitForRestoredMainWindow(app);
+    if (visible.endsWith('/index.html')) return waitForRestoredMainWindow(app);
   }
+  return login;
+}
+
+export async function connectUiAccount(app, login, service = 'chatgpt') {
+  const entry = await waitForUiEntry(app, login);
   const main = entry.url().endsWith('#login') ? await enterPrimaryUiAccount(app, entry) : entry;
   // Exercise the same explicit provider selection as a user. This updates the
   // renderer that owns the test without requiring a probe on the next reload.

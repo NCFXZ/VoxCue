@@ -585,6 +585,7 @@ try {
       gap: rect.bottom - last.bottom,
       height: rect.height,
       width: rect.width,
+      minimumColumnGap: getComputedStyle(send).columnGap,
       columnGap:
         send.querySelector('dd').getBoundingClientRect().left -
         send.querySelector('dt').getBoundingClientRect().right,
@@ -594,8 +595,11 @@ try {
     compact.gap <= 14 && compact.height < 320,
     'Compact help has no unused bottom block: ' + JSON.stringify(compact),
   );
+  assert.equal(compact.minimumColumnGap, '16px');
+  // Fractional device scales can put the difference of two DOMRect edges a few ULPs below 16.
+  const columnGap = Number(compact.columnGap.toFixed(3));
   assert.ok(
-    compact.columnGap >= 16 && compact.columnGap <= 24,
+    columnGap >= 16 && columnGap <= 24,
     'Chinese help must fit its actual label/key content: ' + JSON.stringify(compact),
   );
   await captureRequested(help, 'interview-shortcut-help-compact');

@@ -42,6 +42,9 @@
 
 ## UI 规范
 
+- **桌面 UI 的五档显示倍率**。日常布局适配和验收只覆盖 **100%、125%、150%、175%、200%** 五档，百分比指 Electron 的设备显示倍率（DPR）。沿用现有桌面测试入口，每档在独立的合成测试进程中设置 `VOXCUE_TEST_SCALE_FACTOR` 为 `1`、`1.25`、`1.5`、`1.75`、`2`，由入口传入 `--force-device-scale-factor`。验收时读取渲染窗口的 `devicePixelRatio` 核对实际档位。
+  - 测试保持产品原有网页缩放（`webContents.getZoomFactor() === 1`）。同一场景使用相同的实际窗口逻辑尺寸（DIP），按需覆盖默认和最小窗口。禁止通过 `setZoomFactor`、CSS `zoom` 或按倍率缩小窗口来模拟这五档，无需调整机主的系统显示设置。
+  - “当前界面”指用户原有显示设置下、修改前的实际界面，当前设备倍率以实测值为准，不能从档位列表推定为 100%。排版修复按同一语言、窗口尺寸、显示倍率及操作状态对照修前和修后；只调整实际发生遮挡、溢出或错位的条件，保留原本正常的布局。截图注明窗口逻辑尺寸与实测显示倍率。
 - **来源**：以`shared/src/styles.css`的`:root`/`.dark`令牌和`shared/src/platform/webMaterials.css`的桌面材质为准，两端桌面共用。先复用令牌；确需新值时加语义变量，并同步本节及对应几何断言（如`typography-smoke`、`profile-selection-smoke`）。移动页`shared/src/mobile/styles.css`自成紧凑规范，不套用桌面数值。
 - **风格**：中性灰阶加单一强调色。`--accent`用于强调文字与描边，`--system-accent`用于实心发送和进度，危险操作用`--danger`系列，就绪等正常状态用`--success`。浅深主题同时检查。
 - **颜色**：组件规则只引用令牌或令牌的`color-mix`，颜色字面值只出现在令牌定义里，例如`--on-fill`（实心填充上的文字）、`--thumb-fill`、`--chart-*`（分类图表）、`--backdrop`、`--selection`和截图浮层控件的`--image-control-*`。登录页和面试设置里的装饰性预览插画不受此限。

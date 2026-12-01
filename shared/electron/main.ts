@@ -329,6 +329,7 @@ async function prepareMainWindowClose(purpose: SavePurpose = 'update', deletingA
   // while the account changes or the installer verifies the downloaded update.
   win.setEnabled(false);
   savedInputWindow = { win, purpose };
+  if (purpose === 'update') desktopPlatform.styleUpdateSaveSheet?.(win);
   mainCloseFlushed = false;
   return new Promise<boolean>((resolve, reject) => {
     updateFlush = { resolve, reject };

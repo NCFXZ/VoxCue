@@ -9,7 +9,7 @@ import {
 } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { captureRequested } from '../../../shared/test/scripts/capture-requested.mjs';
 import { waitForAsync } from '../../../shared/test/scripts/wait-for-async.mjs';
-import { execFileSync } from 'node:child_process';
+import { materialProbe } from './window-material-probe.mjs';
 
 async function checkMainWindowCursors(app, page, win) {
   await win.evaluate(window => {
@@ -103,30 +103,21 @@ async function checkMainWindowCursors(app, page, win) {
     { width, height }, { timeout: 5000 });
   await focusUiWindow(app, page);
   await page.mouse.move(width / 2, height / 2);
-  await hover(1, height / 2, 'ew-resize');
+  try {
+    await hover(1, height / 2, 'ew-resize');
+  } catch (error) {
+    // AppKit can replay the physical pointer position after the window has
+    // left fullscreen. Only re-enter the edge if another move displaced it.
+    const displaced = await app.evaluate((_, y) => {
+      const moves = globalThis.cursorProbeEvents.filter(([type]) => type === 'mouseMove');
+      const last = moves.at(-1);
+      return moves.some(([, x, atY]) => x === 1 && atY === y) &&
+        last && (last[1] !== 1 || last[2] !== y);
+    }, height / 2);
+    if (!displaced) throw error;
+    await hover(1, height / 2, 'ew-resize');
+  }
 }
-
-const materialProbe = path.join(testRoot, 'window-material-probe.node');
-execFileSync('/usr/bin/xcrun', [
-  'clang++',
-  '-std=c++17',
-  '-fobjc-arc',
-  '-DNAPI_VERSION=8',
-  '-bundle',
-  '-undefined',
-  'dynamic_lookup',
-  '-arch',
-  'arm64',
-  '-mmacosx-version-min=14.2',
-  '-I',
-  path.resolve('.cache/node-api-headers'),
-  'test/fixtures/window-material-probe.mm',
-  '-framework',
-  'AppKit',
-  '-o',
-  materialProbe,
-]);
-execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', materialProbe], { stdio: 'pipe' });
 
 await mkdir(path.join(testRoot, 'test/results'), { recursive: true });
 const output = await mkdtemp(path.resolve(path.join(testRoot, 'test/results/window-native-')));

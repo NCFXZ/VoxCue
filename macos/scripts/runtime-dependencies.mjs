@@ -20,23 +20,30 @@ export async function stageRuntimeDependencies(output) {
     const yaml = workspace.platformRequire('js-yaml');
     const config = yaml.load(await readFile(path.join(root, 'pnpm-workspace.yaml'), 'utf8'));
     config.storeDir = path.join(root, '.pnpm-store');
+    config.cacheDir = path.resolve(root, config.cacheDir);
     await writeFile(path.join(directory, 'pnpm-workspace.yaml'), yaml.dump(config));
     const child = spawn(
       'corepack',
       ['pnpm', 'install', '--prod', '--offline', '--frozen-lockfile', '--ignore-scripts'],
       { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    let diagnostic = '';
-    for (const stream of [child.stdout, child.stderr])
-      stream.on('data', (chunk) => (diagnostic = (diagnostic + chunk).slice(-6000)));
     const stopChild = () => child.kill('SIGTERM');
     process.once('exit', stopChild);
-    const timer = setTimeout(() => child.kill('SIGTERM'), 180000);
+    // Copying a large native dependency tree can keep making progress for minutes.
+    const idleTimer = setTimeout(stopChild, 180000);
+    const deadline = setTimeout(stopChild, 15 * 60000);
+    let diagnostic = '';
+    for (const stream of [child.stdout, child.stderr])
+      stream.on('data', chunk => {
+        idleTimer.refresh();
+        diagnostic = (diagnostic + chunk).slice(-6000);
+      });
     const code = await new Promise((resolve, reject) => {
       child.once('exit', resolve);
       child.once('error', reject);
     }).finally(() => {
-      clearTimeout(timer);
+      clearTimeout(idleTimer);
+      clearTimeout(deadline);
       process.removeListener('exit', stopChild);
     });
     if (code !== 0) throw Error('Frozen offline runtime install failed: ' + diagnostic);

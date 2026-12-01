@@ -103,7 +103,10 @@ export function restrictWindowNavigation(win: Pick<BrowserWindow, 'webContents'>
     if (!contents.isDestroyed()) contents.setZoomFactor(1);
   };
   resetZoom();
-  void contents.setVisualZoomLevelLimits(1, 1);
+  // Pinch limits apply to a live main frame and must be restored on navigation.
+  contents.on('dom-ready', () => {
+    if (!contents.isDestroyed()) void contents.setVisualZoomLevelLimits(1, 1);
+  });
   contents.on('did-finish-load', resetZoom);
   contents.on('before-input-event', (event, input) => {
     if (

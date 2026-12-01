@@ -103,6 +103,35 @@ try {
         );
         assert.equal(actual.y, before.y, label + ': toolbar top');
       };
+      await (await app.browserWindow(floating)).evaluate(win => {
+        win.webContents.send('speech:event', { type: 'recording', active: false, error: '合成录音提示' });
+        for (const source of ['microphone', 'system'])
+          win.webContents.send('speech:event', { type: 'gap', source, message: '合成音源提示 ' + source });
+      });
+      const notices = floating.locator('.floating-notices');
+      const checkNotices = async () => {
+        await floating.waitForFunction(() => {
+          const list = document.querySelector('.floating-notices');
+          return list?.querySelectorAll('.floating-notice').length >= 3 &&
+            !list.closest('.floating-shell').dataset.panelMotion &&
+            !list.getAnimations({ subtree: true }).some(a => a.playState === 'running');
+        });
+        const boxes = await notices.evaluate(list => {
+          list.scrollTop = 0;
+          const rects = [...list.querySelectorAll('.floating-notice')].map(n => n.getBoundingClientRect());
+          const limit = list.getBoundingClientRect();
+          list.scrollTop = list.scrollHeight;
+          const bottom = list.lastElementChild.getBoundingClientRect().bottom;
+          list.scrollTop = 0;
+          return { second: rects[1].bottom, thirdTop: rects[2].top, thirdBottom: rects[2].bottom,
+            limit: limit.bottom, bottom };
+        });
+        assert.ok(boxes.second <= boxes.limit + 1 && boxes.thirdTop < boxes.limit &&
+          boxes.thirdBottom > boxes.limit && boxes.bottom <= boxes.limit + 1, JSON.stringify({ scale, boxes }));
+      };
+      const initial = await floating.evaluate(async () => (await window.desktop.interviewState()).layout);
+      if (initial.width === 1060) assert.equal(initial.height, 686);
+      await checkNotices();
       for (const edge of ['right', 'left']) {
         requireUnlockedDesktop();
         const before = await nativeBounds();
@@ -171,6 +200,7 @@ try {
       await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
       await floating.getByRole('button', { name: '收起面试窗口', exact: true }).waitFor();
       assert.deepEqual(await nativeBounds(), restored, 'Expanding the panels retains the same native surface');
+      await checkNotices();
       await floating.getByRole('button', { name: '结束面试', exact: true }).click();
       await floating.getByRole('button', { name: '确认结束面试', exact: true }).click();
     } catch (error) {

@@ -7,7 +7,7 @@ function keys() {
 }
 
 export const speechApiKeys = {
-  list: (region?: SpeechApiRegion) => keys().list(region),
+  list: async (region?: SpeechApiRegion) => keys().list(region),
   configure: (provider: SpeechApiProvider, requestId: string, field: ApiKeyField, region?: SpeechApiRegion) =>
     keys().configure(provider, requestId, field, region),
   remove: (provider: SpeechApiProvider, region?: SpeechApiRegion) => keys().remove(provider, region),

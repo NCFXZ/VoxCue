@@ -1,2 +1,4 @@
 packages: []
+lockfile: false
+pmOnFail: error
 verifyDepsBeforeRun: false

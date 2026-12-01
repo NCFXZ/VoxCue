@@ -1,7 +1,8 @@
 import { app, net } from 'electron';
 import { EventEmitter } from 'node:events';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, type Stats } from 'node:fs';
-import { link, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, realpath, unlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { UpdateDriver } from '../../../shared/electron/backend/updates/service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../../shared/electron/contracts/telemetryOperations';
@@ -18,10 +19,10 @@ import {
   releaseRepository,
 } from '../../../shared/electron/backend/updates/releases';
 import { signedMacUpdate, type SignedMacUpdate, publicUpdateKey } from './manifest';
-import { CorruptArchive, downloadArchive, sameArchiveVersion, verifyDownload } from './download';
+import { CorruptArchive, downloadArchive, partialIdentity, sameArchiveVersion, UnsafeArchive, verifyDownload } from './download';
 import { downloadDifferential } from './differential';
 import { installFeed } from './install-feed';
-import { MacArchiveOwnership } from './archives';
+import { localArchivePath, MacArchiveOwnership } from './archives';
 
 interface NativeInstaller {
   begin(url: string, callback: (event: { type: string; message?: string }) => void): void;
@@ -29,7 +30,14 @@ interface NativeInstaller {
   cancel(): void;
 }
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
-type VerifiedArchive = { info: PlatformUpdateInfo; stat: Stats };
+const unsafeArchive = (error: unknown) => error instanceof UnsafeArchive ||
+  ['ELOOP', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+type VerifiedArchive = { info: PlatformUpdateInfo; stat: Stats; file: string; slot?: string };
+type LocalUpdateInfo = PlatformUpdateInfo & { archiveSlot?: string };
+const exists = (file: string) => lstat(file).then(() => true, error => {
+  if (absent(error)) return false;
+  throw error;
+});
 
 export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
   autoDownload = false;
@@ -66,15 +74,17 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     this.directory = path.join(this.cacheDirectory, 'archives');
     this.ownership = new MacArchiveOwnership(this.cacheDirectory, publicKey);
     this.cache = new UpdateCache(this.cacheDirectory, 'macos-arm64', (value, target) =>
-      this.normalizeAuthenticatedInfo(validatePlatformUpdate(value, target), value),
+      this.normalizeAuthenticatedInfo(validatePlatformUpdate(value, target), value, true),
     );
   }
-  private normalizeAuthenticatedInfo(info: PlatformUpdateInfo, metadata: unknown) {
+  private normalizeAuthenticatedInfo(info: PlatformUpdateInfo, metadata: unknown, local = false) {
     const update = signedMacUpdate(metadata, info.selectedRelease, this.publicKey);
     const raw = (metadata as { files: Array<Record<string, unknown>> }).files.find(
       (file) => file.url === update.url,
     )!;
-    return { ...info, files: [{ ...update, voxcueSignature: raw.voxcueSignature }] };
+    const slot = local ? (metadata as LocalUpdateInfo).archiveSlot : undefined;
+    if (slot !== undefined) this.file(info, slot); // Validate the local-only slot before use.
+    return { ...info, ...(slot ? { archiveSlot: slot } : {}), files: [{ ...update, voxcueSignature: raw.voxcueSignature }] };
   }
   private async directories() {
     // Only fixed children of the main-owned userData directory are writable.
@@ -94,11 +104,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         throw Error('Unsafe Mac update cache directory');
     }
   }
-  private file(info: PlatformUpdateInfo, partial = false) {
-    return path.join(
-      this.directory,
-      info.selectedRelease.binary.name + (partial ? '.partial' : ''),
-    );
+  private file(info: PlatformUpdateInfo, slot?: string) {
+    return localArchivePath(this.directory, info.selectedRelease.binary.name, slot);
+  }
+  private completedSlot(name: string, sha512: string) {
+    const cached: LocalUpdateInfo | undefined = this.cache.completed();
+    if (cached?.path === name && cached.sha512 === sha512) return cached.archiveSlot;
   }
   private authenticated(info: PlatformUpdateInfo) {
     const update = signedMacUpdate(info, info.selectedRelease, this.publicKey);
@@ -113,38 +124,54 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       throw Error('Update requires a newer macOS');
     return update;
   }
-  private async complete(info: PlatformUpdateInfo, signal?: AbortSignal, verified?: VerifiedArchive) {
+  private async complete(info: PlatformUpdateInfo, signal?: AbortSignal, verified?: VerifiedArchive,
+    location?: { slot?: string }): Promise<VerifiedArchive | undefined> {
     signal?.throwIfAborted();
     await this.directories();
     const update = this.authenticated(info);
+    const slot = location ? location.slot : this.completedSlot(info.path, info.sha512);
+    const file = this.file(info, slot);
     try {
-      const file = this.file(info);
-      if (verified && verified.info.path === update.url && verified.info.sha512 === update.sha512 &&
+      if (verified && verified.file === file && verified.info.path === update.url && verified.info.sha512 === update.sha512 &&
           verified.stat.size === update.size && sameArchiveVersion(verified.stat, await lstat(file)))
-        return verified.stat;
-      return await verifyDownload(file, update, signal);
+        return verified;
+      return { info, file, slot, stat: await verifyDownload(file, update, signal) };
     } catch (error) {
-      if (absent(error)) return false;
-      if (error instanceof CorruptArchive && await this.ownership.discardCorrupt(info, error.observed, signal))
-        return false;
+      if (absent(error) || unsafeArchive(error)) return;
+      if (error instanceof CorruptArchive) {
+        // Unknown originals keep their path. The next transfer gets an exclusive slot.
+        await this.ownership.discardCorrupt(info, error.observed, slot, signal);
+        return;
+      }
       throw error;
     }
   }
   private async removePartial(info: PlatformUpdateInfo) {
     await this.directories();
-    const file = this.file(info, true);
-    const stat = await lstat(file).catch((error: unknown) => {
+    const record = this.cache.partialIdentity();
+    if (!record) return;
+    const final = this.file(info, record.slot);
+    const file = final + '.partial';
+    const stat = await lstat(file, { bigint: true }).catch((error: unknown) => {
       if (absent(error)) return undefined;
       throw error;
     });
-    if (!stat) return;
-    if (!stat.isFile() || stat.nlink > 2 || stat.uid !== process.getuid!() || stat.mode & 0o077)
+    if (!stat || partialIdentity(stat) !== record.identity) return;
+    if (!stat.isFile() || stat.nlink > 2n || stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n)
       throw Error('Unsafe partial Mac update');
-    if (stat.nlink === 2) {
-      const final = await lstat(this.file(info));
-      if (final.dev !== stat.dev || final.ino !== stat.ino) throw Error('Unsafe linked partial Mac update');
+    if (stat.nlink === 2n) {
+      const published = await lstat(final, { bigint: true });
+      if (partialIdentity(published) !== record.identity) throw Error('Unsafe linked partial Mac update');
     }
     await unlink(file);
+  }
+  private async finishDownload(archive: VerifiedArchive, newlyPublished = false) {
+    const record = this.cache.partialIdentity();
+    if (record && partialIdentity(await lstat(archive.file, { bigint: true })) === record.identity)
+      await this.ownership.record(archive.info, archive.stat, record.slot);
+    else if (newlyPublished || record?.slot) throw Error('Published Mac update was replaced');
+    const complete: LocalUpdateInfo = { ...archive.info, archiveSlot: archive.slot };
+    await this.cache.completeDownload(complete);
   }
   private async clearIncomplete(cooldown: boolean) {
     if (cooldown) await this.cache.deferAutomaticDownload();
@@ -157,27 +184,14 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       if (journal) {
         // A crash after atomic publication must preserve its completed archive.
         await this.removePartial(journal);
-        const stat = await this.complete(journal, this.lifetime.signal);
-        if (stat) {
-          await this.cache.completeDownload(journal);
-          this.checkedArchive = { info: journal, stat };
+        const archive = await this.complete(journal, this.lifetime.signal, undefined, this.cache.partialIdentity());
+        if (archive) {
+          await this.finishDownload(archive);
+          this.checkedArchive = archive;
         } else await this.clearIncomplete(true);
       }
-      await this.ownership
-        .collect(
-          app.getVersion(),
-          (file) =>
-            this.archive === file ||
-            this.feed !== undefined ||
-            this.installing ||
-            (this.selected !== undefined && this.file(this.selected) === file) ||
-            (this.cache.journal() !== undefined && this.file(this.cache.journal()!) === file),
-          this.lifetime.signal,
-        )
-        .catch(() => {});
-    })().catch((error) => {
+    })().finally(() => {
       this.recovering = undefined;
-      throw error;
     });
     return this.recovering;
   }
@@ -191,13 +205,17 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       this.archive = undefined;
       this.checkedArchive = undefined;
       await this.recover();
+      await this.ownership.collect(app.getVersion(), (file, info) =>
+        this.archive === file || this.feed !== undefined || this.installing ||
+        this.selected?.path === info.path || this.cache.journal()?.path === info.path,
+      this.lifetime.signal).catch(() => {});
       this.lifetime.signal.throwIfAborted();
       const completed = this.cache.completed();
       let localInfo: PlatformUpdateInfo | undefined;
       if (!force && completed && compareVersions(completed.version, app.getVersion()) > 0) {
-        const stat = await this.complete(completed, this.lifetime.signal, this.checkedArchive);
-        if (stat) {
-          this.checkedArchive = { info: completed, stat };
+        const archive = await this.complete(completed, this.lifetime.signal, this.checkedArchive);
+        if (archive) {
+          this.checkedArchive = archive;
           localInfo = completed;
         }
       }
@@ -254,14 +272,11 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       const info = this.selected;
       const checked = this.checkedArchive;
       this.checkedArchive = undefined;
-      if (
-        !info ||
-        compareVersions(info.version, app.getVersion()) <= 0 ||
-        !(await this.complete(info, combined, checked))
-      )
-        return false;
+      if (!info || compareVersions(info.version, app.getVersion()) <= 0) return false;
+      const archive = await this.complete(info, combined, checked);
+      if (!archive) return false;
       combined.throwIfAborted();
-      this.archive = this.file(info);
+      this.archive = archive.file;
       this.update = this.authenticated(info);
       return true;
     })().finally(() => {
@@ -279,21 +294,26 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       const update = this.update;
       if (!info || !update || compareVersions(update.version, app.getVersion()) <= 0)
         throw Error('No newer verified update');
-      if (await this.complete(info, downloadSignal)) {
+      const cached = await this.complete(info, downloadSignal);
+      if (cached) {
         reportMethod?.('cached');
         downloadSignal.throwIfAborted();
-        this.archive = this.file(info);
+        this.archive = cached.file;
         this.emit('update-downloaded');
         return;
       }
       this.archive = undefined;
-      try {
-        await lstat(this.file(info, true));
-        throw Error('Unowned partial Mac update');
-      } catch (error) {
-        if (!absent(error)) throw error;
-      }
+      let slot = this.completedSlot(info.path, info.sha512);
+      const preferred = this.file(info, slot);
+      if (await exists(preferred) || await exists(preferred + '.partial')) slot = randomBytes(16).toString('hex');
+      const file = this.file(info, slot);
+      const partial = file + '.partial';
       await this.cache.beginDownload(info);
+      const created = async (output: FileHandle) => {
+        const identity = partialIdentity(await output.stat({ bigint: true }));
+        if (!identity) throw Error('Cannot identify partial Mac update');
+        await this.cache.recordPartial(identity, slot);
+      };
       let progressStep: number | undefined;
       try {
         const fetcher: ReleaseFetch = (input, init) => net.fetch(input instanceof URL ? input.href : input, init);
@@ -304,38 +324,48 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             this.emit('download-progress', { percent });
           }
         };
-        const partial = this.file(info, true);
         let verified: Stats | undefined;
+        let attemptedDelta = false;
         if (update.delta?.base.version === app.getVersion()) {
-          reportMethod?.('delta');
           try {
+            const baseName = `VoxCue-${update.delta.base.version}-arm64.zip`;
+            const baseSlot = this.completedSlot(baseName, update.delta.base.sha512) ??
+              await this.ownership.slot(baseName, update.delta.base.sha512);
+            const baseline = localArchivePath(this.directory, baseName, baseSlot);
             verified = await downloadDifferential(info.selectedRelease, update, update.delta,
-              partial, downloadSignal, fetcher, progress);
+              baseline, partial, downloadSignal, fetcher, progress, () => {
+                attemptedDelta = true;
+                reportMethod?.('delta');
+              }, created);
           } catch (error) {
             downloadSignal.throwIfAborted();
             if ((error as NodeJS.ErrnoException).code === 'EEXIST' &&
                 (error as NodeJS.ErrnoException).syscall === 'open') throw error;
             await this.removePartial(info);
-            reportMethod?.('full_fallback');
           }
-        } else reportMethod?.('full');
-        verified ??= await downloadArchive(
-          releaseAssetUrl(info.selectedRelease, update.url),
-          partial,
-          update,
-          downloadSignal,
-          fetcher,
-          progress,
-        );
+        }
+        if (!verified) {
+          reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
+          verified = await downloadArchive(
+            releaseAssetUrl(info.selectedRelease, update.url),
+            partial,
+            update,
+            downloadSignal,
+            fetcher,
+            progress,
+            created,
+          );
+        }
         downloadSignal.throwIfAborted();
         // Publish without replacing an unrelated file that arrived during the download.
-        await link(this.file(info, true), this.file(info));
-        await unlink(this.file(info, true));
-        // Cleanup bookkeeping is best effort and never invalidates an authenticated download.
-        await this.ownership.record(info, verified).catch(() => {});
-        await this.cache.completeDownload(info);
+        const identity = this.cache.partialIdentity()?.identity;
+        if (!identity || identity !== partialIdentity(await lstat(partial, { bigint: true })) ||
+            !sameArchiveVersion(verified, await lstat(partial))) throw Error('Partial Mac update was replaced');
+        await link(partial, file);
+        await this.removePartial(info);
+        await this.finishDownload({ info, file, slot, stat: verified }, true);
         downloadSignal.throwIfAborted();
-        this.archive = this.file(info);
+        this.archive = file;
         this.emit('update-downloaded');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST' &&
@@ -344,7 +374,8 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
           throw error;
         }
         await this.removePartial(info);
-        if (await this.complete(info)) await this.cache.completeDownload(info);
+        const archive = await this.complete(info, undefined, undefined, this.cache.partialIdentity());
+        if (archive) await this.finishDownload(archive);
         else await this.clearIncomplete(this.disposed || downloadSignal.aborted || (error as Error)?.name === 'TimeoutError');
         downloadSignal.throwIfAborted();
         throw error;
@@ -378,31 +409,36 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
   private async install(handedOff?: () => void) {
     const update = this.authenticated(this.selected!);
     await this.directories();
+    let verified: Stats;
     try {
-      await verifyDownload(this.archive!, update, this.lifetime.signal);
+      verified = await verifyDownload(this.archive!, update, this.lifetime.signal);
     } catch (error) {
-      if (absent(error) || error instanceof CorruptArchive) {
+      if (absent(error) || unsafeArchive(error) || error instanceof CorruptArchive) {
         this.archive = undefined;
         this.emit('download-invalidated');
       }
       throw error;
     }
     this.lifetime.signal.throwIfAborted();
-    const feed = await installFeed(this.archive!, update);
+    const feed = await installFeed(this.archive!, update, verified);
     this.feed = feed;
     this.lifetime.signal.throwIfAborted();
+    let quitRequested = false;
     this.native.begin(feed.url, (event) => {
-      if (this.feed !== feed) return;
-      if (event.type === 'ready' && !this.disposed) {
-        this.committed = true;
+      if (this.feed !== feed || this.disposed || quitRequested) return;
+      if (event.type === 'ready' && !this.committed) {
         try {
           this.native.commit();
-          handedOff?.();
         } catch {
           this.failInstall('Mac update commit failed');
+          return;
         }
-      } else if (event.type === 'quit' && this.committed) app.quit();
-      else if (event.type === 'error' && !this.disposed) {
+        this.committed = true;
+        handedOff?.();
+      } else if (event.type === 'quit' && this.committed) {
+        quitRequested = true;
+        app.quit();
+      } else if (event.type === 'error') {
         this.failInstall('Mac update installation failed');
       }
     });

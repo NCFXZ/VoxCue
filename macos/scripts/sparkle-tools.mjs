@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import workspace from '../../shared/scripts/workspace.mjs';
 
-export const sparkleVersion = '2.10.0';
-const digest = 'c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c';
+export const sparkleVersion = '2.10.1';
+const digest = '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27';
 export async function sparkleTools(parent = os.tmpdir()) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64')
     throw Error('Apple Silicon required');

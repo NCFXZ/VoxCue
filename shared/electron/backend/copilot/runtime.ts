@@ -23,7 +23,7 @@ export function copilotRuntimeConnection() {
         : null;
   if (!target) throw Error('当前平台无法启动固定 Copilot 运行时。');
   const manifest = requirePackage.resolve(`@github/copilot-sdk-${target}/package.json`);
-  if (requirePackage(manifest).version !== '1.0.21')
+  if (requirePackage(manifest).version !== '1.0.28')
     throw Error('固定 Copilot 运行时不可用，请重新安装软件。');
   const binary = path.join(
     path.dirname(manifest),
@@ -36,6 +36,7 @@ export function copilotRuntimeConnection() {
   });
 }
 
+// A session stays local unless the SDK receives an explicit cloud request.
 export const isolatedSession: SessionConfig = {
   availableTools: [],
   systemMessage: { mode: 'replace', content: 'You are an assistant inside VoxCue.' },
@@ -59,7 +60,6 @@ export const isolatedSession: SessionConfig = {
   includedBuiltinSkills: [],
   pluginDirectories: [],
   enableExperimentalMode: false,
-  remoteSession: 'off',
 };
 
 /** Only the official subprocess handles OAuth credentials. Nothing secret crosses IPC. */
@@ -93,7 +93,7 @@ export class CopilotRuntime {
         installCopilotAttachmentEncoder();
         const client = new CopilotClient({
           connection: copilotRuntimeConnection(),
-          // SDK 1.0.21 forces COPILOT_DISABLE_KEYTAR=1 in empty mode,
+          // The SDK sets COPILOT_DISABLE_KEYTAR=1 in empty mode,
           // which makes browser OAuth finish with needs-plaintext-consent.
           // This single-user desktop needs the OS vault; sessions stay isolated above.
           mode: 'copilot-cli',
@@ -102,7 +102,6 @@ export class CopilotRuntime {
           env,
           logLevel: 'none',
           useLoggedInUser: true,
-          enableRemoteSessions: false,
           clientInfo: { applicationName: 'VoxCue', integrationName: 'VoxCue Copilot' },
         });
         this.clientValue = client;

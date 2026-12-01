@@ -113,15 +113,15 @@ static NSCursor *titleCursor(TopRegion region) {
 
 static char titleCursorOwner;
 
-static napi_value attach(napi_env env, napi_callback_info info) {
+static NSWindow *mainWindow(napi_env env, napi_callback_info info) {
     size_t argc = 1, length = 0;
-    napi_value arg, result;
+    napi_value arg;
     void *bytes = nullptr, *address = nullptr;
     napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
     if (![NSThread isMainThread] || argc != 1 ||
         napi_get_buffer_info(env, arg, &bytes, &length) != napi_ok || length != sizeof(address)) {
         napi_throw_type_error(env, nullptr, "Expected a main-window view handle");
-        return nullptr;
+        return nil;
     }
     memcpy(&address, bytes, sizeof(address));
     NSView *view = (__bridge NSView *)address;
@@ -129,11 +129,34 @@ static napi_value attach(napi_env env, napi_callback_info info) {
     NSView *frame = window.contentView.superview;
     if (!frame || ![NSApp.windows containsObject:window]) {
         napi_throw_error(env, nullptr, "Main window has no native frame");
-        return nullptr;
+        return nil;
     }
+    return window;
+}
+
+static napi_value attach(napi_env env, napi_callback_info info) {
+    NSWindow *window = mainWindow(env, info);
+    if (!window) return nullptr;
     if (!objc_getAssociatedObject(window, &titleCursorOwner))
         objc_setAssociatedObject(window, &titleCursorOwner, [[VoxCueTitleCursors alloc] initWithWindow:window],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    napi_value result;
+    napi_get_undefined(env, &result);
+    return result;
+}
+
+static napi_value styleUpdateSaveSheet(napi_env env, napi_callback_info info) {
+    NSWindow *window = mainWindow(env, info);
+    if (!window) return nullptr;
+    // Called synchronously after Electron disables this previously enabled window.
+    // AppKit owns and removes this sheet when the save/install operation concludes.
+    NSWindow *sheet = window.attachedSheet;
+    if (!sheet || sheet.sheetParent != window) {
+        napi_throw_error(env, nullptr, "Missing update save sheet");
+        return nullptr;
+    }
+    sheet.alphaValue = 0.05;
+    napi_value result;
     napi_get_undefined(env, &result);
     return result;
 }
@@ -142,6 +165,8 @@ static napi_value initialize(napi_env env, napi_value exports) {
     napi_value fn;
     napi_create_function(env, "attach", NAPI_AUTO_LENGTH, attach, nullptr, &fn);
     napi_set_named_property(env, exports, "attach", fn);
+    napi_create_function(env, "styleUpdateSaveSheet", NAPI_AUTO_LENGTH, styleUpdateSaveSheet, nullptr, &fn);
+    napi_set_named_property(env, exports, "styleUpdateSaveSheet", fn);
     return exports;
 }
 NAPI_MODULE(NODE_GYP_MODULE_NAME, initialize)

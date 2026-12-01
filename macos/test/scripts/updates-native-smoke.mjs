@@ -186,10 +186,11 @@ const profile = path.join(nativeRoot, 'profile');
 const home = path.join(nativeRoot, 'foundation-home');
 await mkdir(home);
 const bootstrap = `const {app}=require('electron');app.setPath('userData',${JSON.stringify(profile)});app.setPath('sessionData',${JSON.stringify(profile)});`;
+const targetVersion = JSON.parse(await readFile(path.join(workspace.sharedRoot, 'package.json'), 'utf8')).version;
 const target = path.join(nativeRoot, 'new/VoxCue.app');
 await bundle(
   target,
-  '0.2.2',
+  targetVersion,
   bootstrap +
     `app.whenReady().then(()=>{require('fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({version:app.getVersion(),path:app.getAppPath(),pid:process.pid}));app.quit();});`,
 );
@@ -204,10 +205,10 @@ const signature = run(path.join(tools, 'bin/sign_update'), [
 assert.match(signature, /^[A-Za-z0-9+/]{86}==$/);
 const bytes = await readFile(zip);
 const update = {
-  version: '0.2.2',
+  version: targetVersion,
   minimumSystemVersion: '14.2',
   size: bytes.length,
-  url: 'VoxCue-0.2.2-arm64.zip',
+  url: `VoxCue-${targetVersion}-arm64.zip`,
   sha512: createHash('sha512').update(bytes).digest('base64'),
   edSignature: signature,
 };
@@ -265,7 +266,7 @@ for (const mode of ['invalid-signature', 'cancel', 'install']) {
             assert.doesNotMatch(output, /"type":"quit"/);
           } else {
             const value = JSON.parse(await readFile(marker, 'utf8'));
-            assert.equal(value.version, '0.2.2');
+            assert.equal(value.version, targetVersion);
             assert.equal(value.path, path.join(old, 'Contents/Resources/app'));
             assert.match(output, /"type":"ready"/);
             assert.match(output, /"type":"quit"/);

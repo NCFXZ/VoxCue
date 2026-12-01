@@ -1,5 +1,5 @@
 import { openModelMenu } from './install-ui-account.mjs';
-import { connectUiAccount, enterPrimaryUiAccount, focusUiWindow } from './install-ui-account.mjs';
+import { connectUiAccount, enterPrimaryUiAccount, focusUiWindow, waitForUiEntry } from './install-ui-account.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
 
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
@@ -1379,7 +1379,7 @@ try {
         Object.assign(ProfileSelfHostedServers.prototype, original);delete globalThis.serverUiFixture;};
     }
   },{speechApiOnly,serversOnly,profileWarningOnly,editableServers});
-  const login = await app.firstWindow();
+  const login = await waitForUiEntry(app, await app.firstWindow());
   const main = process.platform === 'darwin' ? await enterPrimaryUiAccount(app, login) : login;
   if (main !== login) await focusUiWindow(app, main);
   const page = await connectUiAccount(app, main);
@@ -1397,7 +1397,7 @@ try {
       .getByRole('button', { name: '通用', exact: true })
       .click();
   };
-  if(serverListMotion){await checkServerListMotion(page,openSettings);assert.deepEqual(errors,[]);}
+  if(serverListMotion){await checkServerListMotion(page,openSettings,app);assert.deepEqual(errors,[]);}
   else if(interviewCloseOnly){await checkInterviewClose(page);}
   else if(interactivePreview && serversOnly){await previewServerLists(page,openSettings);}
   else if(interactivePreview){await previewServerSwitch(page,openSettings,!checkPreviewOnly);}else if(profileWarningOnly){await checkProfileWarnings(page,openSettings);}else if(speechApiOnly){

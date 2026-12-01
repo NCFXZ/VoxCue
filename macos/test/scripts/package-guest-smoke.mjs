@@ -327,6 +327,7 @@ console.log('Guest isolated input staging complete; no routed network, clipboard
       ['package-dmg-install.mjs', []],
       ['package-runtimes-smoke.mjs', []],
       ['package-screenshot-smoke.mjs', []],
+      ['components-smoke.mjs', ['--missing-components']],
       ['components-smoke.mjs', []],
       ...(installOnly ? [installation] : []),
     ]
@@ -336,6 +337,7 @@ console.log('Guest isolated input staging complete; no routed network, clipboard
       ['package-runtimes-smoke.mjs', []],
       ['package-screenshot-smoke.mjs', []],
       installation,
+      ['components-smoke.mjs', ['--missing-components']],
       ['components-smoke.mjs', []],
     ];
   const failures = [];

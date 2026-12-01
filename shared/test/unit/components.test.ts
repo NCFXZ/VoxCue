@@ -60,9 +60,17 @@ describe('独立组件下载与版本缓存', () => {
     expect((await service.download('speech')).phase).toBe('error');
     await Promise.all([service.download('speech'), service.download('speech')]);
     expect((await service.download('speech')).phase).toBe('ready');
-    await service.remove('speech');
+    expect(await service.remove('speech')).toMatchObject({
+      phase: 'error', error: '组件正在使用，请结束面试、音频测试或资料处理后再删除。',
+      items: [{ id: 'speech', phase: 'ready' }],
+    });
+    const model = path.join(componentLocation(f.root, f.pkg), 'files/speech/model.onnx');
+    expect(await readFile(model)).toEqual(f.data);
     busy = false;
-    await service.remove('speech');
+    expect(await service.remove('speech')).toMatchObject({
+      phase: 'needed', items: [{ id: 'speech', phase: 'pending' }],
+    });
+    await expect(readFile(model)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(record.mock.calls.flat()).toEqual([['download', 'failure'], ['download', 'success'], ['remove', 'failure'], ['remove', 'success']]
       .map(([action, outcome]) => ({ type: 'component_operation', component: 'speech', action, outcome })));
   });

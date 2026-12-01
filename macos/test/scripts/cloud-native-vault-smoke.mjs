@@ -14,6 +14,8 @@ import { writeCredentialFixtureSource } from './credential-fixture-source.mjs';
 // using the existing test-only native source's explicit temporary Keychain.
 // The canonical production helper is never launched or modified.
 assert.equal(process.platform, 'darwin');
+if (process.argv.slice(2).some(arg => arg !== '--erasure-receipt'))
+  throw Error('Use cloud-native-vault-smoke.mjs [--erasure-receipt].');
 const releaseDesktop = holdDesktopAwake();
 const signing = await loadDevelopmentSigning();
 const fixtureRoot = await realpath(testRoot);
@@ -121,7 +123,7 @@ cp.spawn=function(executable,args,options){
  return spawn.call(this,executable,args,options);
 };
 app.whenReady().then(async()=>{
- assert.equal(process.versions.electron,'44.10.0');
+ assert.equal(process.versions.electron,require(root+'/package.json').devDependencies.electron);
  const {createCredentialEncryption}=require(root+'/dist-electron/macos/electron/credentials.js');
  const {createCloudVault,createCredentialVault}=require(root+'/dist-electron/shared/electron/backend/cloud/vault.js');
  const {credentialProblemMessages}=require(root+'/dist-electron/shared/electron/contracts/credentialProblems.js');
@@ -200,8 +202,9 @@ app.whenReady().then(async()=>{
     if (desktopGuard.failure) throw desktopGuard.failure;
     assert.equal(code, 0, phase);
   }
-  if (process.argv.includes('--server-061')) {
+  if (process.argv.includes('--erasure-receipt')) {
     const { verifyAccountErasureReceipts } = await import('../../../shared/test/scripts/account-erasure-receipt-smoke.mjs');
+    const { serverVersion } = await import('../../../shared/test/scripts/server-reference.mjs');
     const { createCredentialEncryption } = workspace.platformRequire(
       path.join(workspace.platformRoot, 'dist-electron/macos/electron/credentials.js'));
     const port = createCredentialEncryption(helper, async () => assert.fail('Unexpected migration prompt'));
@@ -221,7 +224,7 @@ app.whenReady().then(async()=>{
       },
     });
     assert.ok(decryptions > 0);
-    console.log('PASS: server 0.6.1 lost-acknowledgement recovery uses the v11 test helper and its dedicated Keychain.');
+    console.log(`PASS: server ${serverVersion} lost-acknowledgement recovery uses the v11 test helper and its dedicated Keychain.`);
   }
 } finally {
   try {

@@ -1,8 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "Node",
+    "module": "Node20",
     "rootDir": "..",
     "strict": true,
     "skipLibCheck": true,

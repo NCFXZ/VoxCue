@@ -264,6 +264,8 @@ describe('桌面平台边界', () => {
     navigateFrame(snippet);
     expect(snippet.preventDefault).not.toHaveBeenCalled();
     expect(contents.setZoomFactor).toHaveBeenCalledWith(1);
+    expect(contents.setVisualZoomLevelLimits).not.toHaveBeenCalled();
+    contents.on.mock.calls.find(([name]) => name === 'dom-ready')![1]();
     expect(contents.setVisualZoomLevelLimits).toHaveBeenCalledWith(1, 1);
     const input = contents.on.mock.calls.find(([name]) => name === 'before-input-event')![1];
     for (const key of ['+', '=', '-', '_', '0', 'Add', 'Subtract']) {
@@ -307,6 +309,8 @@ describe('桌面平台边界', () => {
     contents.emit('did-finish-load');
     expect(contents.setZoomFactor).toHaveBeenCalledTimes(2);
     destroyed = true;
+    contents.emit('dom-ready');
+    expect(contents.setVisualZoomLevelLimits).not.toHaveBeenCalled();
     expect(() => contents.emit('did-finish-load')).not.toThrow();
     for (const event of ['zoom-changed', 'before-input-event']) {
       const blocked = { preventDefault: vi.fn() };

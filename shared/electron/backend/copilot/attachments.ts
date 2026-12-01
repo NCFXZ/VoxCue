@@ -117,7 +117,7 @@ export function installCopilotAttachmentEncoder() {
   // Resolve the public JSON-RPC API from the installed SDK, including in ASAR.
   // Writers capture their RAL encoder at construction, before session.send.
   const sdk = createRequire(createRequire(__filename).resolve('@github/copilot-sdk'));
-  const { RAL } = sdk('vscode-jsonrpc/node.js') as typeof import('vscode-jsonrpc/node');
+  const { RAL } = sdk('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
   const previous = RAL();
   const encoder = previous.applicationJson.encoder;
   RAL.install({ ...previous, applicationJson: { ...previous.applicationJson, encoder: {

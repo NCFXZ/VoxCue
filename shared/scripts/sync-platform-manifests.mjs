@@ -22,8 +22,7 @@ for (const platform of ['windows', 'macos']) {
   const renderer = {
     extends: '../shared/tsconfig.json',
     compilerOptions: {
-      baseUrl: '.',
-      paths: { '@/*': ['../shared/src/*'], '*': ['node_modules/@types/*', 'node_modules/*'] },
+      paths: { '@/*': ['../shared/src/*'], '*': ['./node_modules/@types/*', './node_modules/*'] },
       typeRoots: ['node_modules/@types', 'node_modules'],
     },
     include: ['../shared/src'],
@@ -31,8 +30,14 @@ for (const platform of ['windows', 'macos']) {
   const electron = {
     extends: '../shared/tsconfig.electron.json',
     compilerOptions: {
-      baseUrl: '.',
-      paths: { '*': ['node_modules/@types/*', 'node_modules/*'] },
+      // Shared source has no ancestor node_modules. Resolve these public imports
+      // to the platform installation's declarations, including export-only paths.
+      paths: {
+        'vscode-jsonrpc/node': ['./node_modules/vscode-jsonrpc/lib/node/main.d.ts'],
+        mammoth: ['./node_modules/mammoth/lib/index.d.ts'],
+        sharp: ['./node_modules/sharp/dist/index.d.mts'],
+        '*': ['./node_modules/@types/*', './node_modules/*'],
+      },
       typeRoots: ['node_modules/@types'],
       rootDir: '..',
       outDir: 'dist-electron',
@@ -107,7 +112,8 @@ if ((await readFile(rootFile, 'utf8').catch(() => undefined)) !== rootManifest) 
     stale = true;
   } else await writeFile(rootFile, rootManifest);
 }
-const rootWorkspace = 'packages: []\nverifyDepsBeforeRun: false\n';
+// The root only dispatches commands. Corepack enforces its pinned pnpm without a root lockfile.
+const rootWorkspace = 'packages: []\nlockfile: false\npmOnFail: error\nverifyDepsBeforeRun: false\n';
 const workspaceFile = path.join(repositoryRoot, 'pnpm-workspace.yaml');
 if ((await readFile(workspaceFile, 'utf8').catch(() => undefined)) !== rootWorkspace) {
   if (process.argv.includes('--check')) {

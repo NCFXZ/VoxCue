@@ -3725,6 +3725,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
 }
 /* Categorized settings keep navigation fixed while the selected page scrolls. */
 .app-dialog.settings-dialog {
+  -webkit-app-region: no-drag;
   --settings-sidebar-inset: 10px;
   --settings-nav-inset: 12px;
   /* The close button shares the category icon column; its top edge and the
@@ -5941,6 +5942,13 @@ details[open] > summary > .disclosure-chevron {
   }
   .record-detail-toolbar {
     padding: 0 20px;
+  }
+  .record-toolbar-actions:has(.confirm-delete-control.is-confirming) {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .record-toolbar-actions:has(.confirm-delete-control.is-confirming) > button {
+    min-width: 0;
   }
 }
 @media (max-width: 760px) {
@@ -9109,6 +9117,7 @@ svg[data-ui-icon] {
 
 .ai-services-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .ai-services-panel .settings-entry > .interview-input-segmented {
   min-width: min(100%, var(--settings-control-width));
@@ -9140,6 +9149,16 @@ svg[data-ui-icon] {
 }
 .self-hosted-server-list[data-collection-resizing] {
   overflow: clip;
+}
+.self-hosted-server-list .ai-service-row {
+  flex-wrap: wrap;
+}
+.self-hosted-server-list .api-service-disclosure {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.self-hosted-server-list .ai-service-actions {
+  margin-inline-start: auto;
 }
 :is(.api-service, .account-service) > .settings-entry {
   border-bottom: 0;

@@ -756,8 +756,8 @@ describe('Copilot 服务适配与本机资料边界', () => {
       availableTools: [],
       enableSkills: false,
       enableHostGitOperations: false,
-      remoteSession: 'off',
     });
+    expect(config).not.toHaveProperty('cloud');
     expect(config).not.toHaveProperty('reasoningSummary');
     expect(config.onPermissionRequest({ kind: 'read', path: 'C:/private' })).toEqual({
       kind: 'reject',

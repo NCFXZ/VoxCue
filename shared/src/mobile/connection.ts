@@ -505,17 +505,8 @@ export class MobileConnection {
 
   private connect() {
     if (!this.active || this.suspended || !this.origin || this.socket) return;
-    if (window.navigator.onLine === false) {
-      if (!this.reconnectDeadline) this.reconnectDeadline = Date.now() + RESUME_MS;
-      this.update({
-        status: 'reconnecting',
-        connected: false,
-        errorCode: 'network-disconnected',
-        error: '网络已断开，恢复后将重新连接。',
-      });
-      this.scheduleRetry();
-      return;
-    }
+    // An isolated LAN can reach the paired desktop while the browser reports
+    // offline. The socket and its handshake deadline determine reachability.
     if (this.pendingPair && this.pendingPair.expiresAt <= Date.now()) {
       this.fail('pairing-expired', '配对请求已过期，请重新扫码。');
       return;

@@ -6,6 +6,7 @@ import { KnowledgeService } from '../../electron/backend/knowledge/service';
 import * as indexing from '../../electron/backend/knowledge/eraseLibrary';
 import type { KnowledgeCall, KnowledgeEvent, KnowledgeStatus } from '../../electron/contracts/knowledge';
 import { documentRevision, localKnowledge, restoreSyncedDocument } from '../../src/services/knowledge';
+import { documentIndexLabel } from '../../src/services/knowledgeIndex';
 import { createHash } from 'node:crypto';
 import { useKnowledge } from '../../src/stores/knowledge';
 import { useKnowledgeIndex } from '../../src/stores/knowledgeIndex';
@@ -93,6 +94,63 @@ it('publishes one full-text index for a 20-file selection while preserving all o
   }
 }, 45_000);
 
+it('shows the staged file waiting while another file in an appended selection is pending', async () => {
+  const f = await fixture();
+  const state = useKnowledgeIndex.getState;
+  const label = (id: string) => documentIndexLabel(
+    state().state?.documents.find(doc => doc.documentId === id), state().tasks[id],
+    { requestId: state().requests[id] },
+  );
+  const staged = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let work: Promise<void> | undefined;
+  try {
+    await localKnowledge.importDocuments(f.baseId, [new File(['Existing synthetic material'], 'existing.md')]);
+    const [existing] = await localKnowledge.listDocuments(f.baseId);
+    await state().indexSelection([existing]);
+    expect(label(existing.id)).toBe('索引完成');
+    const writePhases = (id: string) => f.events.filter(event => event.documentId === id &&
+      ['waiting-to-write', 'indexing', 'ready', 'cancelled'].includes(event.phase)).map(event => event.phase);
+    expect(writePhases(existing.id)).toEqual(['indexing', 'ready']);
+
+    await localKnowledge.importDocuments(f.baseId, [
+      new File(['Additional synthetic material one'], 'one.md'),
+      new File(['Additional synthetic material two'], 'two.md'),
+    ]);
+    const added = (await localKnowledge.listDocuments(f.baseId)).filter(doc => doc.id !== existing.id);
+    f.hooks.after = async call => {
+      if (call.op === 'import' && call.documentId === added[0].id) {
+        staged.resolve();
+        await release.promise;
+      }
+    };
+    const indexText = indexing.indexText;
+    let writing: (string | undefined)[] = [];
+    vi.spyOn(indexing, 'indexText').mockImplementationOnce(table => {
+      writing = added.map(doc => label(doc.id));
+      return indexText(table);
+    });
+    work = state().indexSelection(added);
+    await staged.promise;
+    const [first, next] = added;
+    expect(writePhases(first.id)).toEqual(['waiting-to-write']);
+    expect(state().tasks[first.id]).toMatchObject({ phase: 'waiting-to-write', requestId: state().requests[first.id] });
+    expect(label(first.id)).toBe('等待写入索引…');
+    expect(state().tasks[next.id].phase).toBe('queued');
+    expect((await f.core.listDocuments()).map(doc => doc.documentId)).toEqual([existing.id]);
+    release.resolve();
+    await work;
+    expect(writing).toEqual(['正在写入索引…', '正在写入索引…']);
+    expect(writePhases(first.id)).toEqual(['waiting-to-write', 'indexing', 'ready']);
+    expect(writePhases(next.id)).toEqual(['indexing', 'ready']);
+    expect(added.map(doc => label(doc.id))).toEqual(['索引完成', '索引完成']);
+  } finally {
+    release.resolve();
+    await work;
+    f.disconnect();
+    await f.core.close();
+  }
+}, 15_000);
+
 it('keeps a failed file retryable and indexes the healthy originals after a partial selection fails', async () => {
   const f = await fixture();
   try {
@@ -159,6 +217,11 @@ it('respects explicit cancellation of one already staged request when replaying 
     expect((await f.core.listDocuments()).map(doc => doc.documentId)).toEqual([docs[1].id]);
     expect(await localKnowledge.listDocuments(f.baseId)).toHaveLength(2);
     expect(f.events.filter(e => e.phase === 'ready').map(e => e.documentId)).toEqual([docs[1].id]);
+    expect(f.events.filter(e => e.documentId === docs[0].id && ['waiting-to-write', 'indexing', 'cancelled'].includes(e.phase))
+      .map(e => e.phase)).toEqual(['waiting-to-write', 'cancelled']);
+    await useKnowledgeIndex.getState().index(docs[0], true);
+    expect(useKnowledgeIndex.getState().tasks[docs[0].id].phase).toBe('ready');
+    expect(f.events.filter(e => e.documentId === docs[0].id && e.phase === 'waiting-to-write')).toHaveLength(1);
   } finally { f.disconnect(); await f.core.close(); }
 });
 

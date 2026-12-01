@@ -29,6 +29,16 @@ export const personalDataPaths = [
   // Remove the retired connection marker only on an explicit account erasure.
   'auth-data/service-chatgpt-plan.json',
 ] as const;
+
+async function inspectErasurePath(file: string) {
+  const info = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (info && (info.isSymbolicLink() || await fs.realpath(file) !== file))
+    throw Error('账号资料路径已重定向，清理已停止。');
+  return info;
+}
+
 /** Call only after every consumer and renderer has stopped. Never follows a redirected target. */
 export async function eraseLocalAccount(root: string, clearBrowser: () => Promise<void>, owner?: string,
   options: { sharedSession?: boolean; legacyMarker?: boolean } = {}) {
@@ -42,20 +52,26 @@ export async function eraseLocalAccount(root: string, clearBrowser: () => Promis
   ];
   for (const relative of paths) {
     const target = path.join(realRoot, relative);
-    try {
-      const actual = await fs.realpath(target);
-      if (actual !== target || (await fs.lstat(target)).isSymbolicLink())
-        throw Error('账号资料路径已重定向，清理已停止。');
-      const parent = await fs.realpath(path.dirname(target));
-      if (parent !== path.dirname(target)) throw Error('账号资料父目录已重定向。');
-      targets.push(target);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (!await inspectErasurePath(path.dirname(target))) continue;
+    const info = await inspectErasurePath(target);
+    if (!info) continue;
+    // Enumerate every selected tree before the first deletion or browser clear.
+    // fs.rm unlinks nested symlinks without traversing their targets.
+    const folders = info.isDirectory() ? [target] : [];
+    while (folders.length) {
+      const folder = folders.pop()!;
+      for (const entry of await fs.readdir(folder, { withFileTypes: true }))
+        if (entry.isDirectory()) folders.push(path.join(folder, entry.name));
     }
+    targets.push(target);
   }
   if (owner === undefined || options.sharedSession !== false)
     await clearAtomicStaging(realRoot, Object.keys(telemetryErasureQueueSchemas));
   await clearBrowser();
-  for (const target of targets) await fs.rm(target, { recursive: true, force: true });
+  for (const target of targets) {
+    // Browser shutdown yields to other processes. Check the path again before rm.
+    if (await inspectErasurePath(path.dirname(target)) && await inspectErasurePath(target))
+      await fs.rm(target, { recursive: true, force: true });
+  }
   if (options.legacyMarker !== false) await fs.rm(path.join(realRoot, accountErasureMarker), { force: true });
 }

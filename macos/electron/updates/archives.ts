@@ -10,8 +10,14 @@ import { signedMacUpdate } from './manifest';
 import { verifyDownload } from './download';
 import type { Stats } from 'node:fs';
 
-type OwnedArchive = PlatformUpdateInfo & { fileIdentity?: string };
+type OwnedArchive = PlatformUpdateInfo & { fileIdentity?: string; slot?: string };
 const identity = (stat: Stats) => [stat.dev, stat.ino, stat.birthtimeMs].join('/');
+
+export function localArchivePath(directory: string, name: string, slot?: string) {
+  if (slot !== undefined && (typeof slot !== 'string' || !/^[a-f0-9]{32}$/.test(slot)))
+    throw Error('Invalid Mac archive slot');
+  return path.join(directory, slot ? slot + '-' + name : name);
+}
 
 /** Records only downloads completed by this implementation; never scans legacy files. */
 export class MacArchiveOwnership {
@@ -52,38 +58,41 @@ export class MacArchiveOwnership {
   private save(items: OwnedArchive[]) {
     return atomicFile(this.file, JSON.stringify({ version: 1, items }));
   }
-  async record(info: PlatformUpdateInfo, verified: Stats) {
+  async slot(name: string, sha512: string) {
+    return (await this.load()).find(item => item.path === name && item.sha512 === sha512)?.slot;
+  }
+  async record(info: PlatformUpdateInfo, verified: Stats, slot?: string) {
     signedMacUpdate(info, info.selectedRelease, this.publicKey);
     const items = (await this.load()).filter((item) => item.path !== info.path);
     if (items.length >= 64) return;
-    const file = path.join(this.directory, 'archives', info.selectedRelease.binary.name);
+    const file = localArchivePath(path.join(this.directory, 'archives'), info.selectedRelease.binary.name, slot);
     const stat = await lstat(file);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() ||
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o077 ||
         identity(stat) !== identity(verified) || stat.mtimeMs !== verified.mtimeMs ||
-        stat.size !== verified.size) return;
-    await this.save([...items, { ...info, fileIdentity: identity(stat) }]);
+        stat.size !== verified.size) throw Error('Mac update archive changed before recording');
+    await this.save([...items, { ...info, fileIdentity: identity(stat), slot }]);
   }
-  async discardCorrupt(info: PlatformUpdateInfo, observed: Stats, signal?: AbortSignal) {
+  async discardCorrupt(info: PlatformUpdateInfo, observed: Stats, slot?: string, signal?: AbortSignal) {
     const record = (await this.load()).find((item) =>
-      item.path === info.path && item.sha512 === info.sha512 && item.fileIdentity === identity(observed));
+      item.path === info.path && item.sha512 === info.sha512 && item.slot === slot && item.fileIdentity === identity(observed));
     if (!record) return false;
-    const file = path.join(this.directory, 'archives', info.selectedRelease.binary.name);
+    const file = localArchivePath(path.join(this.directory, 'archives'), info.selectedRelease.binary.name, slot);
     const stat = await lstat(file);
     signal?.throwIfAborted();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() ||
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid!() || stat.mode & 0o077 ||
         identity(stat) !== record.fileIdentity || stat.size !== observed.size ||
         stat.ctimeMs !== observed.ctimeMs) return false;
     await unlink(file);
     return true;
   }
-  async collect(installed: string, active: (file: string) => boolean, signal: AbortSignal) {
+  async collect(installed: string, active: (file: string, info: PlatformUpdateInfo) => boolean, signal: AbortSignal) {
     const items = await this.load();
     const retained: OwnedArchive[] = [];
     for (const info of items) {
       signal.throwIfAborted();
-      const file = path.join(this.directory, 'archives', info.selectedRelease.binary.name);
+      const file = localArchivePath(path.join(this.directory, 'archives'), info.selectedRelease.binary.name, info.slot);
       // The ZIP of the running release is the next differential's baseline.
-      if (compareVersions(info.version, installed) >= 0 || active(file)) {
+      if (compareVersions(info.version, installed) >= 0 || active(file, info)) {
         retained.push(info);
         continue;
       }
@@ -93,6 +102,7 @@ export class MacArchiveOwnership {
           !before.isFile() ||
           before.isSymbolicLink() ||
           before.uid !== process.getuid!() ||
+          before.mode & 0o077 ||
           before.nlink !== 1 ||
           info.fileIdentity !== identity(before)
         )
@@ -102,7 +112,7 @@ export class MacArchiveOwnership {
         const after = await lstat(file);
         signal.throwIfAborted();
         if (
-          active(file) ||
+          active(file, info) ||
           before.dev !== after.dev ||
           before.ino !== after.ino ||
           before.size !== after.size ||

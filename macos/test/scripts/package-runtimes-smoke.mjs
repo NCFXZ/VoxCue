@@ -44,12 +44,12 @@ app.whenReady().then(async()=>{
  const directory=${JSON.stringify(path.join(testRoot, 'runtimes'))};await fs.mkdir(directory,{recursive:true});
  const {CopilotClient}=load('@github/copilot-sdk');
  const {copilotRuntimeConnection}=load('./dist-electron/shared/electron/backend/copilot/runtime.js');
- assert.equal(JSON.parse(await fs.readFile(path.join(app.getAppPath(),'node_modules/@github/copilot-sdk/package.json'),'utf8')).version,'1.0.21');
+ assert.equal(JSON.parse(await fs.readFile(path.join(app.getAppPath(),'node_modules/@github/copilot-sdk/package.json'),'utf8')).version,'1.0.28');
  const env={...process.env};for(const key of Object.keys(env))if(/^(?:COPILOT_|GITHUB_|GH_|OTEL_)/i.test(key))delete env[key];
  Object.assign(env,{GH_CONFIG_DIR:path.join(directory,'gh-unused'),CFFIXED_USER_HOME:directory,XDG_CONFIG_HOME:directory,XDG_CACHE_HOME:directory,XDG_STATE_HOME:directory,HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',ALL_PROXY:'http://127.0.0.1:1',NO_PROXY:''});
- const client=new CopilotClient({connection:copilotRuntimeConnection(),mode:'empty',baseDirectory:path.join(directory,'copilot'),workingDirectory:directory,env,useLoggedInUser:false,enableRemoteSessions:false,logLevel:'none'});
+ const client=new CopilotClient({connection:copilotRuntimeConnection(),mode:'empty',baseDirectory:path.join(directory,'copilot'),workingDirectory:directory,env,useLoggedInUser:false,logLevel:'none'});
  let timer;try{
-  await Promise.race([(async()=>{await client.start();assert.equal((await client.ping('packaged-runtime')).message,'pong: packaged-runtime');})(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Packaged Copilot handshake timed out')),20000);})]);
+  await Promise.race([(async()=>{await client.start();assert.equal((await client.ping('packaged-runtime')).message,'pong: packaged-runtime');assert.equal((await client.rpc.sessions.getRemoteControlStatus()).status.state,'off');})(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Packaged Copilot handshake timed out')),20000);})]);
   console.log('PASS: final ASAR Copilot SDK and bundled subprocess handshake, no account/session/credential access');
  }finally{clearTimeout(timer);assert.equal((await client.stop()).length,0);}
  const {CodexUsageRuntime}=load('./dist-electron/shared/electron/backend/chat/codexUsage.js');

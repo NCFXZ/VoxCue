@@ -682,6 +682,48 @@ try {
     ),
     0,
   );
+  // Keep every action reachable when an English confirmation expands beside the two exports.
+  await main.evaluate(() => localStorage.setItem('voxcue-language-v1', 'en'));
+  await main.reload();
+  await main.getByRole('button', { name: 'Interview history', exact: true }).click();
+  await main.getByRole('button', { name: /Single clip$/ }).click();
+  await main.getByRole('button', { name: 'Export recording', exact: true }).waitFor();
+  const mainWindow = await app.browserWindow(main);
+  try {
+    await mainWindow.evaluate(win => win.setSize(...win.getMinimumSize()));
+  } finally {
+    await mainWindow.dispose();
+  }
+  const firstClick = await remove.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  });
+  await remove.click();
+  await main.locator('.record-toolbar-actions .confirm-delete.is-confirming').waitFor();
+  const toolbar = main.locator('.record-detail-toolbar');
+  await toolbar.evaluate(async header => {
+    await new Promise(requestAnimationFrame);
+    const motion = header.getAnimations({ subtree: true })
+      .filter(animation => animation.effect?.getTiming().iterations !== Infinity);
+    await Promise.allSettled(motion.map(animation => animation.finished));
+    await new Promise(requestAnimationFrame);
+  });
+  assert.ok(await remove.evaluate((button, { x, y }) =>
+    document.elementFromPoint(x, y)?.closest('button') === button, firstClick));
+  assert.ok(await toolbar.evaluate(header => {
+    const bounds = header.getBoundingClientRect();
+    return [...header.querySelectorAll('button')].every(button => {
+      const box = button.getBoundingClientRect();
+      const content = document.createRange();
+      content.selectNodeContents(button.querySelector('.confirm-delete-confirm') ?? button);
+      const label = content.getBoundingClientRect();
+      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1 &&
+        box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1 &&
+        label.left >= box.left && label.right <= box.right;
+    });
+  }), 'The complete recording toolbar fits the minimum window');
+  await captureRequested(main, 'recording-delete-en');
+  await remove.press('Escape');
   assert.deepEqual(errors, []);
   console.log(
     'PASS recording preference, interview toggles, WAV playback, overlapping rows, follow, panel geometry, clip selection and export.',

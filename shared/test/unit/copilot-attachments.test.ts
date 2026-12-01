@@ -12,7 +12,7 @@ import { abortable } from '../../electron/backend/cancellable';
 const nodeRequire = createRequire(__filename);
 const sdk = nodeRequire('@github/copilot-sdk') as typeof import('@github/copilot-sdk');
 const sdkRequire = createRequire(nodeRequire.resolve('@github/copilot-sdk'));
-const { RAL } = sdkRequire('vscode-jsonrpc/node.js') as typeof import('vscode-jsonrpc/node');
+const { RAL } = sdkRequire('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
 const original = RAL();
 afterAll(() => RAL.install(original));
 
@@ -67,7 +67,7 @@ it('accounts for escaped text size and preserves a surrogate pair across an enco
 
 it('retains the SDK writer semaphore and pipe backpressure for a following small message', async () => {
   installCopilotAttachmentEncoder();
-  const { StreamMessageWriter } = sdkRequire('vscode-jsonrpc/node.js') as typeof import('vscode-jsonrpc/node');
+  const { StreamMessageWriter } = sdkRequire('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
   const blocked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const writes: number[] = [];
   const output = new Writable({ highWaterMark: 1, write(data, _encoding, done) {
@@ -115,7 +115,7 @@ it('uses the real SDK stdio writer in send order, and skips a cancelled frame be
   const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-sdk-attachments-'));
   // Only this Node fixture receives the messages. No official CLI, login or external network is used.
   const child = `
-    const rpc = require(${JSON.stringify(sdkRequire.resolve('vscode-jsonrpc/node.js'))});
+    const rpc = require(${JSON.stringify(sdkRequire.resolve('vscode-jsonrpc/node'))});
     const sha = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
     const link = rpc.createMessageConnection(new rpc.StreamMessageReader(process.stdin), new rpc.StreamMessageWriter(process.stdout));
     let delivered = 0;

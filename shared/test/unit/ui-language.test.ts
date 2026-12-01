@@ -36,6 +36,27 @@ describe('interface language', () => {
     expect(translateUI('多语言语音识别 · CUDA · 对齐 CPU · 本地', 'en'))
       .toBe('Multilingual speech recognition · CUDA · CPU alignment · Local');
   });
+  it('translates recovery messages supplied by speech recognition and account migration', () => {
+    for (const message of [
+      '语音识别进程异常，尾段无法处理，请重新开始。',
+      '该账号资料正在等待清理。',
+      '本机迁移清理记录无效。',
+    ]) {
+      expect(translateUI(message, 'en'), message).not.toMatch(/\p{Script=Han}/u);
+      expect(translateUI(message, 'zh-CN')).toBe(message);
+    }
+  });
+  it('returns localized service-list failures to settings when the desktop interface is unavailable', async () => {
+    vi.stubGlobal('window', {});
+    const { speechApiKeys } = await import('../../src/services/speechApiKeys');
+    const { selfHostedServers } = await import('../../src/services/selfHostedServers');
+    const messages = await Promise.all([speechApiKeys.list(), selfHostedServers.list()]
+      .map(request => request.catch((error: Error) => translateUI(error.message, 'en'))));
+    expect(messages).toEqual([
+      'Add speech service API keys in the desktop app.',
+      'Connect to a self-hosted server in the desktop app.',
+    ]);
+  });
   it.each([
     ['每分钟请求次数', ' 次', '请约 1 分钟后重试', 'requests-per-minute'],
     ['每分钟 token', ' token', '请约 1 分钟后重试', 'tokens-per-minute'],

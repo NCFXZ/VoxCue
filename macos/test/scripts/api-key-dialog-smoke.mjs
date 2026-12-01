@@ -60,8 +60,11 @@ ipc.registerApiConnectionIpc = ports => register({...ports,
   promptSpeechKey(provider, ...args) {
     return input.promptApiKey(owner(), speechApiProviders[provider].name, 'zh-CN', ...args);
   },
-  promptToken(...args) {
-    return input.promptApiKey(owner(), '访问令牌', 'zh-CN', ...args);
+  async promptToken(...args) {
+    const window = owner();
+    const language = await window.webContents.executeJavaScript('document.documentElement.lang');
+    const { translateUI } = require(root + '/dist-electron/shared/electron/contracts/uiLanguage.js');
+    return input.promptApiKey(window, translateUI('访问令牌', language), language, ...args);
   },
   control(command) { input.controlApiKey(owner(), command); },
 });
@@ -71,7 +74,7 @@ require(root + '/dist-electron/shared/electron/main.js');
 const app = await electron.launch({ args: [entry], env: { ...process.env, VOXCUE_ACCOUNT_API: '', VITE_DEV_SERVER_URL: '' } });
 let nativeOutput = '';
 app.process().stderr.on('data', chunk => { nativeOutput = (nativeOutput + chunk.toString()).slice(-8000); });
-try {
+async function checkDialogs() {
   console.log('[api-key-dialog] account fixture');
   const login = await app.firstWindow();
   login.setDefaultTimeout(15000);
@@ -82,11 +85,8 @@ try {
   await page.getByRole('button', { name: '用户菜单', exact: true }).click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
-  await settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: 'AI 服务', exact: true }).click();
-  await settings.getByRole('radio', { name: 'API 密钥', exact: true }).click();
   const row = settings.getByRole('group', { name: 'OpenAI API', exact: true });
   const disclosure = row.locator('.api-service-disclosure');
-  if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
   let label = 'OpenAI API 密钥';
   const state = () => app.evaluate((_, label) => JSON.parse(globalThis.secureInputProbe('geometry', label)), label);
   const nativeCommand = action => app.evaluate((_, { action, label }) => globalThis.secureInputProbe(action, label), { action, label });
@@ -99,6 +99,10 @@ try {
     }
   };
   const focused = locator => locator.evaluate(node => document.activeElement === node);
+  const setZoom = async zoom => {
+    await window.evaluate((win, zoom) => win.webContents.setZoomFactor(zoom), zoom);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
   const assertGeometry = async (dialog, dark) => {
     const slot = await dialog.locator('[data-api-key-field]').boundingBox();
     const zoom = await window.evaluate(win => win.webContents.getZoomFactor());
@@ -106,9 +110,9 @@ try {
     assert.notEqual(field.state, 'closed');
     assert.notEqual(field.state, 'hidden');
     assert.equal(field.dark, dark);
-    assert.ok(Math.abs(field.x - Math.round(slot.x) * zoom) < 1 / 64, JSON.stringify({ slot, zoom, field }));
-    assert.ok(Math.abs(field.width - Math.round(slot.width) * zoom) < 1 / 64, JSON.stringify({ slot, zoom, field }));
-    assert.ok(Math.abs(field.y + field.height / 2 - (Math.round(slot.y) + Math.round(slot.height) / 2) * zoom) < 1, JSON.stringify({ slot, zoom, field }));
+    assert.ok(Math.abs(field.x - slot.x * zoom) < 1 / 64, JSON.stringify({ slot, zoom, field }));
+    assert.ok(Math.abs(field.width - slot.width * zoom) < 1 / 64, JSON.stringify({ slot, zoom, field }));
+    assert.ok(Math.abs(field.y + field.height / 2 - (slot.y + slot.height / 2) * zoom) < 1, JSON.stringify({ slot, zoom, field }));
     assert.equal(field.font, 14 * zoom);
     const foreground = await dialog.locator('.api-key-input-frame').evaluate(node =>
       getComputedStyle(node).color.match(/\d+/g).slice(0, 3).reduce((rgb, n) => rgb * 256 + Number(n), 0));
@@ -116,6 +120,131 @@ try {
     assert.equal(field.transparent, true);
     assert.ok(field.backingScale > 0);
     return field;
+  };
+  const nativePoint = (action, x, y) => window.evaluate((win, { action, label, x, y }) => {
+    const zoom = win.webContents.getZoomFactor();
+    return globalThis.secureInputProbe(action, label, win.getNativeWindowHandle(), x * zoom, y * zoom);
+  }, { action, label, x, y });
+  await settings.getByRole('button', { name: '通用', exact: true }).click();
+  await settings.getByRole('button', { name: '语言', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'English', exact: true }).click();
+  const english = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await english.getByRole('button', { name: 'Speech services', exact: true }).click();
+  await english.getByRole('radio', { name: 'Self-hosted', exact: true }).click();
+  label = 'Access token API key';
+  const speechDialog = page.getByRole('dialog', { name: 'Add speech server', exact: true });
+  for (const finish of ['cancel', 'verify']) {
+    await english.getByRole('button', { name: 'Add', exact: true }).click();
+    const name = speechDialog.getByLabel('Name', { exact: true });
+    const address = speechDialog.getByLabel('Server URL', { exact: true });
+    const slot = speechDialog.locator('[data-api-key-field]');
+    await waitFor(async () => (await state()).state === 'masked', 'English speech token field did not open');
+    assert.equal((await state()).length, 0, 'A fresh request starts with an empty native draft');
+    assert.equal(await focused(name), true);
+    await name.fill('Synthetic protocol switch');
+    await nativeCommand('focus');
+    await waitFor(async () => (await state()).focused && await focused(slot), 'English native token did not receive focus');
+    await nativeCommand('type');
+    await nativeCommand('tab');
+    await waitFor(() => focused(speechDialog.getByRole('button', { name: 'Show token', exact: true })), 'Tab did not leave the token');
+    for (const protocol of ['Per sentence', 'Streaming', 'Per sentence']) {
+      const radio = speechDialog.getByRole('radio', { name: protocol, exact: true });
+      await radio.click();
+      assert.equal(await radio.getAttribute('aria-checked'), 'true');
+      assert.equal(await address.inputValue(), '');
+      assert.equal(await address.getAttribute('placeholder'), protocol === 'Streaming' ? 'wss://host:10095' : 'https://host:port/v1');
+    }
+    await slot.scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const dark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+    const field = await assertGeometry(speechDialog, dark);
+    assert.equal(field.length, 'synthetic-api-key'.length);
+    assert.equal(field.focused, false);
+    if (finish === 'cancel') {
+      await speechDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    } else {
+      await address.fill('https://speech.invalid/v1');
+      await speechDialog.getByRole('button', { name: 'Verify and save', exact: true }).click();
+      // The isolated provider accepts only the exact synthetic token entered before switching.
+      await waitFor(() => app.evaluate(() => !!globalThis.verification), 'Protocol switches changed the submitted token');
+      await app.evaluate(() => globalThis.verification.resolve());
+    }
+    await speechDialog.waitFor({ state: 'hidden' });
+    assert.equal((await state()).state, 'closed');
+  }
+  console.log('PASS English speech server: native token persists through protocol changes, cancellation clears the draft, and verification receives its exact value.');
+  if (process.argv.includes('--speech-protocol')) return;
+  await english.getByRole('button', { name: 'General', exact: true }).click();
+  await english.getByRole('button', { name: 'Language', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '简体中文', exact: true }).click();
+  await settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: 'AI 服务', exact: true }).click();
+  await settings.getByRole('radio', { name: 'API 密钥', exact: true }).click();
+  if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
+  label = 'OpenAI API 密钥';
+  const checkScrolling = async (dialog, dark, zoom) => {
+    const slot = dialog.locator('[data-api-key-field]');
+    const scroll = dialog.locator('.dialog-scroll');
+    const oldHeight = await scroll.evaluate(node => {
+      const old = node.style.maxHeight;
+      // Keep both scroll boundaries reachable even on a tall display.
+      node.style.maxHeight = '80px';
+      return old;
+    });
+    try {
+      for (const edge of ['bottom', 'hidden', 'top', 'full']) {
+        await slot.evaluate((node, edge) => {
+          const scroller = node.closest('.dialog-scroll');
+          const rect = node.getBoundingClientRect();
+          const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+          const bottom = top + scroller.clientHeight;
+          const target = {
+            top: top - rect.height * 0.3,
+            bottom: bottom - rect.height * 0.7,
+            hidden: bottom + 2,
+            full: (top + bottom - rect.height) / 2,
+          };
+          scroller.scrollTop += rect.top - target[edge];
+        }, edge);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const box = await slot.evaluate(node => {
+          const r = node.getBoundingClientRect();
+          const scroll = node.closest('.dialog-scroll');
+          const top = scroll.getBoundingClientRect().top + scroll.clientTop, bottom = top + scroll.clientHeight;
+          return { x: r.x, y: r.y, width: r.width, height: r.height, top, bottom };
+        });
+        const top = Math.max(box.y, box.top), bottom = Math.min(box.y + box.height, box.bottom);
+        const x = box.x + box.width / 2;
+        if (edge === 'hidden') {
+          assert.ok(box.y >= box.bottom);
+          await waitFor(async () => (await state()).state === 'hidden', 'Completely covered native field still visible');
+          assert.equal(await nativePoint('hit', x, box.y + box.height / 2), false);
+          assert.equal((await state()).focused, false);
+          await dialog.getByLabel('名称', { exact: true }).click();
+          continue;
+        }
+        const field = await assertGeometry(dialog, dark);
+        assert.ok(bottom > top);
+        assert.equal(top > box.y + 1, edge === 'top');
+        assert.equal(bottom < box.y + box.height - 1, edge === 'bottom');
+        for (const [key, value] of Object.entries({ x: box.x, y: top, width: box.width, height: bottom - top }))
+          assert.ok(Math.abs(field.clip[key] - value * zoom) < 1 / 64, JSON.stringify({ edge, key, box, field }));
+        assert.equal(field.length, 'synthetic-api-key'.length);
+        if (edge === 'bottom') {
+          assert.equal(await nativePoint('click', x, box.y + box.height / 2), true);
+          await waitFor(async () => (await state()).focused, 'Visible native editor did not accept pointer focus');
+        }
+        if (edge !== 'full') {
+          const y = edge === 'top' ? (top + box.y) / 2 : (bottom + box.y + box.height) / 2;
+          assert.equal(await nativePoint('hit', x, y), false);
+          assert.equal(await dialog.evaluate((node, { x, y, edge }) =>
+            node.querySelector(edge === 'top' ? '.dialog-heading' : '.modal-footer').contains(document.elementFromPoint(x, y)),
+          { x, y, edge }), true);
+        } else {
+          assert.equal(await focused(dialog.getByLabel('名称', { exact: true })), true);
+          assert.equal(field.focused, false);
+        }
+      }
+    } finally { await scroll.evaluate((node, old) => { node.style.maxHeight = old; }, oldHeight); }
   };
   for (const dark of [false, true]) {
     console.log('[api-key-dialog] theme', dark ? 'dark' : 'light');
@@ -144,8 +273,7 @@ try {
     await dialog.getByRole('button', { name: '隐藏密钥', exact: true }).click();
     assert.equal((await assertGeometry(dialog, dark)).state, 'masked');
     for (const zoom of [0.8, 1.2, 1]) {
-      await window.evaluate((win, zoom) => win.webContents.setZoomFactor(zoom), zoom);
-      await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await setZoom(zoom);
       await assertGeometry(dialog, dark);
     }
     await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), !dark);
@@ -207,6 +335,31 @@ try {
     await page.keyboard.press('Shift+Tab');
     await waitFor(async () => (await state()).focused, 'Shift+Tab did not enter the AppKit field for ' + mode);
     await nativeCommand('type');
+    for (const dark of [false, true]) {
+      await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), dark);
+      for (const zoom of [1, 2]) {
+        await setZoom(zoom);
+        await slot.scrollIntoViewIfNeeded();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await assertGeometry(dialog, dark);
+        if (server) await checkScrolling(dialog, dark, zoom);
+      }
+    }
+    await setZoom(1);
+    await slot.scrollIntoViewIfNeeded();
+    await reveal.click();
+    await waitFor(async () => {
+      const field = await state();
+      return field.state === 'visible' && field.focused && await focused(slot);
+    }, 'Pointer reveal did not return focus to the native editor');
+    const hide = dialog.getByRole('button', { name: server ? '隐藏令牌' : '隐藏密钥', exact: true });
+    await nativeCommand('tab');
+    await waitFor(() => focused(hide), 'Tab did not reach the keyboard toggle');
+    await page.keyboard.press('Space');
+    await waitFor(async () => (await state()).state === 'masked' && await focused(reveal), 'Keyboard toggle lost button focus');
+    assert.equal((await state()).length, 'synthetic-api-key'.length);
+    await page.keyboard.press('Shift+Tab');
+    await waitFor(async () => (await state()).focused, 'Could not reenter masked field');
     await nativeCommand('enter');
     const saving = dialog.getByRole('button', { name: '正在验证…', exact: true });
     await saving.waitFor();
@@ -273,7 +426,10 @@ try {
     }
   }, { label, baseline });
   assert.deepEqual(retired, { ...baseline, field: 'closed' }, 'The same native owner survives while its actual field and prompt listeners are released');
-  console.log('PASS four real dialogs: AppKit initial and bidirectional focus, Enter and locked submission, Escape, geometry/theme, reveal/mask, zoom and renderer-crash cleanup.');
+  console.log('PASS four real dialogs: AppKit focus and submission, clipped hit testing, draft preservation, light/dark geometry at 100%/200%, reveal/mask, cancellation and crash cleanup.');
+}
+try {
+  await checkDialogs();
 } catch (error) {
   console.error('[api-key-dialog] owned native diagnostics:', nativeOutput);
   for (const page of app.windows()) {

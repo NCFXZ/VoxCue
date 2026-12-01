@@ -154,7 +154,7 @@ try {
   assert.equal(brandBounds.width, 24);
   assert.equal(brandBounds.height, 24);
   const logoSource = await sidebarLogo.getAttribute('src');
-  await app.evaluate(({ desktopCapturer }) => {
+  await app.evaluate(({ desktopCapturer, systemPreferences }) => {
     globalThis.screenshotPreparation = 0;
     desktopCapturer.getSources = (options) => {
       if (options.thumbnailSize?.width === 0 && options.thumbnailSize?.height === 0) {
@@ -163,6 +163,9 @@ try {
       }
       throw Error('Unexpected screenshot before the synthetic source was installed');
     };
+    const mediaStatus = systemPreferences.getMediaAccessStatus.bind(systemPreferences);
+    systemPreferences.getMediaAccessStatus = (type) =>
+      type === 'screen' ? 'granted' : mediaStatus(type);
   });
   await main.locator('.interview-start-trigger').click();
   const [floating] = await Promise.all([
@@ -189,10 +192,7 @@ try {
   );
   await floating.getByRole('button', { name: '静音后自动提交完整问题', exact: true }).click();
   await app.evaluate(
-    ({ desktopCapturer, screen, nativeImage, BrowserWindow, systemPreferences }) => {
-      const mediaStatus = systemPreferences.getMediaAccessStatus.bind(systemPreferences);
-      systemPreferences.getMediaAccessStatus = (type) =>
-        type === 'screen' ? 'granted' : mediaStatus(type);
+    ({ desktopCapturer, screen, nativeImage, BrowserWindow }) => {
       desktopCapturer.getSources = async (options) => {
         const fixture = globalThis.screenshotFixture;
         fixture.count++;

@@ -5,6 +5,8 @@ import workspace from '../../scripts/workspace.mjs';
 
 import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import {
   closeUiApp,
@@ -18,6 +20,81 @@ import { captureRequested } from './capture-requested.mjs';
 
 await mkdir(path.join(testRoot, 'test/results'), { recursive: true });
 const profile = await mkdtemp(path.resolve(path.join(testRoot, 'test/results/updates-')));
+const materialProbe = process.platform === 'darwin'
+  ? (await import(pathToFileURL(path.resolve('test/scripts/window-material-probe.mjs')).href)).materialProbe
+  : undefined;
+async function updateSheetAlpha(main) {
+  return main.evaluate((win, file) => {
+    const load = process.getBuiltinModule('module').createRequire(file);
+    return load(file).probe(win.getNativeWindowHandle()).sheetAlpha;
+  }, materialProbe);
+}
+const sheetScreenshots = process.argv.find(arg => arg.startsWith('--sheet-screenshots='))?.slice('--sheet-screenshots='.length);
+async function captureSaveSheet(main, theme) {
+  // Inspect the composed state after the AppKit sheet finishes moving into place.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const alpha = await updateSheetAlpha(main);
+  assert.ok(alpha !== null && Math.abs(alpha - 0.05) < 0.0001, theme + ' update sheet alpha: ' + alpha);
+  if (!sheetScreenshots) return;
+  assert.ok(path.isAbsolute(sheetScreenshots));
+  const id = await main.evaluate(win => win.getMediaSourceId().split(':')[1]);
+  assert.match(id, /^\d+$/);
+  await mkdir(sheetScreenshots, { recursive: true });
+  // macOS window capture includes attached sheets, which a renderer capture omits.
+  execFileSync('/usr/sbin/screencapture', ['-x', '-o', '-l', id, path.join(sheetScreenshots, theme + '.png')]);
+}
+async function checkSaveInput(page, main, settings, blocked) {
+  const button = settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '关于与更新', exact: true });
+  const box = await button.boundingBox();
+  const before = await page.evaluate(() => {
+    const events = [], controller = new AbortController();
+    const observe = event => {
+      if (!event.isTrusted) return;
+      events.push(event.type === 'keydown' ? (event.metaKey ? 'Cmd+' : '') + event.key.toLowerCase() : event.type);
+      if (event.type === 'keydown') event.preventDefault();
+    };
+    for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, observe, { capture: true, signal: controller.signal });
+    window.updateInputSample = { events, controller };
+    return document.querySelector('[aria-label="聊天消息"]').value;
+  });
+  assert.equal(before, '更新保存失败后恢复的合成草稿');
+  try {
+    await main.evaluate((win, { file, x, y }) => {
+      const binding = process.getBuiltinModule('module').createRequire(file)(file);
+      const zoom = win.webContents.getZoomFactor();
+      binding.sendInput(win.getNativeWindowHandle(), x * zoom, y * zoom);
+    }, { file: materialProbe, x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    if (!blocked) await page.waitForFunction(() =>
+      ['pointerdown', 'v', 'Cmd+k'].every(value => window.updateInputSample.events.includes(value)),
+    undefined, { timeout: 3000 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const observed = await page.evaluate(() => ({ events: window.updateInputSample.events,
+      draft: document.querySelector('[aria-label="聊天消息"]').value }));
+    if (blocked) assert.deepEqual(observed.events, [], 'AppKit sheet must keep input out of Chromium');
+    assert.equal(observed.draft, before);
+  } finally {
+    await page.evaluate(() => { window.updateInputSample.controller.abort(); delete window.updateInputSample; });
+  }
+}
+async function checkAccessibleSave(page, main, settings, theme) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const [name, value] of [['prefers-contrast', 'more'], ['prefers-reduced-transparency', 'reduce']]) {
+      await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name, value }] });
+      const feedback = settings.getByText('正在保存聊天并准备更新…', { exact: true });
+      assert.equal(await feedback.isVisible(), true);
+      assert.equal(await feedback.evaluate((node, { name, value }) => {
+        const style = getComputedStyle(node), surface = getComputedStyle(node.closest('dialog'));
+        return matchMedia('(' + name + ': ' + value + ')').matches && surface.backgroundColor.startsWith('rgb(') &&
+          style.color !== surface.backgroundColor && Number(style.opacity) > 0;
+      }, { name, value }), true);
+      await checkSaveInput(page, main, settings, true);
+    }
+  } finally {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    await cdp.detach();
+  }
+}
 const fixture = path.join(profile, 'main.cjs');
 const executable = process.argv
   .find((arg) => arg.startsWith('--app-executable='))
@@ -119,6 +196,8 @@ const openUpdates = async (page) => {
     .getByRole('button', { name: '关于与更新', exact: true })
     .click();
   await settings.getByRole('heading', { name: '关于与更新', exact: true }).waitFor();
+  const version = workspace.platformRequire('./package.json').version;
+  await settings.getByText(version, { exact: true }).waitFor();
   await page.waitForFunction(() => !document.documentElement.dataset.viewDirection);
   await settings.evaluate(async (dialog) => {
     await Promise.allSettled(dialog.getAnimations({ subtree: true }).filter((animation) =>
@@ -460,6 +539,7 @@ try {
     await settings.getByRole('button', { name: '下载更新', exact: true }).click();
     await waitPhase(page, 'downloading');
   }, { app });
+  if (materialProbe) assert.equal(await updateSheetAlpha(await app.browserWindow(page)), null);
   await app.evaluate(() => globalThis.updateDriver.emit('download-progress', { percent: 37.8 }));
   await settings.getByText('正在下载更新 37%', { exact: true }).waitFor();
   await assertFeedbackAlignment(settings);
@@ -559,9 +639,38 @@ try {
     .waitFor();
   assert.equal(page.isClosed(), false);
   await page.evaluate(() => window.restoreUpdateWrites());
-  if (process.platform === 'darwin') {
+  if (materialProbe) {
     const main = await app.browserWindow(page);
     assert.equal(await main.evaluate((win) => win.isEnabled()), true, 'Save failure restores input');
+    assert.equal(await updateSheetAlpha(main), null);
+    await focusUiWindow(app, page);
+    await checkSaveInput(page, main, settings, false);
+    // Drop one final-save request to exercise the real timeout and inspect the
+    // native sheet during the pending save. A second install must remain inert.
+    await main.evaluate(win => {
+      const contents = win.webContents;
+      const send = contents.send;
+      contents.send = function (channel, ...args) {
+        if (channel !== 'session:request-close') return send.call(this, channel, ...args);
+        contents.send = send;
+        globalThis.heldUpdateSave = true;
+      };
+    });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light'; });
+    await page.evaluate(() => document.documentElement.classList.remove('dark'));
+    await settings.getByRole('button', { name: '重启并更新', exact: true }).click();
+    await waitForAsync(app, () => globalThis.heldUpdateSave === true);
+    await settings.getByText('正在保存聊天并准备更新…', { exact: true }).waitFor();
+    await captureSaveSheet(main, 'light');
+    await checkAccessibleSave(page, main, settings, 'light');
+    assert.equal(await main.evaluate(win => win.isEnabled()), false);
+    assert.equal((await page.evaluate(() => window.desktop.updates({ op: 'install' }))).phase, 'installing');
+    await settings.getByRole('alert').getByText('更新尚未安装，窗口已保留。请确认聊天已保存后重试。', { exact: true }).waitFor();
+    assert.equal(await updateSheetAlpha(main), null);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; });
+    await page.evaluate(() => document.documentElement.classList.add('dark'));
     await app.evaluate(() => { globalThis.updateDriver.holdInstall = true; });
     await settings.getByRole('button', { name: '重启并更新', exact: true }).click();
     await app.evaluate(async () => {
@@ -572,12 +681,15 @@ try {
       }
     });
     assert.equal(await main.evaluate((win) => win.isEnabled()), false, 'No edits after the final save');
+    await captureSaveSheet(main, 'dark');
+    await checkAccessibleSave(page, main, settings, 'dark');
     await app.evaluate(() => {
       globalThis.updateDriver.holdInstall = false;
       globalThis.updateDriver.emit('error', Error('synthetic install failure'));
     });
     await waitPhase(page, 'downloaded');
     assert.equal(await main.evaluate((win) => win.isEnabled()), true, 'Installer failure restores input');
+    assert.equal(await updateSheetAlpha(main), null);
   }
   for (const theme of ['light', 'dark']) {
     await page.evaluate(

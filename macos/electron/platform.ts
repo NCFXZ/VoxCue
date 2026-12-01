@@ -3,7 +3,7 @@ import { controlApiKey, promptApiKey } from './apiKeyPrompt';
 import { createRemoteTls } from './remoteTls';
 import { accountFetch } from './accountNetwork';
 import { codexLoginStatus } from './codexLoginStatus';
-import { prepareMainWindowCursor } from './mainWindowCursor';
+import { prepareMainWindowCursor, styleUpdateSaveSheet } from './mainWindowCursor';
 
 // Apple Silicon native and packaged resource strategy.
 export const macos: DesktopPlatform = {
@@ -18,6 +18,7 @@ export const macos: DesktopPlatform = {
   iconFile: 'public/voxcue.png',
   mainWindowOptions: { vibrancy: 'sidebar', visualEffectState: 'followWindow' },
   prepareMainWindowCursor,
+  styleUpdateSaveSheet,
   presentation: {
     frostedTransparency: true,
     nativeTheme: true,

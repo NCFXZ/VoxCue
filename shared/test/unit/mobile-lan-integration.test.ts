@@ -94,7 +94,7 @@ it('shares versioned drafts over the real LAN bridge, preserves newer edits afte
       }),
     },
     document: browserDocument,
-    navigator: { onLine: true, userAgent: 'Synthetic LAN phone' },
+    navigator: { onLine: false, userAgent: 'Synthetic LAN phone' },
     crypto: webcrypto,
     sessionStorage: storage,
     WebSocket: BrowserSocket,
@@ -192,6 +192,7 @@ it('shares versioned drafts over the real LAN bridge, preserves newer edits afte
   });
   mobile.setDraft('Phone shared question');
   await vi.waitFor(() => expect(useInterview.getState().inputDraft).toBe('Phone shared question'));
+  browser.navigator.onLine = true;
   await vi.waitFor(() =>
     expect(mobile!.getState()).toMatchObject({ draftDirty: false, draftSyncing: false }),
   );

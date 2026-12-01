@@ -1,10 +1,20 @@
-# 当前 macOS 1.2.3 入口
+# macOS 测试入口
 
 Mac 正式包动态测试必须使用 `macos/test/scripts/package-guest-smoke.mjs`（`pnpm test:package`），固定工具、镜像、显式输入、SIP／Gatekeeper 和收尾门禁见 [Mac guest 准备](../../macos/docs/TEST_GUEST.md)。Owner 仅可运行 `package-smoke.mjs --static-only` 的零产品启动静态检查，退出 2 表示动态覆盖待执行。旧 `package-temporary-smoke.mjs`、AEC `--packaged` 和产品 `--online` 调试探针已退役；下文历史命令不覆盖此边界。功能、五档缩放与 Qwen 开发态入口保持串行 GUI／原生／推理规则，最终 ASAR 覆盖另外在 guest 执行。
 
 当前范围见根 `PROGRESS.md`。客户端联调默认读取相邻的 `VoxCue-server`，可用 `VOXCUE_TEST_SERVER_ROOT` 指定其他本机签出。服务端参考为 0.7.0（`9ba19505d113c995a298f5c6107c85c290742b39`），也接受仅 `OPERATIONS.md` 或 `PROGRESS.md` 有变化的干净后继提交。两端使用本平台的临时合成资料、回环服务与数据库。在平台目录运行 `node ../shared/test/scripts/account-erasure-receipt-smoke.mjs` 可验证无会话验密及注销回执。UI 矩阵导出截图须位于 `os.tmpdir()` 内的自有目录，普通回归不导出图片。
 
-宿主 Node 须符合固定服务端参考的 `>=24.19.0 <25` 要求；本轮固定使用 Node 24.22.1，与固定 Electron 44.10.0 内的 Node 版本一致，避免旧宿主 `TextDecoder` 的 Windows-1252 解码差异。此要求仅用于开发和测试环境，不改变应用依赖或解码策略。
+1.5.3 的构建与测试使用 Node 24.23.0，满足服务端参考的 `>=24.19.0 <25`。桌面端使用 Electron 45.5.0，其内置 Node 为 24.22.3。验证 Windows-1252 文档导入时，分别覆盖测试宿主和最终安装包中的 Worker。
+
+1.5.3 的 RAG 验收只用本轮新建的合成资料，检查导入、索引、检索、引用、替换和删除。沿用已调优的模型和检索参数。在平台目录执行全套单测时，使用 `corepack pnpm test --exclude ../shared/test/unit/rag-accuracy.test.ts` 排除旧准确率数据集。功能回归另运行 `rag-core-smoke.mjs` 和 `rag-ui-smoke.mjs`。
+
+**1.5.3 知识库演示。** 在临时合成账号中创建一个库，先导入一份新建的 Markdown 并等到「索引完成」。再一次选择两份新建文件，当一份完成向量计算而另一份仍在处理时，前者显示「等待写入索引…」，后者显示自己的索引进度。批次开始提交时，两份均显示「正在写入索引…」，提交成功后才显示「索引完成」。原先那份应始终保持完成。英文对应 `Waiting to write the index…`、`Writing index…`、`Indexed`。小文件的等待阶段可能很短；确定性回归通过后台阻塞点停在每个阶段，覆盖同批取消和单文件直接提交。[批量追加回归](unit/knowledge-selection.test.ts)
+
+**1.5.3 桌面五档与像素检查。** 从 `macos/` 运行 `node test/scripts/ui-refinement-matrix.mjs --list` 查看分组。去掉 `--list` 后，各组选用 100%、125%、150%、175%、200% 五档独立进程。固定场景的窗口逻辑尺寸与网页缩放 1，核对实测 DPR；对照图同时标注语言、状态和尺寸。设置 X 和记录删除均在默认 1280 × 800、最小 960 × 680 比较，等有限动画结束再测位置及第二次点击命中。材质专项在侧栏和设置菜单内取同一行像素，反转 45° 斜纹，比较实际磨砂与关掉滤镜后的反差。清晰对照须大于 24，磨砂反差须小于清晰对照的 15%。入口为 `recording-smoke.mjs`、`account-transfer-smoke.mjs`。[显示倍率规则](../../AGENTS.md) · [像素探针](scripts/assert-menu-backdrop.mjs)
+
+截图流程使用合成屏幕源，并在开始面试前为该测试进程准备屏幕授权回执。`ui-refinement-smoke.mjs` 同时检查渲染进程异常退出。聊天链接与排版检查将指针移回内容输入区，原生窗角光标由窗口专项检查。侧栏单周期用量在 `free-service-smoke.mjs` 中分别比较标题与额度的行框顶边和文字顶边，两组偏差均须在 1 CSS px 内，并检查文案未折行或截断。历史页切换先核对实际快照动画的原始时长、延时和曲线，再放慢四个快照动画采集绘制帧。至少两帧的旧页和新页必须同时处于 3%–97% 不透明度范围；另检查渐变方向及窗口标题与侧栏位置。[截图夹具](scripts/interview-screenshot-smoke.mjs) · [界面回归](scripts/ui-refinement-smoke.mjs) · [历史页切换](scripts/history-branding-smoke.mjs)
+
+移动端局域网专项从平台目录运行 `corepack pnpm test ../shared/test/unit/mobile-lan-integration.test.ts`，使用真实本机 HTTP 和 WebSocket、临时配对请求及合成草稿。两台设备的仅局域网实测步骤见 [Windows 交接第 39 项](../docs/WINDOWS_1.5.3_HANDOFF.md)。
 
 Mac guest 的 `package-smoke.mjs --install-archive` 对正式 1.1.1、1.2.2 ZIP 按固定大小与 SHA256 认证，再用对应旧 ASAR 创建合成资料，覆盖当前 ZIP 后核对资料、原件、索引与偏好。未修改的正式产品只验证在正常 guest profile 路径启动及退出，资料保留由随后独立开发宿主内的 ASAR 检查确认，不代表正式产品登录后的资料页面读取。1.1.1 原有真实旧宿主的 Sparkle 归档认证／准备／取消继续保留；数据覆盖升级不等同 Sparkle 安装／重启。
 
@@ -84,7 +94,7 @@ Mac 五档入口 `test/scripts/ui-refinement-matrix.mjs` 以 `--list` 预览完�
 Mac 全量验证还需在 `macos/` 串行执行以下独立专项；默认功能矩阵不包含它们：
 
 - `node test/scripts/cloud-form-lifecycle-smoke.mjs`：真实表单的忙锁、重复提交及卸载后迟到结果隔离。
-- `node test/scripts/cloud-native-vault-smoke.mjs`：固定签名进程与专用临时 Keychain 的凭据加密、重启及失败保护，不启动正式凭据助手。
+- `node test/scripts/cloud-native-vault-smoke.mjs --erasure-receipt` 使用固定签名进程、v11 测试助手和专用临时 Keychain 验证凭据加密、重启、失败保护及 0.7.0 服务端注销回执遗失后的恢复。省略该参数可单独复测本地凭据。
 - `node test/scripts/cloud-accessibility-smoke.mjs`：浅深主题、窄窗口及减少动态/透明、高对比等 Chromium 媒体条件，不修改系统设置。
 - `node test/scripts/qwen-regression.mjs`：固定公开组件的实际 CPU/Metal 推理、Worker、识别器切换、组件界面及释放/删除；可通过 `VOXCUE_TEST_COMPONENT_CACHE` 复用经固定摘要认证的公开缓存，再复制到 owner 临时目录。
 
@@ -292,7 +302,9 @@ Mac在macos/串行运行 `node test/scripts/sidebar-glass-smoke.mjs --theme-only
 
 共享 `settings-smoke.mjs` 验证无主题色选项、旧颜色偏好忽略、系统颜色热更新和重启，明暗主题仍可保存；`web-materials-smoke.mjs` 核对Windows共用菜单/胶囊及合成系统色事件。accent-contrast/account-usage-ui/desktop-ipc/architecture单测保持对比度、契约与边界验证。Windows网页界面检查只在Windows本机执行，Mac不启用VOXCUE_TEST_WEB_RENDERER代验；不需要模型。结果仅终端/对话，GUI及原生串行，所有资料/探针退出清理。
 
-## 2026-10-24 RAG 定向入口
+## 2026-10-24 RAG 历史评测入口
+
+本节记录 2026 年 10 月的固定题集。1.5.3 的功能验收和单测命令见本文开头。
 
 v7后新增公开题源验证入口为`rag-unseen-oral-smoke.mjs --public-transfer`，仍从本机平台目录运行，可设置`VOXCUE_RAG_UNSEEN_FEATURES=1`做内存逐题对照。该夹具在v7生产源码/编译后端冻结后编写，不导入旧题集：16个Go/Python/服务调用/消息/事务及公开设计主题各6轮，共96个连续场景，另加16个换题、8个比较、20个无关、16个无前文/间断/AI建议、8个未收录项目及8个缺失事实，共172个场景、16份参考资料。逐主题保留不同于前组的公开题源和官方事实来源，口语改写及短笔记仍由开发方整理，CPython锁问题明确限定3.12；不冒充独立真人访谈或真实公司当前架构。
 
@@ -302,7 +314,7 @@ v7后新增公开题源验证入口为`rag-unseen-oral-smoke.mjs --public-transf
 
 公开集在首次检索前固定题目、资料、事实及门槛，并打印源码/编译后端和数据指纹；观察后不改生产实现、标签或门槛。`PUBLIC_SUMMARY`按所需事实是否实际注入统计首问、早/晚追问、换题、比较、无关/含糊误注入和已知案例污染，`PUBLIC_CHAIN`检查每个六轮链是否完整。事前工程门槛为独立明确首问覆盖90%、追问80%、无关误注入和已知案例污染各不超过5%，不是行业标准；未知案例误借资料单列，不被“已知案例无污染”掩盖。完整根与事实覆盖同时核对，空结果也必须是正常完成而非超时或故障。资料缺少具体事实时，相关背景既不算已回答，也不自动当作无关误注入；未调用真实生成模型，不验证其会否编造。只用固定公开临时E5及测试数据库，生产和真实资料不变，退出清理，结果只终端/对话；不提交或发布。看过结果后本集成为已知评估集，不能再宣称下一轮独立验证。
 
-在本机平台目录执行 `pnpm typecheck`、`pnpm build:shared`、`pnpm check:architecture`，以及 rag、rag-reliability、rag-accuracy、knowledge-core、knowledge-parsing、knowledge-index-store、personal-info、desktop-ipc、chat、chat-responses、copilot 相关单测。Function 专用 rag-tools 已删除，不能再加入矩阵。`knowledge-host-smoke.mjs` 保留真实 utilityProcess 的错误、15秒期限、取消/退出与迟到结果回归。
+历史评测的入口包括 `pnpm typecheck`、`pnpm build:shared`、`pnpm check:architecture`，以及 rag、rag-reliability、rag-accuracy、knowledge-core、knowledge-parsing、knowledge-index-store、personal-info、desktop-ipc、chat、chat-responses、copilot 相关单测。Function 专用 rag-tools 已删除，不能再加入矩阵。`knowledge-host-smoke.mjs` 保留真实 utilityProcess 的错误、15秒期限、取消/退出与迟到结果回归。
 
 `node ../shared/test/scripts/rag-validation-smoke.mjs` 自动在自有临时目录下载校验固定公开 RAG 模型，使用真实 E5/LanceDB 对照旧/新策略和候选池；夹具为100个合成问题加20个留出问题，检查旧成功案例保留、召回/排名、证据精度、误命中与暖态本地准备时间。无真实账户生成，不把该时间视为联网 TTFT；结果仅终端，模型/数据退出清理，不能使用正式缓存。
 
@@ -594,7 +606,7 @@ Windows `interview-access-native.mjs` 同样只接受显式的 `--hardware-audio
 
 ```sh
 node ../shared/test/scripts/check-architecture.mjs
-./node_modules/.bin/vitest run --config ../shared/vitest.config.mjs
+corepack pnpm test --exclude ../shared/test/unit/rag-accuracy.test.ts
 node ../shared/test/scripts/functional-suite.mjs
 node ../shared/test/scripts/updates-sidebar-smoke.mjs
 node ../shared/test/scripts/components-ui-smoke.mjs
