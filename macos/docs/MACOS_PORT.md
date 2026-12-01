@@ -11,20 +11,20 @@ Mac 已撤除原生展示适配，直接使用与 Windows 相同的 shared按钮
 
 双击项目中的 `macos/VoxCue.app` 或执行 `pnpm start`，都将打开同一个本机签名应用（`com.voxcue.app`）。项目入口指向 `~/Library/Developer/VoxCue/` 中当前检出目录的最新构建，以免文件同步服务改写包内元数据。可以将项目入口拖到 Dock，重复打开会聚焦已有窗口。修改源码后运行 `pnpm build` 更新此入口。正在运行的版本可正常退出，再次双击即使用新构建。后续构建会清理已退出的旧副本。
 
-初次准备依赖先进入 macos，将包管理器和 Electron 下载缓存也留在本目录：
+开发工具按用户安装，由 nvm 管理 Node；仓库根的 `.nvmrc` 固定 Node 24.23.0，`packageManager` 固定 pnpm 12.25.1。当前工具链使用 npm 11.21.3、Corepack 0.36.0，不因目录迁移升级版本。已有 nvm 后，在仓库根准备：
 
 ```sh
-cd macos
-export COREPACK_HOME="$PWD/.tools/corepack"
-export ELECTRON_CACHE="$PWD/.cache/electron"
-mkdir -p .tools/bin
-corepack enable --install-directory "$PWD/.tools/bin" pnpm
-export PATH="$PWD/.tools/bin:$PATH"
-corepack pnpm install --frozen-lockfile
-cd ..
+nvm install
+nvm use
+npm install --global corepack@0.36.0
+corepack enable pnpm
+corepack install --global pnpm@12.25.1
+pnpm --dir macos install --frozen-lockfile
 ```
 
-打包时会从 `macos/.pnpm-store` 和 `macos/.cache/pnpm` 离线安装锁定的生产依赖。如果缓存已清理，先在 `macos` 目录联网执行 `corepack pnpm fetch --frozen-lockfile`，让 pnpm 按当前锁文件、包摘要和供应链策略重新验证并填充缓存。
+Node 工具链位于 `~/.nvm/versions/node/`，Corepack 缓存默认位于 `~/.cache/node/corepack/`。pnpm 使用用户级 store/cache（以 `pnpm --dir macos store path` 为准，默认分别为 `~/Library/pnpm/store`、`~/Library/Caches/pnpm`），Electron 下载缓存使用 `~/Library/Caches/electron`。不把项目的 `node_modules` 放到全局，根和 `shared` 也不安装依赖。
+
+打包在临时目录中，从同一用户级 store/cache 离线安装冻结的生产依赖。如果缓存已清理，先执行 `corepack pnpm --dir macos fetch --frozen-lockfile`，按当前锁文件、包摘要和供应链策略重新填充缓存。Sparkle、DMG 公开辅助包、固定公开测试模型/音频缓存保持本平台原位置；编译缓存、图标修订记录、原生二进制、私有 CPython/MLX、签名开发宿主及签名身份也保留原位。
 
 之后在仓库根执行：
 
@@ -39,7 +39,7 @@ corepack pnpm test:window:native
 corepack pnpm test:launcher
 ```
 
-Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared 编译共用 Electron、桌面和移动界面；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/pnpm依赖、工具缓存、开发宿主及构建留在macos，shared/local-models保存唯一可移植权重。
+Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared 编译共用 Electron、桌面和移动界面；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/Corepack/pnpm 工具及下载缓存由当前用户共用；依赖、编译缓存、开发宿主及构建留在macos，shared/local-models仍是下载脚本的可移植权重目标。CMake、Rust/Cargo 和开发 Python 由原生重建入口显式指定，不以系统 Python 替换应用私有运行时。
 
 ## 界面图标
 

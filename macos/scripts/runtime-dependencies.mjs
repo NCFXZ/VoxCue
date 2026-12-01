@@ -19,8 +19,6 @@ export async function stageRuntimeDependencies(output) {
     await copyFile(path.join(root, 'pnpm-lock.yaml'), path.join(directory, 'pnpm-lock.yaml'));
     const yaml = workspace.platformRequire('js-yaml');
     const config = yaml.load(await readFile(path.join(root, 'pnpm-workspace.yaml'), 'utf8'));
-    config.storeDir = path.join(root, '.pnpm-store');
-    config.cacheDir = path.resolve(root, config.cacheDir);
     await writeFile(path.join(directory, 'pnpm-workspace.yaml'), yaml.dump(config));
     const child = spawn(
       'corepack',
