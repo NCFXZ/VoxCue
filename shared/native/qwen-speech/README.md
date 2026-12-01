@@ -18,7 +18,7 @@ Windows 应用另带 `VoxCue.Cpu.exe`，在 Qwen CPU/CUDA 启动前检查同一 
 
 当前用户全局安装 rustup 后，执行 `rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal` 安装固定 Rust/Cargo 1.90.0 GNU 工具链，再从 `windows/` 执行 `node scripts/build-audio.mjs`。构建脚本通过 `rustup which --toolchain` 定位同版本编译器及其自带链接器，不再恢复项目内工具副本；工具链由 rustup 按官方摘要校验。此版本满足 vendor 声明的 MSRV 1.75 及当前 Cargo v4 锁格式；它用于独立 helper/纯协议单元，不替代下述完整 CUDA/MSVC 构建链，也不改变应用依赖或模型。`build-audio.mjs` 将源码、共享 CPU 条件和自身构建参数纳入重建判断；打包入口将 helper 与 Audio/Screenshot 一同复制到本平台原生资源。
 
-现有公开认证缓存的长段测量入口为 `windows/` 下 `node test/scripts/qwen-latency-smoke.mjs --seconds=60 --device=cpu`，可选 120 秒及 CUDA；只接受本平台 `.cache/test-components` 和固定公开音频缓存，缺失即失败，不下载模型。测量逐文件验摘要并复制到独立系统临时目录，每十秒向终端输出 ACK/partial 耗时、RTF、最大窗口和裁剪次数，锁屏立即停止，结束清理副本。公开语料触发裁剪/静音时只能证明其实际窗口的表现，不能据此声称覆盖 120 秒无标点且未裁剪的最坏情形。
+现有公开认证缓存的长段测量入口为 `windows/` 下 `node test/scripts/qwen-latency-smoke.mjs --seconds=60 --device=cpu`，可选 120 秒及 CUDA；默认读取当前用户的公共模型缓存，也可通过 `VOXCUE_TEST_COMPONENT_CACHE` 指定只读来源，固定公开音频仍使用本平台缓存，缺失即失败，不下载模型。测量逐文件验摘要并复制到独立系统临时目录，每十秒向终端输出 ACK/partial 耗时、RTF、最大窗口和裁剪次数，锁屏立即停止，结束清理副本。公开语料触发裁剪/静音时只能证明其实际窗口的表现，不能据此声称覆盖 120 秒无标点且未裁剪的最坏情形。
 
 构建：windows/scripts/build-qwen.ps1 接收便携工具链目录、系统临时 BuildRoot 和 CPU-only VAD import library 目录；加 -Cpu 构建 CPU 程序。Cargo.lock 固定依赖，构建不升级既有应用依赖。speech.cpp 固定 v0.8.10/a72f1bbedd50e293d5b3f4c2bf0fb44ec003227d，ggml 固定 a655cf6910770404213bc338e622cd82b08ca277；CMake 关闭 Vulkan/CUDA/OpenMP/native，使用静态 MSVC CRT，仅构建 speech 目标。
 

@@ -52,8 +52,6 @@ const child = spawn(command, commandArgs, {
     ...(platform === 'windows'
       ? {
           COREPACK_HOME: path.join(directory, '.tools/corepack'),
-          ELECTRON_CACHE: path.join(directory, '.cache/electron'),
-          npm_config_cache: path.join(directory, '.cache/npm'),
         }
       : {}),
   },

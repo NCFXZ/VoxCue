@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 import workspace from '../../../shared/scripts/workspace.mjs';
+import { publicModelCache } from '../../../shared/scripts/public-model-cache.mjs';
 import { testRoot, spawnTestProcess } from '../../../shared/test/scripts/test-workspace.mjs';
 import {
   prepareSpeechFixtures,
@@ -28,7 +29,7 @@ const staged = path.join(testRoot, 'speech-component');
 // Missing or altered cached models fail here. This script never downloads models
 // and never reads an installed user's component directory or credentials.
 await stageModelFixtures(
-  path.join(root, '.cache/test-components'),
+  process.env.VOXCUE_TEST_COMPONENT_CACHE ?? publicModelCache('components'),
   staged,
   packages,
   componentLocation,

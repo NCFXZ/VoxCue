@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sileroModel, sileroLicense, validSileroAsset } from '../../shared/scripts/silero-assets.mjs';
+import { cachedPublicFile, publicModelCache } from '../../shared/scripts/public-model-cache.mjs';
 
 const development = path.resolve(import.meta.dirname, '../native/bin');
 const localSpeech = path.resolve(import.meta.dirname, '../../shared/local-models/speech');
@@ -47,8 +48,22 @@ export async function prepareSilero(
       bytes = await cached(source, asset);
       if (bytes) break;
     }
+    if (!bytes) {
+      try {
+        const shared = await readFile(publicModelCache('files', asset.sha256));
+        if (!validSileroAsset(asset, shared)) throw Error('Public model cache SHA-256 mismatch');
+        bytes = shared;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
     if (!bytes && mode === 'cache-only') return;
-    assets.push({ asset, directory, bytes: bytes ?? await download(asset, mode === 'optional' ? 10000 : 60000) });
+    const file = await cachedPublicFile(asset.sha256, async (temporary) => {
+      await writeFile(
+        temporary, bytes ?? (await download(asset, mode === 'optional' ? 10000 : 60000)),
+      );
+    });
+    assets.push({ asset, directory, bytes: bytes ?? await readFile(file) });
   }
   for (const { asset, directory, bytes } of assets) {
     await mkdir(directory, { recursive: true });

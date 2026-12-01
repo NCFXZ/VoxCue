@@ -350,7 +350,10 @@ async function stageRagComponent(requirePlatform) {
   const { componentLocation } = requirePlatform('./dist-electron/shared/electron/backend/components/service.js');
   const { verifyCachedComponent } = await import('../../../shared/test/scripts/verify-model-cache.mjs');
   const rag = packagesFor('win32', 'x64').find((item) => item.id === 'rag');
-  const source = componentLocation(path.join(platformRoot, '.cache/test-components'), rag);
+  const { publicModelCache } = await import('../../../shared/scripts/public-model-cache.mjs');
+  const source = componentLocation(
+    process.env.VOXCUE_TEST_COMPONENT_CACHE ?? publicModelCache('components'), rag,
+  );
   await verifyCachedComponent(source, rag);
   const target = componentLocation(input, rag);
   for (const relative of ['.voxcue-component.json', ...rag.files.map((file) => 'files/' + file.path)]) {

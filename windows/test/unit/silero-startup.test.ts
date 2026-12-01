@@ -14,10 +14,11 @@ it('无缓存断网可开发启动，严格准备仍拒绝相同大小的损坏�
   const cli = path.join(scripts, 'prepare-silero.mjs');
   await copyFile(new URL('../../scripts/prepare-silero.mjs', import.meta.url), cli);
   await copyFile(new URL('../../../shared/scripts/silero-assets.mjs', import.meta.url), path.join(shared, 'silero-assets.mjs'));
+  await copyFile(new URL('../../../shared/scripts/public-model-cache.mjs', import.meta.url), path.join(shared, 'public-model-cache.mjs'));
   const run = (args: string[], stub: string) => spawnSync(process.execPath, [
     '--import', 'data:text/javascript,' + encodeURIComponent(stub), cli, ...args,
   ], { cwd: windows, encoding: 'utf8', windowsHide: true,
-    env: { ...process.env, VOXCUE_SILERO_CACHE: '', npm_config_offline: 'true' } });
+    env: { ...process.env, LOCALAPPDATA: path.join(root, 'cache'), VOXCUE_SILERO_CACHE: '', npm_config_offline: 'true' } });
 
   const offline = 'globalThis.fetch = () => { process.exitCode = 99; throw Error("unexpected download"); }';
   for (const flag of ['--cache-only', '--optional-download'])
