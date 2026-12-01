@@ -32,6 +32,8 @@ VoxCue is a desktop interview preparation assistant for Windows and macOS. Organ
 
 Run `corepack pnpm install --frozen-lockfile` inside the host platform directory (`macos/` or `windows/`). After installation, run `corepack pnpm typecheck`, `corepack pnpm test`, `corepack pnpm build:shared`, or `corepack pnpm dev` from the repository root; commands dispatch to the host platform.
 
+Windows uses Node 24.23.0 and pnpm 12.25.1 installed globally for the current user; use `pnpm` directly in the commands above, omitting `corepack`. The native CPU helper uses the global rustup-managed `1.90.0-x86_64-pc-windows-gnu` toolchain, installed with `rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal`. Electron and other project dependencies remain in `windows/node_modules`.
+
 See the [workspace layout](shared/docs/WORKSPACE_LAYOUT.md), [architecture](shared/docs/ARCHITECTURE.md), and [test entry points](shared/test/README.md). Install dependencies only inside the host platform directory and keep the other platform read-only.
 
 ## License

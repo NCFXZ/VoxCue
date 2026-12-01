@@ -26,14 +26,20 @@ function compile(output, compiler, argumentsFor) {
   }
 }
 if (!wasapiOnly && needsBuild(cpuOutput, [cpuSource, cpuContract, new URL(import.meta.url)])) {
-  // Fixed, authenticated build-time tooling only. The small standalone helper
-  // has no model/runtime dependency and can preflight older Qwen components.
-  const toolchain = path.resolve('.tools/rust-1.90.0-gnu');
-  const rustc = path.join(toolchain, 'bin/rustc.exe');
-  const linker = path.join(toolchain, 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe');
-  if (!existsSync(rustc) || !existsSync(linker)) {
-    await import('./restore-rust-toolchain.mjs');
+  // Use the fixed GNU toolchain managed globally by rustup. The standalone
+  // helper has no model/runtime dependency and can preflight older Qwen components.
+  const toolchain = '1.90.0-x86_64-pc-windows-gnu';
+  const resolved = spawnSync('rustup', ['which', '--toolchain', toolchain, 'rustc'], {
+    encoding: 'utf8', windowsHide: true,
+  });
+  if (resolved.error || resolved.status !== 0 || !resolved.stdout.trim()) {
+    throw Error(`Install the global Rust toolchain: rustup toolchain install ${toolchain} --profile minimal`, {
+      cause: resolved.error,
+    });
   }
+  const rustc = resolved.stdout.trim();
+  const linker = path.resolve(path.dirname(rustc), '../lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe');
+  if (!existsSync(rustc) || !existsSync(linker)) throw Error(`Incomplete global Rust toolchain: ${toolchain}`);
   compile(cpuOutput, rustc, temporary => [
     '--edition=2021', '-O', '-C', 'strip=symbols', '-C', 'target-cpu=x86-64',
     '-C', 'target-feature=+crt-static', '-C', 'link-self-contained=yes',

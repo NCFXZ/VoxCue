@@ -32,6 +32,8 @@ VoxCue 是一款 Windows / macOS 桌面面试准备助手。围绕简历和职�
 
 在本机平台目录（`macos/` 或 `windows/`）运行 `corepack pnpm install --frozen-lockfile`。安装后可在仓库根目录运行 `corepack pnpm typecheck`、`corepack pnpm test`、`corepack pnpm build:shared` 和 `corepack pnpm dev`，命令会转发至本机平台。
 
+Windows 使用当前用户全局安装的 Node 24.23.0 和 pnpm 12.25.1，上述命令直接使用 `pnpm`，省略 `corepack`。原生 CPU 助手使用全局 rustup 管理的 `1.90.0-x86_64-pc-windows-gnu` 工具链，可用 `rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal` 安装。Electron 和其他项目依赖仍安装在 `windows/node_modules`。
+
 目录、配置同步及平台边界见[工作区布局](shared/docs/WORKSPACE_LAYOUT.md)，模块职责见[架构说明](shared/docs/ARCHITECTURE.md)，验证入口见[测试说明](shared/test/README.md)。不在根或 shared 安装依赖，另一平台目录保持只读。
 
 ## 许可证
