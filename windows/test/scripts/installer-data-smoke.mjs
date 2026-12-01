@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { lstat, mkdir, readFile, readdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
-import { probe } from './window-probe.mjs';
+import { holdExclusiveFiles, probe } from './window-probe.mjs';
 
 assert.equal(process.platform, 'win32');
 const data = path.join(testRoot, 'current');
@@ -105,3 +107,51 @@ runFixture(remove, args);
 for (const root of [data, legacy]) await assert.rejects(lstat(root), { code: 'ENOENT' });
 runFixture(remove, args);
 console.log('PASS NTFS denied enumeration, interrupted FindNext, junction, successful deletion and absent roots');
+
+const require = createRequire(import.meta.url);
+const { eraseLocalAccount, accountErasureMarker } = require('../../dist-electron/shared/electron/backend/accountErasure.js');
+const { profileDirectoryName } = require('../../dist-electron/shared/electron/accountProfilePaths.js');
+const accounts = path.join(testRoot, 'account-erasure');
+const owner = 'account:' + randomUUID(), other = 'account:' + randomUUID();
+const profile = account => path.join(accounts, 'account-profiles', profileDirectoryName(account));
+const recordings = account => path.join(accounts, 'interview-recordings-v1', profileDirectoryName(account));
+const marker = async directory => {
+  await mkdir(directory, { recursive: true });
+  const file = path.join(directory, 'synthetic.txt');
+  await writeFile(file, 'synthetic', { flag: 'wx' });
+  return file;
+};
+const kept = await Promise.all([profile(other), recordings(other), path.join(accounts, 'component-cache'),
+  path.join(accounts, 'cloud-account')].map(marker));
+const pending = path.join(accounts, accountErasureMarker);
+await writeFile(pending, 'synthetic');
+kept.push(pending);
+const personal = await marker(profile(owner));
+let browserClears = 0;
+const erase = () => eraseLocalAccount(accounts, async () => { browserClears++; }, owner,
+  { sharedSession: false, legacyMarker: false });
+await symlink(recordings(other), recordings(owner), 'junction');
+try {
+  await assert.rejects(erase(), /资料路径已重定向/);
+} finally { await unlink(recordings(owner)); }
+
+const restricted = path.join(recordings(owner), 'nested');
+const recording = await marker(restricted);
+run('icacls.exe', [restricted, '/deny', '*' + sid + ':(RD)']);
+try {
+  await assert.rejects(readdir(restricted), { code: /^(EPERM|EACCES)$/ });
+  await assert.rejects(erase(), { code: /^(EPERM|EACCES)$/ });
+} finally { run('icacls.exe', [restricted, '/remove:d', '*' + sid]); }
+assert.equal(browserClears, 0);
+assert.equal(await readFile(personal, 'utf8'), 'synthetic');
+const release = await holdExclusiveFiles([recording]);
+try {
+  await assert.rejects(erase(), { code: /^(EBUSY|EPERM|EACCES)$/ });
+  assert.equal(browserClears, 1);
+} finally { await release(); }
+assert.equal(await readFile(recording, 'utf8'), 'synthetic');
+await erase();
+assert.equal(browserClears, 2);
+for (const directory of [profile(owner), recordings(owner)]) await assert.rejects(lstat(directory), { code: 'ENOENT' });
+for (const file of kept) assert.equal(await readFile(file, 'utf8'), 'synthetic');
+console.log('PASS account erasure preflight, locked recording retry and other-owner, session, marker and model isolation');

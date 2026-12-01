@@ -18,7 +18,7 @@ Windows 继续运行原有 NsisUpdater。缺少旧安装包、缺少新旧 block
 2. 在 CNB 创建相同 tag 的发行条目。运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --tag=v1.3.3`，将输出的临时 `.cnb.yml` 上传到 CNB 仓库 main。追加单个平台时传 `--platform=macos-arm64` 或 `--platform=windows-x64`。该配置让 CNB 官方 Node 容器从 GitHub 复制公开资产，逐文件校验大小和 SHA256／SHA512，然后通过官方 attachments 插件上传到本仓库的对应发行。仅使用 CNB 自带的临时构建身份，不建立个人令牌或把凭据放入配置。
 3. 本地组件有新增或改变时，同步运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --components`。工具从现用组件目录读取 Windows／Mac 需要的归档和分卷、版本与固定摘要，去重后生成同样的临时复制配置。必须先创建对应组件 tag。当前组件统一位于 `models-v1.0.0`；以后目录跨多个 tag 时工具明确停止，应分别发布，不能把资产放错 tag。
 4. 复制构建成功后移除临时 `.cnb.yml`，避免后续索引或说明提交重复搬运大文件。保留对应原始文件和模型许可证。
-5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。该工具核对两边的清单、镜像完整包的大小和 SHA512，以及两边的 Windows blockmap 或清单声明的 Mac 增量计划，生成合并后的 `releases.json`。旧平台条目继续保留。检查只读取资产。
+5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。工具读取现有公开索引，核对两边的清单、镜像完整包的大小和 SHA512，以及 Windows blockmap 或 Mac 增量计划。Windows blockmap 还须符合 GitHub 公布的大小与可用摘要。历史索引读取失败、同标签既有附件缺失或大小改变时，脚本报错退出。复核完成后生成合并的 `releases.json`，保留原发布时间、其他平台和历史版本。
 6. 资产就绪后将生成的 `releases.json` 更新到 CNB main，匿名读回验证。Windows 依赖旧版 blockmap 和旧安装包缓存，Mac 依赖与增量计划匹配的旧 ZIP 缓存。基线缺失时客户端走全量下载。
 7. Windows 提交 Microsoft Store。区分“已上传”“已提交认证”和“已正式上架”，不将待认证状态写成发布完成。Mac 不执行微软商店步骤。
 
@@ -39,5 +39,5 @@ CNB main 仅保留 README、公开索引和必要发布配置；不复制 VoxCue
 - `update-releases.test.ts`、`update-cache.test.ts`、`windows-update-signature.test.ts`：未来版本、平台完整性、缓存源归属及签名认证。
 - `components.test.ts`：CNB 组件下载保留归档／解包内容摘要与现有安全缓存行为。
 - Windows `test/scripts/updates-differential-smoke.mjs`：生产分流和更新适配器、真实 NsisUpdater；海外增量与大陆增量／全量故障矩阵。用两份已签名发行目录作为只读输入，不安装。
-- 同一专项可追加 `--mirror-base=https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/` 验证实际匿名镜像传输；需对应的正式发行及新旧 blockmap，已删除的测试条目不能继续作为输入。
+- 公网验收用 `--mirror-base` 指定 GitHub 下载目录 `https://github.com/NCFXZ/VoxCue/releases/download/`，或 CNB 下载目录 `https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/`。保留旧图的版本用 `--mirror-case=incremental` 验证真实 Range 增量。已撤下旧图的版本用 `--mirror-case=missing-old-blockmap` 验证上游实际返回 404、一次全量下载及最终签名摘要。两种用例都需要本地保留的原版安装包和清单、blockmap。
 - Mac `test/scripts/updates-differential-smoke.mjs` 从两个发行源到本机回环服务验证增量请求、全量回退与取消。可传入实际旧、新 arm64 ZIP 核对传输字节和新版归档摘要。

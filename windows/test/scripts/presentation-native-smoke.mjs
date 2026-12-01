@@ -348,7 +348,15 @@ try {
       .readBigUInt64LE()
       .toString(),
   );
-  assert.equal(probe('window', mainHandle, icon).visible, false);
+  // The composer mounts before surface readiness hands visibility to the native window.
+  await until(
+    () => ({
+      mainVisible: probe('window', mainHandle, icon).visible,
+      interviewVisible: probe('window', floatingHandle, icon).visible,
+    }),
+    (state) => !state.mainVisible && state.interviewVisible,
+    'Interview HWND must be visible and the main HWND hidden after opening',
+  );
   await until(
     () => probe('taskbar', title),
     (v) => v.matches === 0,

@@ -1,11 +1,11 @@
 import { evaluateHistory } from './stored-history-fixture.mjs';
-import { connectUiAccount } from './install-ui-account.mjs';
+import workspace from '../../scripts/workspace.mjs';
 import { cornerShapeNames } from './continuous-corners.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
-import { installUiAccount, closeUiApp, focusUiWindow } from './install-ui-account.mjs';
+import { installUiAccount, closeUiApp, connectUiAccount, focusUiWindow, sizeUiWindow } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
 
 // Real renderer and pointer events; synthetic account, speech and content only.
@@ -203,6 +203,7 @@ try {
   });
   const login = await app.firstWindow();
   const page = await connectUiAccount(app, login);
+  if (process.platform === 'win32') await sizeUiWindow(await app.browserWindow(page), page, 1280, 800);
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => errors.push(e.message));
   await page.evaluate(() => {
@@ -351,11 +352,30 @@ try {
   assert.equal(header.opacity, '1');
   assert.equal(header.width, header.parent);
   assert.ok(Math.abs(header.height - header.materialHeight) < 1, JSON.stringify(header));
-  const bodyClip = await page.locator('.record-transcript-scroll').evaluate((e) => {
-    const rect = e.getBoundingClientRect();
-    const header = document.querySelector('.record-detail-toolbar').getBoundingClientRect();
-    return { x: rect.x + 4, y: Math.ceil(header.bottom), width: Math.floor(rect.width - 8), height: 180 };
+  const clips = await page.locator('.record-transcript-scroll').evaluate(node => {
+    const physical = (left, top, right, bottom) => {
+      const x = Math.ceil(left * devicePixelRatio), y = Math.ceil(top * devicePixelRatio);
+      return {
+        left: x, top: y,
+        width: Math.floor(Math.min(right, innerWidth) * devicePixelRatio) - x,
+        height: Math.floor(Math.min(bottom, innerHeight) * devicePixelRatio) - y,
+      };
+    };
+    const transcript = node.getBoundingClientRect();
+    const bar = document.querySelector('.record-detail-toolbar').getBoundingClientRect();
+    return {
+      body: physical(transcript.left + 4, bar.bottom, transcript.right - 4, bar.bottom + 180),
+      header: physical(bar.left, bar.top, bar.right, bar.bottom),
+    };
   });
+  // Capture the compositor's device pixels once per state. CSS-scale clipped
+  // screenshots resample the checkerboard at fractional display factors.
+  const sharp = workspace.platformRequire('sharp');
+  const capture = () => page.screenshot({ scale: 'device' });
+  const equalPixels = async (before, after, clip) => {
+    const [a, b] = await Promise.all([before, after].map(frame => sharp(frame).extract(clip).raw().toBuffer()));
+    return a.equals(b);
+  };
   // Sharp, repeating edges reveal blur or fill below the header without depending
   // on glyph antialiasing when Chromium changes its backdrop compositor layers.
   const pattern = await page.addStyleTag({ content: `
@@ -364,28 +384,24 @@ try {
     }
     .record-transcript-scroll .record-reading-column { visibility: hidden; }
   ` });
-  const toolbar = page.locator('.record-detail-toolbar');
-  const visibleBody = await page.screenshot({ clip: bodyClip, scale: 'css' });
-  const materialHeader = await toolbar.screenshot({ scale: 'css' });
+  const materialOn = await capture();
   const materialOff = await page.addStyleTag({
     content: '.record-detail-toolbar::before { content: none !important; }',
   });
   await settle(page);
-  assert.equal(
-    visibleBody.equals(await page.screenshot({ clip: bodyClip, scale: 'css' })),
-    true,
-    'Header material must not cover or blur transcript pixels below the toolbar',
-  );
-  assert.equal(materialHeader.equals(await toolbar.screenshot({ scale: 'css' })), false,
+  const disabledFrame = await capture();
+  assert.equal(await equalPixels(materialOn, disabledFrame, clips.body), true,
+    'Header material must not cover or blur transcript pixels below the toolbar');
+  assert.equal(await equalPixels(materialOn, disabledFrame, clips.header), false,
     'The same material change must affect the pattern inside the toolbar');
   await materialOff.evaluate((e) => e.remove());
   await pattern.evaluate((e) => e.remove());
   await settle(page);
-  const coveredHeader = await page.locator('.record-detail-toolbar').screenshot({ scale: 'css' });
+  const coveredHeader = await capture();
   await page.locator('.record-transcript-scroll').evaluate((e) => (e.style.visibility = 'hidden'));
   await settle(page);
   assert.equal(
-    coveredHeader.equals(await page.locator('.record-detail-toolbar').screenshot({ scale: 'css' })),
+    await equalPixels(coveredHeader, await capture(), clips.header),
     false,
     'Scrolled transcript content must actually render behind the frosted header',
   );

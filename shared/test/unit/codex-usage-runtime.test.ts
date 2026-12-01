@@ -5,9 +5,9 @@ import { PassThrough, Writable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { unpackedExecutablePath } from '../../electron/backend/unpackedExecutablePath';
 import {
   CodexUsageRuntime,
-  unpackedUsagePath,
   managedAccess,
 } from '../../electron/backend/chat/codexUsage';
 const jwt = (claims: object) =>
@@ -42,13 +42,18 @@ it('仅接受官方托管会话，拒绝 API key、过期令牌或不透明 SIWC
     expect(() => managedAccess(value)).toThrow('暂不可用');
 });
 it('安装版进程路径指向已解包的可执行文件，开发路径不变', () => {
-  expect(unpackedUsagePath('/owned/Resources/app.asar/node_modules/codex')).toBe(
+  expect(unpackedExecutablePath('/owned/Resources/app.asar/node_modules/codex')).toBe(
     '/owned/Resources/app.asar.unpacked/node_modules/codex',
   );
-  expect(unpackedUsagePath('C:\\owned\\resources\\app.asar\\node_modules\\codex.exe')).toBe(
+  expect(unpackedExecutablePath('C:\\owned\\resources\\app.asar\\node_modules\\codex.exe')).toBe(
     'C:\\owned\\resources\\app.asar.unpacked\\node_modules\\codex.exe',
   );
-  expect(unpackedUsagePath('/owned/node_modules/codex')).toBe('/owned/node_modules/codex');
+  expect(unpackedExecutablePath('/owned/node_modules/codex')).toBe('/owned/node_modules/codex');
+  const long = 'C:\\' + '资料 folder\\'.repeat(24);
+  const physical = long + 'app.asar.unpacked\\bin.exe';
+  expect(unpackedExecutablePath(long + 'app.asar\\bin.exe')).toBe(
+    process.platform === 'win32' ? path.win32.toNamespacedPath(physical) : physical,
+  );
 });
 const roots: string[] = [];
 afterEach(async () => {

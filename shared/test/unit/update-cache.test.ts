@@ -622,7 +622,7 @@ describe('Windows stock pending cache ownership', () => {
     expect(restarted.driver.isAutomaticDownloadAllowed?.()).toBe(false);
     expect((await state()).notBefore).toBe(now + updateInterval);
     await restarted.driver.downloadUpdate();
-    expect(await readFile(path.join(pending, name))).toEqual(payload);
+    expect(await readFile(restarted.updater.installerPath!)).toEqual(payload);
     await restarted.driver.checkForUpdates(true);
     expect(restarted.requests).toHaveBeenCalledTimes(2);
     expect(restarted.driver.isAutomaticDownloadAllowed?.()).toBe(true);
@@ -689,6 +689,51 @@ describe('Windows stock pending cache ownership', () => {
     expect(stock).not.toHaveBeenCalled();
     expect(fresh.updater.task).not.toHaveBeenCalled();
   });
+  it.each(['signature', 'ownership'])('waits for final %s verification before publishing and reuses the file on retry', async fault => {
+    const { updater, driver } = setup();
+    const reported = vi.fn();
+    driver.on('update-downloaded', reported);
+    await driver.checkForUpdates();
+    if (fault === 'signature') updater.signature = 'unavailable';
+    else vi.spyOn(UpdateCache.prototype, 'clearJournal')
+      .mockRejectedValueOnce(Error('busy ownership journal')).mockRejectedValueOnce(Error('busy ownership journal'));
+    await expect(driver.downloadUpdate()).rejects.toThrow();
+    expect(reported).not.toHaveBeenCalled();
+    const published = updater.installerPath!;
+    updater.signature = null;
+    const method = vi.fn();
+    await driver.downloadUpdate(undefined, method);
+    expect(updater.installerPath).toBe(published);
+    expect(updater.task).toHaveBeenCalledTimes(1);
+    expect(method.mock.calls).toEqual([['cached']]);
+    expect(reported).toHaveBeenCalledOnce();
+    expect((await state()).ownedInstallers).toHaveLength(1);
+    await driver.dispose?.();
+  });
+  it.each([false, true])('reports a direct full transfer without a baseline (delta disabled=%s)', async disabled => {
+    const config = path.join(root, 'app-update.yml');
+    await writeFile(config, 'updaterCacheDirName: stock\n');
+    const updater = new NsisUpdater(null, {
+      version: '1.0.0', name: 'VoxCue', isPackaged: true, appUpdateConfigPath: config,
+      userDataPath: root, baseCachePath: root, whenReady: async () => {}, onQuit() {}, quit() {}, relaunch() {},
+    });
+    updater.autoDownload = updater.autoInstallOnAppQuit = false;
+    updater.disableDifferentialDownload = disabled;
+    const getMap = vi.fn(async () => { throw Error('Unneeded blockmap'); });
+    const full = vi.fn(async (_url: URL, destination: string) => writeFile(destination, payload));
+    Object.assign(updater, { httpExecutor: { download: full, downloadToBuffer: getMap } });
+    const driver = configurePlatformUpdates(updater, 'windows-x64', async input => {
+      if (String(input) === regionLookup) return new Response('loc=GB\n');
+      return new Response(JSON.stringify(new URL(String(input)).hostname === 'api.github.com' ? release : metadata));
+    }, { cacheDirectory: cacheDirectory() });
+    await driver.checkForUpdates();
+    const method = vi.fn();
+    await driver.downloadUpdate(undefined, method);
+    expect(method.mock.calls).toEqual([['full']]);
+    expect(getMap).not.toHaveBeenCalled();
+    expect(full).toHaveBeenCalledOnce();
+    await driver.dispose?.();
+  });
   it.each(['missing', 'replaced'] as const)('offers a fresh download in the same session when the installer is %s', async condition => {
     const { updater, driver } = setup();
     const service = new UpdateService({
@@ -719,7 +764,29 @@ describe('Windows stock pending cache ownership', () => {
       await service.dispose();
     }
   });
-  it('retires owned installers while NSIS replaces a stale blockmap and reuses its next baseline', async () => {
+  it('accepts only the native quit event for the pending verified installation', async () => {
+    const events = new EventEmitter();
+    const { updater, driver } = setup(undefined, { installEvents: events });
+    await driver.checkForUpdates();
+    await driver.downloadUpdate();
+    const handedOff = vi.fn();
+    await expect(driver.quitAndInstall(false, true, handedOff)).rejects.toThrow('did not accept');
+    events.emit('before-quit-for-update');
+    expect(handedOff).not.toHaveBeenCalled();
+    updater.quitAndInstall.mockImplementationOnce(() => {
+      setImmediate(() => {
+        events.emit('before-quit-for-update');
+        events.emit('before-quit-for-update');
+      });
+    });
+    const pending = driver.quitAndInstall(false, true, handedOff);
+    expect(driver.quitAndInstall(false, true, handedOff)).toBe(pending);
+    await pending;
+    expect(handedOff).toHaveBeenCalledOnce();
+    expect(events.listenerCount('before-quit-for-update')).toBe(0);
+    await driver.dispose?.();
+  });
+  it.each(['github', 'cnb'] as const)('retires owned installers while NSIS replaces a stale blockmap and reuses its next %s baseline', async channel => {
     let installedVersion = '1.0.0';
     const pending = path.join(root, 'stock/pending');
     await mkdir(pending, { recursive: true });
@@ -736,7 +803,8 @@ describe('Windows stock pending cache ownership', () => {
     const blockmap = gzipSync(JSON.stringify({ version: '2', files: [
       { name: 'file', offset: 0, sizes: [payload.length], checksums: [digest] },
     ] }));
-    const mapPath = (v: string) => `/NCFXZ/VoxCue/releases/download/windows-v${v}/VoxCue-Setup-${v}-x64.exe.blockmap`;
+    const releasePath = channel === 'cnb' ? '/voxcue-release/voxcue-release/-/releases' : '/NCFXZ/VoxCue/releases';
+    const mapPath = (v: string) => `${releasePath}/download/windows-v${v}/VoxCue-Setup-${v}-x64.exe.blockmap`;
     let previous: string | undefined;
     for (const version of ['1.0.1', '1.0.2', '1.0.3']) {
       const updater = new NsisUpdater(null, {
@@ -751,8 +819,10 @@ describe('Windows stock pending cache ownership', () => {
       });
       Object.assign(updater, { httpExecutor: { download: full, downloadToBuffer: getMap } });
       const driver = configurePlatformUpdates(updater, 'windows-x64', async input => {
-        if (String(input) === regionLookup) return new Response('loc=GB\n');
-        const source = new URL(String(input)).hostname === 'api.github.com' ? release : metadata;
+        if (String(input) === regionLookup) return new Response(channel === 'cnb' ? 'loc=CN\n' : 'loc=GB\n');
+        const url = new URL(String(input));
+        const source = url.pathname.endsWith('/releases.json') ? { schemaVersion: 1, releases: release } :
+          url.hostname === 'api.github.com' ? release : metadata;
         return new Response(JSON.stringify(source).replaceAll('1.0.1', version));
       }, { cacheDirectory: cacheDirectory() });
       await driver.checkForUpdates(true);
@@ -766,7 +836,7 @@ describe('Windows stock pending cache ownership', () => {
       expect(method.mock.calls.flat()).toEqual(fallback ? ['delta', 'full_fallback'] : ['delta']);
       expect(full).toHaveBeenCalledTimes(fallback ? 1 : 0);
       expect(getMap.mock.calls.map(([url]) => [url.hostname, url.pathname])).toEqual(
-        (version === '1.0.2' ? [version, installedVersion] : [version]).map(v => ['github.com', mapPath(v)]),
+        (version === '1.0.2' ? [version, installedVersion] : [version]).map(v => [channel === 'cnb' ? 'cnb.cool' : 'github.com', mapPath(v)]),
       );
       if (fallback) await expect(readFile(cachedMap)).rejects.toMatchObject({ code: 'ENOENT' });
       else expect(await readFile(cachedMap)).toEqual(blockmap);
@@ -871,14 +941,15 @@ describe('Windows stock pending cache ownership', () => {
     });
     const outcome = fixture.driver.downloadUpdate().catch((error: Error) => error);
     await started;
-    const unrelated = path.join(fixture.updater.helper.cacheDirForPendingUpdate, 'other.blockmap');
+    const pending = fixture.updater.helper.cacheDirForPendingUpdate;
+    const temporary = path.join(pending, 'temp-voxcue-' + (await state()).partial.slot + '-' + name);
+    expect(await readFile(temporary, 'utf8')).toBe('partial');
+    const unrelated = path.join(pending, name);
     await writeFile(unrelated, 'other release');
     await fixture.driver.dispose?.();
     expect(((await outcome) as Error).name).toBe('AbortError');
-    await expect(
-      readFile(path.join(root, 'stock', 'pending', 'temp-' + name)),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await state()).download).toBeUndefined();
+    await expect(readFile(temporary)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(unrelated, 'utf8')).toBe('other release');
     expect(setup().driver.isAutomaticDownloadAllowed?.()).toBe(false);
   });
@@ -911,7 +982,7 @@ describe('Windows stock pending cache ownership', () => {
     });
     const outcome = fixture.driver.downloadUpdate().catch((error: Error) => error);
     await started;
-    const temporary = path.join(root, 'stock', 'pending', 'temp-' + name);
+    const temporary = path.join(root, 'stock', 'pending', 'temp-voxcue-' + (await state()).partial.slot + '-' + name);
     await unlink(temporary);
     await mkdir(temporary);
     await writeFile(path.join(temporary, 'keep.txt'), 'unknown directory contents');

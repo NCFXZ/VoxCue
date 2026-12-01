@@ -8,6 +8,7 @@ import { electron, testRoot } from '../../../shared/test/scripts/test-workspace.
 import { offlineElectronEntry } from '../../../shared/test/scripts/offline-electron-entry.mjs';
 import { closeUiApp, enterPrimaryUiAccount, focusUiWindow, installUiAccount } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { watchTestDesktop } from '../../../shared/test/scripts/desktop-guard.mjs';
+import { waitForAsync } from '../../../shared/test/scripts/wait-for-async.mjs';
 import { probe, stableTarget } from './window-probe.mjs';
 
 assert.equal(process.platform, 'win32');
@@ -123,7 +124,7 @@ ipc.registerApiConnectionIpc=ports=>register({...ports,
   },
   promptToken(signal,field,tab,focused){
     if(!testServer)throw Error('Unexpected synthetic token');
-    return keyPorts.promptApiKey(owner(),'Synthetic server','zh-CN',signal,field,tab,focused);
+    return keyPorts.promptApiKey(owner(),'Synthetic server',globalThis.nativeTokenLanguage ?? 'zh-CN',signal,field,tab,focused);
   },
   promptSpeechKey(provider,signal,field,tab,focused){
     if(!testSpeechApi || provider!==testProvider)throw Error('Unexpected synthetic speech provider');
@@ -164,7 +165,7 @@ try {
   const owner = await win.evaluate(w => ({ id:w.id, handle:w.getNativeWindowHandle().readBigUInt64LE().toString(), pid:process.pid }));
   await app.evaluate((_,id)=>{globalThis.nativeKeyOwnerId=id;},owner.id);
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
-  const prompt = page.getByRole('dialog', { name: speechServer ? '添加语音服务器' : server ? '添加自建服务器' : speechApi ? /^(添加|更换) API 密钥$/ : '添加 API 密钥', exact: true });
+  const prompt = page.getByRole('dialog', { name: speechServer ? /^(添加语音服务器|Add speech server)$/ : server ? '添加自建服务器' : speechApi ? /^(添加|更换) API 密钥$/ : '添加 API 密钥', exact: true });
   const addLabel = server ? '添加' : '添加密钥';
   const showLabel = server ? '显示令牌' : '显示密钥';
   const hideLabel = server ? '隐藏令牌' : '隐藏密钥';
@@ -556,13 +557,46 @@ try {
         if(protocolOnly) {
           await button(prompt,'取消').click();
           await prompt.waitFor({state:'hidden'});
-          await app.evaluate(async()=>{
-            const deadline=Date.now()+5000;
-            while(globalThis.nativeKeyHelper) {
-              if(Date.now()>=deadline)throw Error('The cancelled owned helper did not exit');
-              await new Promise(resolve=>setTimeout(resolve,20));
+          await waitForAsync(app, () => !globalThis.nativeKeyHelper);
+          if (zoom === zooms.at(-1)) {
+            await button(nav, '通用').click();
+            await button(settings, '语言').click();
+            await page.getByRole('menuitemradio', { name: 'English', exact: true }).click();
+            const english = page.getByRole('dialog', { name: 'Settings', exact: true });
+            await button(english, 'Speech services').click();
+            await english.getByRole('radio', { name: 'Self-hosted', exact: true }).click();
+            const panel = english.getByRole('region', { name: 'Self-hosted', exact: true });
+            await app.evaluate(() => { globalThis.nativeTokenLanguage = 'en'; });
+            for (const save of [false, true]) {
+              await physicalClick(button(panel, 'Add'));
+              await prompt.waitFor();
+              pid = await helperPid();
+              const name = prompt.getByLabel('Name', { exact: true });
+              const address = prompt.getByLabel('Server URL', { exact: true });
+              await name.and(page.locator(':focus')).waitFor();
+              await name.fill('Synthetic server');
+              await physicalClick(slot);
+              await native('type');
+              await native('tab-back');
+              await address.and(page.locator(':focus')).waitFor();
+              await physicalClick(slot);
+              await native('tab-forward');
+              await button(prompt, 'Show token').and(page.locator(':focus')).waitFor();
+              for (const protocol of ['Per sentence', 'Streaming', 'Per sentence']) {
+                const radio = prompt.getByRole('radio', { name: protocol, exact: true });
+                await radio.click();
+                assert.equal(await radio.getAttribute('aria-checked'), 'true');
+                assert.equal(await address.inputValue(), '');
+                assert.equal(await address.getAttribute('placeholder'),
+                  protocol === 'Streaming' ? 'wss://host:10095' : 'https://host:port/v1');
+              }
+              if (save) await address.fill('http://127.0.0.1:1/v1');
+              await physicalClick(button(prompt, save ? 'Verify and save' : 'Cancel'));
+              await prompt.waitFor({ state: 'hidden' });
+              await waitForAsync(app, () => !globalThis.nativeKeyHelper);
+              assert.equal(await app.evaluate(() => globalThis.nativeKeySaves), save ? ++saves : saves);
             }
-          });
+          }
           console.log('PASS native protocol-only',{theme,zoom,dpr:await page.evaluate(()=>devicePixelRatio)});
           continue;
         }

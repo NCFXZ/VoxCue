@@ -51,6 +51,9 @@ if (suites[0] === '--dpi') {
     'local-mode',
     'telemetry',
     'settings',
+    'settings-close-native',
+    'server-list-motion',
+    'recording-toolbar',
     'settings-location',
     'announcement-ui',
     'shortcut-settings',
@@ -69,6 +72,7 @@ if (suites[0] === '--dpi') {
     'login',
     'chat-progress',
     'chat-response',
+    'chat-link-cursors',
   ];
   const scales = ['1', '1.25', '1.5', '1.75', '2'];
   const scaleOptions = suites.slice(1).filter((arg) => arg.startsWith('--scale='));
@@ -76,10 +80,15 @@ if (suites[0] === '--dpi') {
   const requestedScale = scaleOptions[0]?.slice(8);
   assert.ok(!scaleOptions.length || scales.includes(requestedScale), 'Unknown DPI scale');
   const names = suites.slice(1).filter((arg) => !arg.startsWith('--scale='));
-  const selected = names.length ? names : allowed;
+  const selected = names.length ? names : allowed.filter(name => name !== 'chat-link-cursors');
   for (const name of selected) assert.ok(allowed.includes(name), 'Unknown DPI suite: ' + name);
   const models = needsModels(selected) ? await prepareModelFixtures() : null;
   const failures = [];
+  const focused = {
+    'server-list-motion': ['../shared/test/scripts/provider-ui-smoke.mjs', '--server-list-motion'],
+    'recording-toolbar': ['../shared/test/scripts/recording-smoke.mjs', '--toolbar-only'],
+    'chat-link-cursors': ['../shared/test/scripts/chat-response-smoke.mjs', '--link-cursors-only'],
+  };
   const cursor = probe('cursor');
   const releaseDesktopAwake = await holdDesktopAwake();
   let interruption;
@@ -90,12 +99,11 @@ if (suites[0] === '--dpi') {
         // A pending native WM_MOUSEMOVE can replace Chromium's injected hover.
         // Park the real pointer outside the controls while the isolated UI runs.
         await parkMatrixCursor();
-        const script = name === 'interview-effort'
-          ? 'test/scripts/interview-effort-smoke.mjs'
-          : '../shared/test/scripts/' + name + '-smoke.mjs';
+        const nativeSuite = ['interview-effort', 'settings-close-native'].includes(name);
+        const script = focused[name] ?? [(nativeSuite ? 'test/scripts/' : '../shared/test/scripts/') + name + '-smoke.mjs'];
         const child = spawnTestProcess(
           process.execPath,
-          [script],
+          script,
           {
             env: {
               ...process.env,

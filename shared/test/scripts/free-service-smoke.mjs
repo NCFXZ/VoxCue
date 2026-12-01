@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
-import { installUiAccount, connectUiAccount, closeUiApp, showInterviewWindow } from './install-ui-account.mjs';
+import { installUiAccount, connectUiAccount, closeUiApp, showInterviewWindow, sizeUiWindow } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
 
 const app = await electron.launch({
@@ -82,20 +82,13 @@ async function assertSidebarLayout(main, inline = false) {
 }
 async function assertNarrowSidebar(main, language, inline = false) {
   const window = await app.browserWindow(main);
-  const size = await window.evaluate((window) => {
-    const size = window.getSize();
-    window.setSize(...window.getMinimumSize());
-    return {
-      previous: size,
-      content: window.getContentSize(),
-      zoom: window.webContents.getZoomFactor(),
-    };
-  });
+  const { minimum, previous } = await window.evaluate(window => ({
+    minimum: window.getMinimumSize(), previous: window.getSize(),
+  }));
+  const viewport = await main.evaluate(() => [innerWidth, innerHeight]);
   try {
-    await main.waitForFunction(
-      ({ content, zoom }) => Math.abs(innerWidth - content[0] / zoom) <= 1,
-      size,
-    );
+    await sizeUiWindow(window, main, ...minimum);
+    await main.waitForFunction(width => innerWidth === width, minimum[0]);
     assert.equal(
       await main
         .locator('.sidebar')
@@ -129,14 +122,12 @@ async function assertNarrowSidebar(main, language, inline = false) {
       await main.getByRole('button', { name: english ? 'General' : '通用', exact: true }).click();
     }
   } finally {
-    const restored = await window.evaluate((window, size) => {
-      window.setSize(...size.previous);
-      return { content: window.getContentSize(), zoom: window.webContents.getZoomFactor() };
-    }, size);
-    await main.waitForFunction(
-      ({ content, zoom }) => Math.abs(innerWidth - content[0] / zoom) <= 1,
-      restored,
-    );
+    try {
+      await sizeUiWindow(window, main, ...(process.platform === 'win32' ? viewport : previous));
+      await main.waitForFunction(width => innerWidth === width, viewport[0]);
+    } finally {
+      await window.dispose();
+    }
   }
 }
 try {
@@ -176,6 +167,8 @@ try {
     };
   });
   const main = await connectUiAccount(app, await app.firstWindow());
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR)
+    assert.equal(await main.evaluate(() => devicePixelRatio), Number(process.env.VOXCUE_TEST_SCALE_FACTOR));
   await main.evaluate(() => document.fonts.ready.then(() => undefined));
   main.on('pageerror', (e) => errors.push(e.message));
   await main.locator('.user-info small').getByText('ChatGPT 剩余 22%', { exact: true }).waitFor();

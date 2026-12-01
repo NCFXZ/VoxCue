@@ -7,7 +7,9 @@ import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
+import { installUiAccount, closeUiApp, sizeUiWindow } from './install-ui-account.mjs';
+import { assertFixedUiZoom } from './assert-fixed-ui-zoom.mjs';
+import { pointAtControl } from './assert-download-button.mjs';
 import { captureRequested } from './capture-requested.mjs';
 import {
   verifyContinuousCorners,
@@ -499,6 +501,7 @@ try {
   const login = await app.firstWindow();
   login.setDefaultTimeout(15000);
   await login.getByRole('heading', { name: '登录 VoxCue', exact: true }).waitFor();
+  await assertFixedUiZoom(app, login);
   await inspect(login, 'login-light');
   await verifyNeutralSelection(login, 'login-light');
   await login.evaluate(() => document.documentElement.classList.add('dark'));
@@ -508,6 +511,7 @@ try {
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => errors.push(e.message));
   await page.locator('.welcome h1').waitFor();
+  await assertFixedUiZoom(app, page);
   await evaluateHistory(page, async () => {
     localStorage.setItem(
       'copilot-personal-info-v1',
@@ -554,6 +558,8 @@ try {
   });
   await page.reload();
   const info = page.getByRole('button', { name: '个人信息', exact: true });
+  await info.waitFor();
+  await assertFixedUiZoom(app, page);
   const panel = page.getByRole('complementary', { name: '个人信息', exact: true });
   for (const theme of ['light', 'dark']) {
     await page.evaluate(
@@ -561,6 +567,9 @@ try {
       theme,
     );
     await inspect(page, `preparation-${theme}`);
+    // Native Windows pointer messages can override Chromium's synthetic pointer at a resize edge.
+    // Park the system pointer over the input before the open menu takes pointer ownership.
+    if (process.platform === 'win32') await pointAtControl(app, page.locator('.chat-composer textarea'));
     for (const [label, menu] of [
       ['添加附件', 'attachments'],
       ['聊天模型', 'model'],
@@ -712,8 +721,13 @@ try {
     .getByText('我会先确认问题和边界，再结合已知事实说明实现方法。', { exact: true })
     .waitFor();
   await inspect(page, 'chat-dark');
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 680));
-  await page.waitForFunction(() => innerWidth <= 970);
+  const mainWindow = await app.browserWindow(page);
+  try {
+    await sizeUiWindow(mainWindow, page, 960, 680);
+    await page.waitForFunction(() => innerWidth === 960);
+  } finally {
+    await mainWindow.dispose();
+  }
   await info.click();
   const narrowSection = panel.locator('details[aria-label="自定义指令"]');
   if (!(await narrowSection.evaluate((e) => e.open)))
@@ -846,6 +860,10 @@ try {
   ]);
   floating.setDefaultTimeout(15000);
   await floating.getByRole('status', { name: '语音模型：正常', exact: true }).waitFor();
+  await assertFixedUiZoom(app, floating);
+  await floating.reload();
+  await floating.getByRole('status', { name: '语音模型：正常', exact: true }).waitFor();
+  await assertFixedUiZoom(app, floating);
   await inspect(floating, 'floating-light');
   await floating.evaluate(() => document.documentElement.classList.add('dark'));
   await inspect(floating, 'floating-dark');

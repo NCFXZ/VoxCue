@@ -69,6 +69,10 @@ function failureDetails(error) {
       'native-binding-load',
     ],
     [/Cannot find module|MODULE_NOT_FOUND/, 'module-not-found'],
+      [/Could not find sherpa-onnx-node/, 'speech-native-bindings'],
+      [/Speech queue\/error bound failed/, 'speech-queue-or-error-bound'],
+      [/ASR initialization timed out/, 'speech-init-timeout'],
+      [/No audio packets may be silently lost|All queued audio must be acknowledged/, 'speech-ack-count'],
     [/EACCES|Access is denied|operation not permitted/i, 'access-denied'],
     [/protocol.*(?:mismatch|unsupported)|(?:mismatch|unsupported).*protocol/i, 'protocol-mismatch'],
     [
@@ -116,7 +120,7 @@ function failureDetails(error) {
   return details;
 }
 const within = (root, target) => {
-  const relative = path.relative(root, target);
+  const relative = path.relative(path.toNamespacedPath(root), path.toNamespacedPath(target));
   return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative);
 };
 function ordinary(target, directory = false) {
@@ -124,7 +128,8 @@ function ordinary(target, directory = false) {
   const info = physicalFs.lstatSync(target);
   assert.equal(info.isSymbolicLink(), false);
   assert.equal(directory ? info.isDirectory() : info.isFile(), true);
-  assert.equal(physicalFs.realpathSync(target).toLowerCase(), path.resolve(target).toLowerCase());
+  assert.equal(path.toNamespacedPath(physicalFs.realpathSync(target)).toLowerCase(),
+    path.toNamespacedPath(path.resolve(target)).toLowerCase());
 }
 function noRedirectedAncestors(target) {
   let current = path.resolve(target);
@@ -213,7 +218,6 @@ async function checkSdk(load, unpacked, work) {
     workingDirectory: work,
     env,
     useLoggedInUser: false,
-    enableRemoteSessions: false,
     logLevel: 'none',
   });
   let failure;
@@ -221,6 +225,9 @@ async function checkSdk(load, unpacked, work) {
     const started = performance.now();
     phase = 'copilot-client-start';
     await deadline(client.start(), 20000);
+    phase = 'copilot-remote-control-status';
+    const remote = await deadline(client.rpc.sessions.getRemoteControlStatus(), 20000);
+    assert.equal(remote.status.state, 'off');
     phase = 'copilot-ping';
     assert.equal(
       (
@@ -252,6 +259,11 @@ async function checkSdk(load, unpacked, work) {
   assert.ok(within(unpacked, codexUsageExecutable()));
   const keyringHome = path.join(work, 'codex-empty-keyring');
   await fsp.mkdir(keyringHome);
+  const cliVersion = spawnSync(codexUsageExecutable(), ['--version'], {
+    env: { ...env, CODEX_HOME: keyringHome }, encoding: 'utf8', windowsHide: true, timeout: 10000,
+  });
+  assert.equal(cliVersion.status, 0);
+  assert.equal(cliVersion.stdout.trim(), 'codex-cli 0.172.0');
   const keyring = new CodexUsageRuntime(keyringHome, (binary, args, options) => {
     assert.equal(binary, codexUsageExecutable());
     assert.equal(options.env.CODEX_HOME, keyringHome);
@@ -644,28 +656,7 @@ async function checkKnowledge(load, fixtures, work) {
 }
 async function checkMobile(load, archive) {
   phase = 'mobile-assets';
-  const { createMobileAssets } = load(
-    './dist-electron/shared/electron/backend/remoteConnection/assets.js',
-  );
-  const assets = createMobileAssets(path.join(archive, 'dist'));
-  const entry = await assets.read('/');
-  assert.ok(entry?.body.length);
-  const references = [...entry.body.toString('utf8').matchAll(/(?:src|href)="([^"]+)"/g)].map(
-    (match) => match[1],
-  );
-  assert.ok(references.length >= 2);
-  for (const reference of references) {
-    const name = reference.replace(/^\.\//, '');
-    assert.match(name, /^assets\//);
-    assert.ok((await assets.read('/' + name))?.body.length);
-  }
-  for (const privatePath of [
-    '/index.html',
-    '/package.json',
-    '/../resources/app.asar',
-    '/assets/../index.html',
-  ])
-    assert.equal(await assets.read(privatePath), null);
+  await require('./package-mobile-check.cjs').checkMobileAssets(load, archive);
   report.mobileAssets = true;
 }
 async function checkVault(load, seed) {
@@ -806,6 +797,9 @@ async function main() {
   phase = 'checking-package-version';
   const load = createRequire(archive + '/package.json');
   assert.equal(load('./package.json').version, config.version);
+  assert.equal(process.versions.electron, '45.5.0');
+  assert.equal(process.versions.node, '24.22.3');
+  assert.equal(process.versions.modules, '150');
   app.setAppPath(archive);
   const userData = path.join(work, vaultPhase ? 'vault-profile' : 'profile');
   if (vaultPhase === 'vault-restore') noRedirectedAncestors(userData);
@@ -857,7 +851,42 @@ async function main() {
   ordinary(helper);
   await require('./guest-screenshot-check.cjs')(load, helper);
   report.screenshotCapture = true;
+  if (inputConfig.speechSoak === true) {
+    phase = 'speech-soak';
+    fs.writeFileSync(resultFile + '.speech', nonce, { flag: 'wx' });
+    report.speechSoak = speechSoak(unpacked, fixtures);
+  }
   phase = 'complete';
+}
+function speechSoak(unpacked, fixtures) {
+  const modules = path.join(unpacked, 'node_modules');
+  const options = {
+    cwd: unpacked, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024,
+    env: {
+      ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: modules,
+      PATH: [path.join(modules, 'sherpa-onnx-win-x64'), process.env.PATH].join(path.delimiter),
+      VOXCUE_TEST_SPEECH_MODELS: path.join(fixtures, 'speech'), VOXCUE_SPEECH_FIXTURE_DIR: fixtures,
+    },
+  };
+  const addon = path.join(modules, 'sherpa-onnx-win-x64/sherpa-onnx.node');
+  const probe = spawnSync(process.execPath, ['-e', 'require(process.argv[1])', addon], {
+    ...options, timeout: 15000,
+  });
+  if (probe.error) throw probe.error;
+  if (probe.status !== 0) throw Error(probe.stderr || 'Installed speech native module unavailable');
+  const run = spawnSync(process.execPath, ['C:\\VoxCueStoreInput\\shared\\test\\scripts\\speech-soak.mjs', '--seconds=600'], {
+    ...options, timeout: 680000,
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0) throw Error(run.stderr || 'Isolated speech soak failed');
+  const sample = JSON.parse(run.stdout.match(/^\{\r?\n\s*"wallMs".*?^\}/ms)?.[0] ?? 'null');
+  assert.ok(sample?.wallMs >= 600000 && sample.audioMs > 0 && sample.maxQueueMs <= 2000);
+  assert.ok(sample.finals > 0 && sample.interim > 0);
+  assert.deepEqual(sample.errors, []);
+  assert.equal(sample.unacknowledgedPackets, 0);
+  assert.equal(sample.workerThreadIdAfterClose, -1);
+  const { wallMs, audioMs, maxQueueMs, unacknowledgedPackets, finals, interim, workerThreadIdAfterClose } = sample;
+  return { runtime: 'installed', wallMs, audioMs, maxQueueMs, unacknowledgedPackets, finals, interim, workerThreadIdAfterClose };
 }
 async function writeResult(value) {
   const partial = resultFile + '.tmp';

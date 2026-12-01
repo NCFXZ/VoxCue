@@ -2,20 +2,25 @@
 
 ## 1.5.3 范围与基线
 
-- macOS arm64 正式版 `v1.5.3`（`71bc39f`）从 Windows 正式标签 `v1.5.2`（`5fd7b58`）对齐共享功能。Mac 手测入口为 `macos/VoxCue.app`。应用版本取自 `shared/package.json`，两端发行渠道使用同一份[中英文更新说明](shared/docs/1.5.3_UPDATE.md)。
+- macOS arm64 正式版 `v1.5.3`（`71bc39f`）从 Windows 正式标签 `v1.5.2`（`5fd7b58`）对齐共享功能。Windows 手测双击 [Start-VoxCue.cmd](windows/Start-VoxCue.cmd)，它核对本机应用和 Electron 版本后打开已构建的桌面端。Mac 手测入口为 `macos/VoxCue.app`。应用版本取自 `shared/package.json`，两端发行渠道使用同一份[中英文更新说明](shared/docs/1.5.3_UPDATE.md)。
 - 构建使用 Node 24.23.0、pnpm 12.25.1，桌面宿主为 Electron 45.5.0。Codex CLI 使用 0.172.0。Copilot SDK 固定在支持公开 JSON-RPC 编码器及大附件取消的 1.0.28。各平台各自生成并安装冻结依赖。[依赖与验收入口](shared/test/README.md) · [Mac 构建准备](macos/docs/MACOS_PORT.md)
+- Windows 安装和封包共用 `.cache/electron` 的 SDK 缓存。Codex 与 Copilot 从 ASAR 的物理解包目录启动，Windows 超长路径使用系统支持的扩展路径。[安装入口](windows/scripts/install-electron.cjs) · [包内安全与运行时验收](windows/test/scripts/security-package-smoke.mjs)
 
 ## 本轮实现与验证入口
 
 - 知识库批量追加文件时，先暂存好的文件显示「等待写入索引…」，整批开始提交后显示「正在写入索引…」，提交成功后显示「索引完成」。单文件直接进入写入阶段。用既有库与当次新建的合成资料检查阶段顺序、取消、重试及旧引用。模型和检索参数沿用原值。[阶段回归](shared/test/unit/knowledge-selection.test.ts) · [真实索引与检索](shared/test/scripts/rag-core-smoke.mjs)
-- 设置弹窗覆盖侧栏标题时接收自身的原生鼠标点击。自建 AI／语音服务行按可用宽度换行。英文面试记录在最小窗口确认删除时仍可在原处二次点击。Mac 的原生令牌框随字段可见范围裁剪并保留草稿。界面按五档实际设备倍率、默认与最小窗口、同一语言和操作状态复核。[设置关闭](macos/test/scripts/settings-close-native-smoke.mjs) · [服务列表](shared/test/scripts/check-server-list-motion.mjs) · [录音工具栏](shared/test/scripts/recording-smoke.mjs) · [令牌弹窗](macos/test/scripts/api-key-dialog-smoke.mjs)
-- 更新最终保存使用 5% 遮罩，锁定输入并保留草稿。Mac 使用 Sparkle 2.10.1，验证已下载包归属、恢复重试、差分与全量回退及重启交接。Electron 的视觉缩放限制在主框架就绪时设置。[保存握手](shared/test/scripts/updates-smoke.mjs) · [Mac 更新路径](macos/docs/UPDATES.md)
-- 登录和账号资料清理沿用 VoxCue-server 0.7.0，覆盖临时凭据回执、统计队列重放、两个合成账号的资料隔离，以及组件缺件和已校验缓存两种初态。迁移、语音尾段和设置服务错误沿用当前界面语言。[HTTP 联调](shared/test/scripts/telemetry-v3-http-smoke.mjs) · [原生统计队列](macos/test/scripts/telemetry-queue-native-smoke.mjs) · [组件状态](macos/test/scripts/component-readiness-smoke.mjs) · [英文文案](shared/test/unit/ui-language.test.ts)
+- 设置弹窗覆盖侧栏标题时接收自身的原生鼠标点击。自建 AI／语音服务行按可用宽度换行。英文面试记录在最小窗口确认删除时须可在原处二次点击。原生令牌框随字段可见范围裁剪并保留草稿。按五档实际设备倍率、默认与最小窗口、同一语言和操作状态复核。[Windows 原生命中](windows/test/scripts/settings-close-native-smoke.mjs) · [Mac 原生命中](macos/test/scripts/settings-close-native-smoke.mjs) · [服务列表](shared/test/scripts/check-server-list-motion.mjs) · [录音工具栏](shared/test/scripts/recording-smoke.mjs) · [Windows 令牌弹窗](windows/test/scripts/api-key-dialog-native.mjs)
+- 确认重启更新后，两端锁定主窗口输入，保存失败或超时后恢复编辑并保留草稿。Mac 将系统 sheet 的不透明度调至 5%，Windows 沿用原生窗口禁用状态。Windows 认证安装包并记下文件归属后才通知下载完成；本地缺少差分基线时记全量下载，差分请求开始后转全量才记回退。[保存握手](shared/test/scripts/updates-smoke.mjs) · [Windows 更新回归](shared/test/unit/update-cache.test.ts) · [Mac 更新路径](macos/docs/UPDATES.md)
+- 登录和账号资料清理沿用 VoxCue-server 0.7.0，覆盖临时凭据回执、统计队列重放和两个合成账号的资料隔离。Windows 组件专项用独立资料验证缺件提示、已校验缓存、删除后模型句柄释放和恢复。迁移、语音尾段和设置服务错误沿用当前界面语言。[HTTP 联调](shared/test/scripts/telemetry-v3-http-smoke.mjs) · [Windows 原生统计队列](windows/test/scripts/telemetry-queue-native-smoke.mjs) · [Windows 组件专项](windows/test/scripts/components-native-smoke.mjs) · [Mac 组件状态](macos/test/scripts/component-readiness-smoke.mjs) · [英文文案](shared/test/unit/ui-language.test.ts)
 
-- 移动端在无互联网但同一局域网仍可达时，以本次私网 WebSocket 握手判断是否能连接。扫码和桌面批准后可接收面试状态；连接中断沿用既有重试期限和命令限制。[移动端连接](shared/src/mobile/connection.ts) · [局域网联调](shared/test/unit/mobile-lan-integration.test.ts)
+- 移动端在无互联网但同一局域网仍可达时，以本次私网 WebSocket 握手判断是否能连接。扫码和桌面批准后可接收面试状态。在 `windows/` 运行 `node ../shared/test/scripts/run-electron-node.mjs test/scripts/package-mobile-check.cjs <app.asar绝对路径> --self-lan`，可从实际包读取移动页，在同一台机器的私网地址检查批准与草稿回执。关闭路由器互联网出口后的手机扫码仍需两台设备。[移动端连接](shared/src/mobile/connection.ts) · [局域网联调](shared/test/unit/mobile-lan-integration.test.ts) · [Windows 包内验收](windows/test/scripts/package-mobile-check.cjs)
+
+- 第二场现场面试的快捷键回归等待新浮窗确认原生可见，再检查 `Ctrl+Shift+M` 的麦克风状态。录音播放器同时检查字幕行的播放状态、悬停和键盘焦点。标题栏磨砂以原生设备像素比较标题栏内外的变化。[面试快捷键](shared/test/scripts/interview-shortcuts-smoke.mjs) · [录音播放器](shared/test/scripts/recording-smoke.mjs) · [标题栏材质](shared/test/scripts/ui-material-refinement-smoke.mjs)
 
 ## 发行接续
 
+- Windows 1.5.3 已完成发行前回归，独立包与 Mac 共用 `v1.5.3` 发行条目。[Windows 源码标签](https://github.com/NCFXZ/VoxCue/tree/windows-v1.5.3)对应本机发行源码，既有 `v1.5.3` 标签对应 Mac 源码。商店版本为 `2.5.3.0`。两个渠道沿用已有 1.5.3 更新说明。极短语气词可能漏识、误转并触发自动提问，固定文件对照见[Windows 语音限制](windows/docs/SPEECH_RECOGNITION.md)。
+- 两个英文语音错误提示分别说明尾段处理失败和处理完成前退出。Windows 验收使用真实窗口就绪回执，在浏览器实际可滚动范围内检查字幕跟随。CNB 索引准备时须读到现有索引并完整保留同一标签下已登记的其他平台附件。[界面文案](shared/electron/contracts/uiMessages.ts) · [面试浮窗](shared/test/scripts/interview-motion-smoke.mjs) · [渠道流程](shared/docs/DOWNLOAD_CHANNELS.md)
 - macOS 1.5.3 的 DMG、ZIP、差分计划与签名清单已同步到 [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.3) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.3)。应用源码在 [GitHub 标签](https://github.com/NCFXZ/VoxCue/tree/v1.5.3)。两端均已撤下 1.5.0、1.5.1 和 1.5.2 发行条目，并保留相应 Git 标签。CNB 的[公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)保留 1.3.3、1.3.5、1.3.6 及 macOS 1.5.3；Windows 新版发布前，该渠道列出的最新完整 Windows 安装包为 1.3.6。
 - Mac 1.5.3 以签名的 1.5.1 ZIP 作为增量基线。可复用的旧版原件按[客机验收](macos/docs/TEST_GUEST.md)准备；1.3.1 原始签名 ZIP 缺失，本轮经确认排除。正式包、签名、双源匿名下载及 CNB 索引的接续顺序见[下载渠道](shared/docs/DOWNLOAD_CHANNELS.md)。
-- Windows 在本机同步清单、更新锁与 `windows/node_modules`，核对系统原生窗口、NSIS 差分、1.5.2 签名原件上的覆盖升级和 Store 2.5.3.0。恢复原件和摘要列在交接第 19 项。逐项操作见 [Windows 1.5.3 交接](shared/docs/WINDOWS_1.5.3_HANDOFF.md)。
+- Windows 平台清单、冻结锁和本机依赖已同步。打包工具使用 Fuses 2.1.3、Packager 20.3.1 和 electron-builder 26.18.0。正式 NSIS 和 AppX 验收覆盖全新安装、从 1.3.6 或 1.5.2 升级、重启、资料与附件保留以及卸载。分发核对使用仍公开的 1.3.6 旧图验证增量，使用已撤下的 1.5.2 旧图验证签名全量回退。[Windows 1.5.3 交接](shared/docs/WINDOWS_1.5.3_HANDOFF.md) · [原生升级夹具](windows/test/scripts/store-sandbox-smoke.mjs)

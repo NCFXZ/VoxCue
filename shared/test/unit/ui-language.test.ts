@@ -37,12 +37,15 @@ describe('interface language', () => {
       .toBe('Multilingual speech recognition · CUDA · CPU alignment · Local');
   });
   it('translates recovery messages supplied by speech recognition and account migration', () => {
-    for (const message of [
-      '语音识别进程异常，尾段无法处理，请重新开始。',
-      '该账号资料正在等待清理。',
-      '本机迁移清理记录无效。',
+    for (const [message, english] of [
+      ['语音识别进程异常，尾段无法处理，请重新开始。',
+        'Speech recognition could not process the final audio segment. Restart the interview.'],
+      ['语音识别进程在尾段处理完成前退出，请重新开始。',
+        'Speech recognition stopped before it finished processing the final audio segment. Restart the interview.'],
+      ['该账号资料正在等待清理。', 'Data for this account is pending removal.'],
+      ['本机迁移清理记录无效。', 'The migration cleanup record on this device is invalid.'],
     ]) {
-      expect(translateUI(message, 'en'), message).not.toMatch(/\p{Script=Han}/u);
+      expect(translateUI(message, 'en'), message).toBe(english);
       expect(translateUI(message, 'zh-CN')).toBe(message);
     }
   });

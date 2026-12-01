@@ -24,21 +24,9 @@ assert.ok(
 );
 const signal = AbortSignal.timeout(60 * 60 * 1000);
 const text = (url, limit) => readPublicText(fetch, new URL(url), signal, limit);
-const indexResponse = await fetch(cnbReleaseIndex, {
-  credentials: 'omit',
-  cache: 'no-store',
-  signal,
-});
-assert.ok(
-  indexResponse.ok || indexResponse.status === 404,
-  'Cannot read the current public CNB index',
-);
-let index = { schemaVersion: 1, releases: [] };
-if (indexResponse.ok) {
-  // Re-read with the same bounded reader used by the client.
-  void indexResponse.body?.cancel();
-  index = JSON.parse(await text(cnbReleaseIndex, 2 * 1024 * 1024));
-} else void indexResponse.body?.cancel();
+// The published index contains historical versions. A missing response must
+// never turn an incremental release into a new single-version index.
+const index = JSON.parse(await text(cnbReleaseIndex, 2 * 1024 * 1024));
 assert.ok(
   index.schemaVersion === 1 && Array.isArray(index.releases) && index.releases.length < 999,
   'Invalid existing index',
@@ -55,6 +43,7 @@ const release = JSON.parse(
     8 * 1024 * 1024,
   ),
 );
+assert.equal(release.tag_name, tag, 'The public release does not match the requested tag');
 const ready = new Map();
 for (const target of ['windows-x64', 'macos-arm64']) {
   const candidates = releaseCandidates([release], target);
@@ -100,6 +89,11 @@ for (const target of ['windows-x64', 'macos-arm64']) {
   }
   if (target === 'windows-x64') {
     const name = selected.url + '.blockmap';
+    const asset = release.assets.find((item) => item.name === name && item.state === 'uploaded');
+    assert.ok(
+      asset && asset.size > 0 && asset.size <= 2 * 1024 * 1024,
+      'Invalid published blockmap size',
+    );
     const maps = await Promise.all(
       ['github', 'cnb'].map(async (source) => {
         const result = await fetch(downloadUrl(source, tag, name), { credentials: 'omit', signal });
@@ -113,10 +107,16 @@ for (const target of ['windows-x64', 'macos-arm64']) {
         let bytes = 0;
         for await (const chunk of result.body) {
           bytes += chunk.length;
-          assert.ok(bytes <= 2 * 1024 * 1024);
+          assert.ok(bytes <= asset.size, 'Oversized blockmap');
           chunks.push(chunk);
         }
-        return Buffer.concat(chunks);
+        assert.equal(bytes, asset.size, 'Incomplete blockmap');
+        const body = Buffer.concat(chunks);
+        if (asset.digest) {
+          const digest = 'sha256:' + createHash('sha256').update(body).digest('hex');
+          assert.equal(digest, asset.digest, 'Blockmap differs from the published digest');
+        }
+        return body;
       }),
     );
     assert.deepEqual(maps[0], maps[1], 'Mirror blockmap differs from GitHub');
@@ -130,11 +130,19 @@ for (const target of ['windows-x64', 'macos-arm64']) {
   console.log(`Verified complete ${target} ${candidate.version}`);
 }
 assert.ok(ready.size, 'No complete stable platform release');
+const existing = index.releases.filter((release) => release.tag_name === tag);
+assert.ok(existing.length <= 1, 'Ambiguous existing release');
+for (const asset of existing[0]?.assets ?? []) {
+  assert.equal(
+    ready.get(asset.name)?.size, asset.size,
+    'Would remove or replace an indexed asset: ' + asset.name,
+  );
+}
 const entry = {
   draft: false,
   prerelease: false,
   tag_name: tag,
-  published_at: release.published_at,
+  published_at: existing[0]?.published_at ?? release.published_at,
   assets: [...ready.values()].map(({ name, size }) => ({ name, size, state: 'uploaded' })),
 };
 index.releases = [...index.releases.filter((release) => release.tag_name !== tag), entry];

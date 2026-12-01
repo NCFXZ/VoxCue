@@ -5,10 +5,11 @@ import path from 'node:path';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
-import { closeUiApp, connectUiAccount, focusUiWindow, installUiAccount, showInterviewWindow } from './install-ui-account.mjs';
+import { closeUiApp, connectUiAccount, focusUiWindow, installUiAccount, showInterviewWindow, sizeUiWindow } from './install-ui-account.mjs';
 import { holdControl } from './assert-download-button.mjs';
 import { assertMenuBackdrop } from './assert-menu-backdrop.mjs';
 import { captureRequested } from './capture-requested.mjs';
+import { waitForAsync } from './wait-for-async.mjs';
 
 const readWaveform = (svg) => svg.evaluate((element) => {
   const { width, height } = element.getBoundingClientRect();
@@ -24,7 +25,34 @@ const app = await electron.launch({
   args: [await offlineElectronEntry()],
   env: { ...process.env, COPILOT_TEST_USER_DATA: profile, VITE_DEV_SERVER_URL: '' },
 });
-try {
+async function seedRecording(firstRecordId) {
+  return app.evaluate(async ({ app }, firstId) => {
+    const req = process
+      .getBuiltinModule('module')
+      .createRequire(app.getAppPath() + '/package.json');
+    const backend = app.getAppPath() + '/dist-electron/shared/electron/backend/';
+    const { RecordingLibrary } = req(backend + 'interview/recordings.js');
+    const { InterviewRecording } = req(backend + 'speech/recording.js');
+    const { CloudAccountClient } = req(backend + 'cloud/client.js');
+    const id = req('node:crypto').randomUUID();
+    const owner = 'account:' + CloudAccountClient.prototype.snapshot().user.id;
+    const library = new RecordingLibrary(
+      req('node:path').join(app.getPath('userData'), 'interview-recordings-v1'),
+    );
+    const writer = new InterviewRecording(library.prepare(owner, id, false));
+    writer.append('system', new Float32Array(8000).fill(0.02), 16000, writer.startedAt);
+    await writer.close(writer.startedAt + 500);
+    if (!firstId) return id;
+    const directory = library.prepare(owner, firstId, true);
+    for (let i = 0; i < 40; i++) {
+      const clip = new InterviewRecording(directory, writer.startedAt + 60000 + i * 1000);
+      await clip.close(clip.startedAt + 500);
+      if (i === 38) await req('node:fs/promises').truncate(clip.file, 45);
+    }
+    return id;
+  }, firstRecordId);
+}
+async function checkRecording() {
   await installUiAccount(app, { components: true, speech: true });
   const main = await connectUiAccount(app, await app.firstWindow());
   main.setDefaultTimeout(15000);
@@ -32,6 +60,23 @@ try {
   main.on('pageerror', (error) => errors.push(error.message));
   await main.getByRole('button', { name: '用户菜单', exact: true }).click();
   await assertMenuBackdrop(app, main, 'sidebar');
+  if (process.argv.includes('--toolbar-only')) {
+    await main.keyboard.press('Escape');
+    await main.getByRole('menu').waitFor({ state: 'hidden' });
+    const id = await seedRecording();
+    await evaluateHistory(main, async id => {
+      const now = Date.now();
+      await fixtureHistory.replace([{ id, title: 'Single clip', titleStatus: 'ready',
+        startedAt: now, endedAt: now + 500, status: 'ended', mock: false,
+        transcripts: [{ id: 't1', source: 'system', time: '00:00', text: 'Synthetic question', final: true }],
+        answers: [{ id: 'a1', question: 'Synthetic question', content: 'Synthetic answer', createdAt: now }],
+      }]);
+    }, id);
+    await checkMinimumToolbar(main);
+    assert.deepEqual(errors, []);
+    console.log('PASS English minimum-window recording toolbar');
+    return;
+  }
   await main.getByRole('menuitem', { name: '设置', exact: true }).click();
   const settings = main.getByRole('dialog', { name: '设置', exact: true });
   await settings.getByRole('button', { name: '面试设置', exact: true }).click();
@@ -316,7 +361,15 @@ try {
   await main.waitForFunction(hover => {
     const row = document.querySelector('.record-transcript-row.is-playing:hover:focus-within');
     return row && getComputedStyle(row).backgroundColor === hover && getComputedStyle(row).borderRadius === '0px';
-  }, tints.hover);
+  }, tints.hover).catch(async error => {
+    console.error('Playback row after clicking the fourth transcript', await rows.nth(3).evaluate(row => ({
+      focused: row.matches(':focus-within'), hovered: row.matches(':hover'), playing: row.matches('.is-playing'),
+      active: document.activeElement?.outerHTML.slice(0, 160), color: getComputedStyle(row).backgroundColor,
+      radius: getComputedStyle(row).borderRadius, time: document.querySelector('audio').currentTime,
+      hoveredRow: document.querySelector('.record-transcript-row:hover')?.getAttribute('aria-label'),
+    })), { expected: tints.hover });
+    throw error;
+  });
   await main.getByRole('button', { name: '返回面试记录', exact: true }).hover();
   await main.waitForFunction(playing => {
     const row = document.querySelector('.record-transcript-row.is-playing:focus-within:not(:hover)');
@@ -562,30 +615,7 @@ try {
     () => window.detachedRecording.paused && !window.detachedRecording.hasAttribute('src'),
   );
   // Keep the single-clip export case and add enough segments to the first record to overflow its menu.
-  const single = await app.evaluate(async ({ app }, firstId) => {
-    const req = process
-      .getBuiltinModule('module')
-      .createRequire(app.getAppPath() + '/package.json');
-    const backend = app.getAppPath() + '/dist-electron/shared/electron/backend/';
-    const { RecordingLibrary } = req(backend + 'interview/recordings.js');
-    const { InterviewRecording } = req(backend + 'speech/recording.js');
-    const { CloudAccountClient } = req(backend + 'cloud/client.js');
-    const id = req('node:crypto').randomUUID();
-    const owner = 'account:' + CloudAccountClient.prototype.snapshot().user.id;
-    const library = new RecordingLibrary(
-      req('node:path').join(app.getPath('userData'), 'interview-recordings-v1'),
-    );
-    const writer = new InterviewRecording(library.prepare(owner, id, false));
-    writer.append('system', new Float32Array(8000).fill(0.02), 16000, writer.startedAt);
-    await writer.close(writer.startedAt + 500);
-    const directory = library.prepare(owner, firstId, true);
-    for (let i = 0; i < 40; i++) {
-      const clip = new InterviewRecording(directory, writer.startedAt + 60000 + i * 1000);
-      await clip.close(clip.startedAt + 500);
-      if (i === 38) await req('node:fs/promises').truncate(clip.file, 45);
-    }
-    return id;
-  }, id);
+  const single = await seedRecording(id);
   await main.getByRole('button', { name: '查看面试记录：Synthetic recording', exact: true }).click();
   await player.hover();
   await exportButton.click();
@@ -682,7 +712,13 @@ try {
     ),
     0,
   );
-  // Keep every action reachable when an English confirmation expands beside the two exports.
+  await checkMinimumToolbar(main);
+  assert.deepEqual(errors, []);
+  console.log('PASS recording preference, interview toggles, WAV playback, overlapping rows, follow, panel geometry, clip selection and export.');
+}
+
+async function checkMinimumToolbar(main) {
+  const remove = main.locator('.record-toolbar-actions .confirm-delete');
   await main.evaluate(() => localStorage.setItem('voxcue-language-v1', 'en'));
   await main.reload();
   await main.getByRole('button', { name: 'Interview history', exact: true }).click();
@@ -690,44 +726,70 @@ try {
   await main.getByRole('button', { name: 'Export recording', exact: true }).waitFor();
   const mainWindow = await app.browserWindow(main);
   try {
-    await mainWindow.evaluate(win => win.setSize(...win.getMinimumSize()));
+    await sizeUiWindow(mainWindow, main, ...await mainWindow.evaluate(win => win.getMinimumSize()));
   } finally {
     await mainWindow.dispose();
   }
-  const firstClick = await remove.evaluate(button => {
-    const box = button.getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // Windows can finish resizing the renderer after setSize returns. Record the
+  // point of the actual press that arms the control, after Playwright's stability wait.
+  await remove.evaluate(button => {
+    button.addEventListener('pointerdown', event => {
+      window.recordingDeletePoint = { x: event.clientX, y: event.clientY };
+    }, { once: true });
   });
   await remove.click();
   await main.locator('.record-toolbar-actions .confirm-delete.is-confirming').waitFor();
   const toolbar = main.locator('.record-detail-toolbar');
-  await toolbar.evaluate(async header => {
+  const settleToolbar = () => toolbar.evaluate(async header => {
     await new Promise(requestAnimationFrame);
     const motion = header.getAnimations({ subtree: true })
       .filter(animation => animation.effect?.getTiming().iterations !== Infinity);
     await Promise.allSettled(motion.map(animation => animation.finished));
     await new Promise(requestAnimationFrame);
   });
-  assert.ok(await remove.evaluate((button, { x, y }) =>
-    document.elementFromPoint(x, y)?.closest('button') === button, firstClick));
-  assert.ok(await toolbar.evaluate(header => {
+  await settleToolbar();
+  const hit = await remove.evaluate(button => {
+    const point = window.recordingDeletePoint;
+    delete window.recordingDeletePoint;
+    const target = document.elementFromPoint(point.x, point.y)?.closest('button');
+    return { same: target === button, point, target: target?.textContent, after: button.getBoundingClientRect().toJSON() };
+  });
+  assert.ok(hit.same, 'The original press must hit the expanded delete button: ' + JSON.stringify(hit));
+  const overflow = await toolbar.evaluate(header => {
     const bounds = header.getBoundingClientRect();
-    return [...header.querySelectorAll('button')].every(button => {
+    return [...header.querySelectorAll('button')].flatMap(button => {
       const box = button.getBoundingClientRect();
       const content = document.createRange();
       content.selectNodeContents(button.querySelector('.confirm-delete-confirm') ?? button);
       const label = content.getBoundingClientRect();
-      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1 &&
+      const fits = box.left >= bounds.left - 1 && box.right <= bounds.right + 1 &&
         box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1 &&
         label.left >= box.left && label.right <= box.right;
+      return fits ? [] : [{ button: button.textContent, label: [label.left, label.right], box: [box.left, box.right] }];
     });
-  }), 'The complete recording toolbar fits the minimum window');
+  });
+  assert.deepEqual(overflow, [], 'Toolbar labels must fit inside every action at the minimum size: ' + JSON.stringify(overflow));
   await captureRequested(main, 'recording-delete-en');
   await remove.press('Escape');
-  assert.deepEqual(errors, []);
-  console.log(
-    'PASS recording preference, interview toggles, WAV playback, overlapping rows, follow, panel geometry, clip selection and export.',
-  );
+  await toolbar.getByRole('button', { name: 'Delete record', exact: true }).waitFor();
+  await app.evaluate(({ dialog }) => {
+    globalThis.recordToolbarExports = 0;
+    dialog.showSaveDialog = async () => { globalThis.recordToolbarExports++; return { canceled: true }; };
+  });
+  for (const [index, name] of ['Export transcript', 'Export recording'].entries()) {
+    await toolbar.getByRole('button', { name, exact: true }).click();
+    await waitForAsync(app, () => globalThis.recordToolbarExports, undefined, { matches: count => count === index + 1 });
+  }
+  await main.getByRole('heading', { name: 'Single clip', exact: true }).waitFor();
+  await main.mouse.click(hit.point.x, hit.point.y);
+  await toolbar.locator('.confirm-delete.is-confirming').waitFor();
+  await settleToolbar();
+  await main.mouse.click(hit.point.x, hit.point.y);
+  await main.locator('.history-page .breadcrumb').getByText('Interview history', { exact: true }).waitFor();
+  assert.equal(await main.getByRole('button', { name: /Single clip$/ }).count(), 0);
+}
+try {
+  await checkRecording();
 } finally {
   await closeUiApp(app);
 }

@@ -31,6 +31,7 @@ class WindowProbe {
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInputInfo info);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out NativeRect rect);
+  [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point point);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
@@ -72,7 +73,7 @@ class WindowProbe {
   }
   static int AdjacentHoverX(int x,int left) { return x==left?x+1:x-1; }
   class DesktopStatus {
-    public bool interactive,cursorReadable,ownerConsole,lockWindow;
+    public bool interactive,cursorReadable,ownerConsole,lockWindow,sessionActive;
     public string inputDesktop;
     public int processSession,sessionFlags=-1;
     public uint consoleSession;
@@ -88,13 +89,13 @@ class WindowProbe {
       if(!GetUserObjectInformationW(handle,2,name,512,out needed))throw new Exception("Input desktop query failed");
       state.inputDesktop=name.ToString();Point cursor;state.cursorReadable=GetCursorPos(out cursor);
     } finally {CloseDesktop(handle);}
-    IntPtr buffer;int bytes;bool sessionActive=false;
+    IntPtr buffer;int bytes;
     if(WTSQuerySessionInformationW(IntPtr.Zero,state.processSession,25,out buffer,out bytes)) {
       try {
         // x64 WTSINFOEXW prefix: Level, 8-byte-aligned union, session/state/flags.
         // Read only this prefix, never username/domain or other user information.
         if(bytes>=20&&Marshal.ReadInt32(buffer,0)==1&&Marshal.ReadInt32(buffer,8)==state.processSession) {
-          sessionActive=Marshal.ReadInt32(buffer,12)==0;
+          state.sessionActive=Marshal.ReadInt32(buffer,12)==0;
           state.sessionFlags=Marshal.ReadInt32(buffer,16);
         }
       } finally {WTSFreeMemory(buffer);}
@@ -107,7 +108,7 @@ class WindowProbe {
         foregroundKnown=true;
       } catch { /* Unknown foreground ownership fails closed. */ }
     }
-    state.interactive=state.inputDesktop=="Default"&&state.cursorReadable&&state.ownerConsole&&sessionActive&&state.sessionFlags==1&&foregroundKnown&&!state.lockWindow;
+    state.interactive=state.inputDesktop=="Default"&&state.cursorReadable&&state.ownerConsole&&state.sessionActive&&state.sessionFlags==1&&foregroundKnown&&!state.lockWindow;
     return state;
   }
   static void RequireDesktop() {
@@ -325,11 +326,19 @@ class WindowProbe {
         uint tick=LastInputTick();
         Print(new{x=p.X,y=p.Y,inputTick=tick,idleMs=unchecked((uint)Environment.TickCount-tick),buttonDown=PointerButtonDown()});return 0;
       }
-      if(args[0]=="geometry") {
+      if(args[0]=="geometry" || args[0]=="size-client") {
         var owned=new IntPtr(long.Parse(args[1]));uint pid;
         if(GetWindowThreadProcessId(owned,out pid)==0||pid!=uint.Parse(args[2]))throw new Exception("Geometry target does not belong to the expected test process");
         NativeRect outer,client;var origin=new Point();
         if(!GetWindowRect(owned,out outer)||!GetClientRect(owned,out client)||!ClientToScreen(owned,ref origin))throw new Exception("Owned window geometry unavailable");
+        if(args[0]=="size-client") {
+          int width=int.Parse(args[3]),height=int.Parse(args[4]);
+          if(width<320||width>8192||height<240||height>8192)throw new Exception("Invalid synthetic client size");
+          // Keep the current frame, position, activation and stacking order.
+          if(!SetWindowPos(owned,IntPtr.Zero,0,0,width+outer.Right-outer.Left-client.Right,
+            height+outer.Bottom-outer.Top-client.Bottom,0x16))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+          Print(new{resized=true});return 0;
+        }
         Print(new{x=outer.Left,y=outer.Top,width=outer.Right-outer.Left,height=outer.Bottom-outer.Top,clientX=origin.X,clientY=origin.Y,clientWidth=client.Right-client.Left,clientHeight=client.Bottom-client.Top});return 0;
       }
       if(args[0]=="pointer-owned"||args[0]=="down-owned"||args[0]=="check-owned") {

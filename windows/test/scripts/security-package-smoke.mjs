@@ -10,14 +10,13 @@ import {
   spawnTestProcess,
   electron,
 } from '../../../shared/test/scripts/test-workspace.mjs';
-import fuses from '@electron/fuses';
+import { getCurrentFuseWire, FuseV1Options } from '@electron/fuses';
 import { prepareVcRuntime } from '../../scripts/vc-runtime.mjs';
 import { checkPackagedRenderer } from './packaged-renderer-check.mjs';
 import { sileroModel, sileroLicense, validSileroAsset } from '../../../shared/scripts/silero-assets.mjs';
 
 const require = createRequire(import.meta.url);
 assert.ok(process.argv.slice(2).every((argument) => argument === '--with-screenshot-worker'));
-const { getCurrentFuseWire, FuseV1Options } = fuses;
 const output = path.join(testRoot, 'platform-layout-security');
 const child = spawnTestProcess(
   process.execPath,
@@ -151,14 +150,22 @@ for (const dependency of [
     dependency,
   );
 for (const [name, version] of [
-  ['@github/copilot-sdk', '1.0.21'],
-  ['@github/copilot-sdk-win32-x64', '1.0.21'],
-  ['@openai/codex', '0.171.0'],
-  ['@openai/codex-win32-x64', '0.171.0-win32-x64'],
-  ['zod', '4.6.6'],
+  ['@github/copilot-sdk', '1.0.28'],
+  ['@github/copilot-sdk-win32-x64', '1.0.28'],
+  ['@openai/codex', '0.172.0'],
+  ['@openai/codex-win32-x64', '0.172.0-win32-x64'],
+  ['zod', '4.6.7'],
   ['word-extractor', '1.0.4'],
-  ['chardet', '2.1.1'],
-  ['ws', '8.22.2'],
+  ['chardet', '2.2.0'],
+  ['ws', '8.23.1'],
+  ['sharp', '0.35.6'],
+  ['@lancedb/lancedb', '0.42.1'],
+  ['sherpa-onnx-node', '2.0.3'],
+  ['sherpa-onnx-win-x64', '2.0.3'],
+  ['@huggingface/transformers', '4.3.2'],
+  ['onnxruntime-node', '1.30.0'],
+  ['onnxruntime-common', '1.30.0'],
+  ['electron-updater', '6.8.11'],
 ])
   assert.equal(
     JSON.parse(asar.extractFile(archive, path.normalize('node_modules/' + name + '/package.json')))
@@ -175,6 +182,7 @@ for (const file of [
     'dpapi.node',
     'msal-node-runtime.node',
     'msalruntime.dll',
+    'OneAuthInterop.dll',
   ].map((file) => 'node_modules/@github/copilot-sdk-win32-x64/prebuilds/win32-x64/' + file),
   'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
   ...['dist/webrtcaec3-0.3.0.js', 'dist/webrtcaec3-0.3.0.wasm', 'license.js'].map(
@@ -183,10 +191,12 @@ for (const file of [
 ])
   assert.ok(entries.includes(file), file);
 const nativeFiles = entries.filter((entry) =>
-  /^node_modules\/(?:@github\/copilot-sdk-win32-x64|@openai\/codex-win32-x64)\/.*\.(?:exe|node|dll)$/.test(
+  /^node_modules\/(?:@github\/copilot-sdk-win32-x64|@openai\/codex-win32-x64|@img\/sharp-win32-x64|sherpa-onnx-win-x64|onnxruntime-node|@lancedb\/lancedb-win32-x64-msvc)\/.*\.(?:exe|node|dll)$/.test(
     entry,
   ),
 );
+for (const name of ['@img/sharp-win32-x64', 'sherpa-onnx-win-x64'])
+  assert.ok(nativeFiles.some(file => file.startsWith('node_modules/' + name + '/') && file.endsWith('.node')), name);
 const bindings = entries.filter((entry) =>
   /(?:^|\/)node_modules\/(?:@lancedb\/lancedb-win32-x64-msvc\/lancedb\.win32-x64-msvc|onnxruntime-node\/bin\/napi-v\d+\/win32\/x64\/onnxruntime_binding)\.node$/.test(
     entry,

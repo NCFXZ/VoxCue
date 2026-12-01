@@ -14,10 +14,10 @@ export async function checkPackagedRenderer(archive) {
   for (const chunk of Object.values(manifest)) {
     for (const file of [chunk.file, ...(chunk.css ?? []), ...(chunk.assets ?? [])])
       expected.add(file);
-    // Vite emits module workers beside their importer without a manifest entry.
+    // Verify the worker URL emitted inside the actual importing module.
     if (chunk.file.endsWith('.js')) {
       const code = await readFile(path.join('dist', chunk.file), 'utf8');
-      for (const [, worker] of code.matchAll(/\bnew URL\(\s*["'](?:\.\/)?(cloudRecordJson\.worker-[\w-]+\.js)["']\s*,\s*import\.meta\.url\s*\)/g))
+      for (const [, worker] of code.matchAll(/\bnew URL\(\s*["'\x60](?:\.\/)?(cloudRecordJson\.worker-[\w-]+\.js)["'\x60]\s*,\s*import\.meta\.url\s*\)/g))
         cloudWorkers.add(path.posix.join(path.posix.dirname(chunk.file), worker));
     }
     if (chunk.isEntry && chunk.src?.endsWith('.html')) {

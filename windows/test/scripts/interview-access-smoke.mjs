@@ -1,4 +1,5 @@
 import { evaluateHistory } from '../../../shared/test/scripts/stored-history-fixture.mjs';
+import { waitForAsync } from '../../../shared/test/scripts/wait-for-async.mjs';
 import { closeUiApp, connectUiAccount, openModelMenu } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 
 async function checkWaveMotion(wave, reduced = false) {
-  const frames = await wave.evaluate(async node => {
+  const frames = await wave.evaluate(async (node, reducedMotion) => {
     const sample = () => [...node.querySelectorAll('rect')].map(bar => {
       const style = getComputedStyle(bar);
       const { x, width, height } = bar.getBBox();
@@ -16,9 +17,16 @@ async function checkWaveMotion(wave, reduced = false) {
       };
     });
     const first = sample();
-    await new Promise(resolve => setTimeout(resolve, 100));
-    return [first, sample()];
-  });
+    // A newly shown native window can present the same SVG frame across two timer ticks.
+    const deadline = performance.now() + 500;
+    let next;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      next = sample();
+    } while (!reducedMotion && performance.now() < deadline &&
+      next.every((bar, index) => bar.height === first[index].height));
+    return [first, next];
+  }, reduced);
   for (const frame of frames) {
     assert.equal(frame.length, 5);
     assert.ok(frame.every(({ width, height, radius }) => width === 2 && height + 0.01 >= width && radius === width / 2),
@@ -359,6 +367,9 @@ try {
     dialog.getByRole('button', { name: '确认开始', exact: true }).click(),
   ]);
   await floating.getByRole('button', { name: '结束面试', exact: true }).waitFor();
+  await waitForAsync(floating, async () =>
+    (await window.desktop.interviewState()).visible && document.visibilityState === 'visible',
+  );
   await floating.emulateMedia({ reducedMotion: 'no-preference' });
   await app.evaluate(() => globalThis.audioActivity('system', 0.2));
   await checkWaveMotion(floating.locator('.interview-ready-badge .interview-readiness-level[data-active="true"]'));

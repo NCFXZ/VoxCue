@@ -15,13 +15,15 @@ const output = path.resolve(testOutput ?? 'release/store');
 let testOwner;
 if (testArgument) {
   testOwner = path.dirname(output);
+  const temporary = await realpath(os.tmpdir());
+  const canonicalOwner = path.join(temporary, path.basename(testOwner));
   if (!testOutput || path.basename(output) !== 'platform-layout-store-package' ||
-      path.dirname(testOwner) !== await realpath(os.tmpdir()) ||
+      path.relative(temporary, path.dirname(testOwner)) !== '' ||
       !path.basename(testOwner).startsWith('voxcue-test-run-') ||
-      (await lstat(testOwner)).isSymbolicLink() || await realpath(testOwner) !== testOwner)
+      (await lstat(testOwner)).isSymbolicLink() || await realpath(testOwner) !== canonicalOwner)
     throw Error('Unsafe Store verification output');
   const marker = path.join(testOwner, '.voxcue-test-owner.json');
-  if (!(await lstat(marker)).isFile() || await realpath(marker) !== marker)
+  if (!(await lstat(marker)).isFile() || await realpath(marker) !== path.join(canonicalOwner, path.basename(marker)))
     throw Error('Invalid Store verification owner marker');
   const owner = JSON.parse(await readFile(marker, 'utf8'));
   if (owner.kind !== 'voxcue-test-run-' || !Number.isSafeInteger(owner.pid) || owner.pid <= 0)
