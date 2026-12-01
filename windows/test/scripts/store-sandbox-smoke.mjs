@@ -1242,7 +1242,8 @@ try {
   const tools = path.join(input, 'tools');
   await mkdir(tools);
   if (speechSoak) await copyFile(probe, path.join(tools, 'WindowProbe.exe'));
-  const node = path.join(platformRoot, '.tools/node-v24.23.0-win-x64/node.exe');
+  assert.equal(process.versions.node, '24.23.0', 'Run with the fixed global Node version');
+  const node = process.execPath;
   const verifiedTools = [[node, 'OpenJS Foundation']];
   let kit;
   if (!copilotVault && !nsisTask) {

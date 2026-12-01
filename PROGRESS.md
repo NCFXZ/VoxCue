@@ -5,6 +5,7 @@
 - macOS arm64 正式版 `v1.5.3`（`71bc39f`）从 Windows 正式标签 `v1.5.2`（`5fd7b58`）对齐共享功能。Windows 手测双击 [Start-VoxCue.cmd](windows/Start-VoxCue.cmd)，它核对本机应用和 Electron 版本后打开已构建的桌面端。Mac 手测入口为 `macos/VoxCue.app`。应用版本取自 `shared/package.json`，两端发行渠道使用同一份[中英文更新说明](shared/docs/1.5.3_UPDATE.md)。
 - 构建使用 Node 24.23.0、pnpm 12.25.1，桌面宿主为 Electron 45.5.0。Codex CLI 使用 0.172.0。Copilot SDK 固定在支持公开 JSON-RPC 编码器及大附件取消的 1.0.28。各平台各自生成并安装冻结依赖。[依赖与验收入口](shared/test/README.md) · [Mac 构建准备](macos/docs/MACOS_PORT.md)
 - Windows 安装和封包共用 `.cache/electron` 的 SDK 缓存。Codex 与 Copilot 从 ASAR 的物理解包目录启动，Windows 超长路径使用系统支持的扩展路径。[安装入口](windows/scripts/install-electron.cjs) · [包内安全与运行时验收](windows/test/scripts/security-package-smoke.mjs)
+- Windows 开发工具使用当前用户全局环境，固定 Node 24.23.0、pnpm 12.25.1 和 Rust/Cargo 1.90.0 GNU，并加入用户 PATH；对应局部工具副本已移除。原生 CPU 助手通过 rustup 选择 `1.90.0-x86_64-pc-windows-gnu`，缺件时给出安装命令；Electron、冻结依赖及其缓存沿用原位置。安装包客机验收复用启动该脚本的固定版本 Node，并继续核对官方签名。[原生构建入口](windows/scripts/build-audio.mjs) · [启动回归](shared/test/scripts/login-entry-smoke.mjs)
 
 ## 本轮实现与验证入口
 
