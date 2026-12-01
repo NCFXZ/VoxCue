@@ -4,6 +4,15 @@ import { execFileSync } from 'node:child_process';
 import workspace from '../../scripts/workspace.mjs';
 import { testRoot } from './test-workspace.mjs';
 import { waitForAsync } from './wait-for-async.mjs';
+export async function sizeUiWindow(win, page, width, height) {
+  if (process.platform === 'win32') {
+    const { sizeOwnedClient } = await import(
+      pathToFileURL(path.join(workspace.platformRoot, 'test/scripts/window-probe.mjs')).href
+    );
+    return sizeOwnedClient(win, page, width, height);
+  }
+  await win.evaluate((window, size) => window.setSize(...size), [width, height]);
+}
 export async function focusUiWindow(app, page) {
   if (process.platform === 'win32') {
     const { focusOwnedWindow } = await import(

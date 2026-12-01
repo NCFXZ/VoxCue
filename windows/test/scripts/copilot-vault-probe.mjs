@@ -89,11 +89,11 @@ async function main() {
       workingDirectory: directory,
       env,
       useLoggedInUser: true,
-      enableRemoteSessions: false,
       logLevel: 'none',
     });
     clients.add(client);
     await client.start();
+    assert.equal((await client.rpc.sessions.getRemoteControlStatus()).status.state, 'off');
     return client;
   }
   async function stop(client) {

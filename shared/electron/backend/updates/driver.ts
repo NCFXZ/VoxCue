@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, type BigIntStats } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, type BigIntStats } from 'node:fs';
 import { lstat, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import type { UpdateDriver } from './service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../contracts/telemetryOperations';
 import { compareVersions, releaseTarget } from './releases';
 import type { AppUpdater } from 'electron-updater';
-import type { DownloadExecutorTask } from 'electron-updater/out/AppUpdater';
+import type { DownloadExecutorTask, DownloadExecutorResult } from 'electron-updater/out/AppUpdater';
 import type { DownloadedUpdateHelper } from 'electron-updater/out/DownloadedUpdateHelper';
 import { fetchPlatformUpdate, platformReleaseProvider, type ReleaseFetch } from './provider';
 import {
@@ -30,7 +30,7 @@ interface DriverOptions {
 interface StockCacheAccess {
   readonly installerPath: string | null;
   differentialDownloadInstaller?: (...args: any[]) => Promise<boolean>;
-  executeDownload(options: DownloadExecutorTask): Promise<string[]>;
+  executeDownload(options: DownloadExecutorTask): Promise<DownloadExecutorResult>;
   getOrCreateDownloadHelper(): Promise<{
     cacheDir: string;
     cacheDirForPendingUpdate: string;
@@ -46,6 +46,7 @@ interface StockCacheAccess {
 interface VerifiedInstaller {
   file: string;
   identity: string;
+  fileId: string | undefined;
 }
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const partialIdentity = (stat: BigIntStats) =>
@@ -77,6 +78,7 @@ export function configurePlatformUpdates(
   const cache = options.cacheDirectory
     ? new UpdateCache(options.cacheDirectory, target, validate)
     : undefined;
+  const guardedWindows = target === 'windows-x64' && !!cache;
   let selected: PlatformUpdateInfo | undefined;
   let localComplete: PlatformUpdateInfo | undefined;
   let checkedInstaller: VerifiedInstaller | false = false;
@@ -193,7 +195,7 @@ export function configurePlatformUpdates(
       if (!after?.isFile() || installerIdentity(file, info, after) !== observed) throw Error('Offline update cache changed');
     }
     signal?.throwIfAborted();
-    return { file, identity: observed };
+    return { file, identity: observed, fileId: partialIdentity(stat) };
   }
   async function collectInstalledFiles() {
     if (!cache || !cache.ownedInstallers().length || target !== 'windows-x64') return;
@@ -251,6 +253,7 @@ export function configurePlatformUpdates(
     const binary = info.selectedRelease.binary.name;
     const execute = native.executeDownload;
     const clean = helper.cleanCacheDirForPendingUpdate;
+    let reused = offline;
     // Stock writes these working files even on certain cache hits. Never let
     // a link in an updater-owned slot redirect a write to someone else's file.
     for (const file of [path.join(helper.cacheDir, 'current.blockmap'),
@@ -267,23 +270,11 @@ export function configurePlatformUpdates(
     // discard unrelated installers, blockmaps and user files on any failure.
     helper.cleanCacheDirForPendingUpdate = async () => {};
     native.executeDownload = async function (options) {
-      let slot: string | undefined;
       const verified = await complete(info, signal, true, offline);
       if (!verified && offline) throw Error('Offline update cache changed');
-      if (!verified) {
-        // Stock may unlink either destination. Keep an occupied legacy or
-        // user path intact and let the native cache metadata name the new slot.
-        for (const name of [binary, 'temp-' + binary]) {
-          try {
-            await lstat(path.join(pending, name));
-          } catch (error) {
-            if (absent(error)) continue;
-            throw error;
-          }
-          slot = randomUUID().replaceAll('-', '');
-          break;
-        }
-      }
+      // Stock renames and unlinks by path. A fresh transfer gets its own slot
+      // even when the public filename is still free at the start of the request.
+      const slot = verified ? undefined : randomUUID().replaceAll('-', '');
       const name = stockName(binary, slot);
       let fileInfo = options.fileInfo;
       if (slot) {
@@ -300,6 +291,7 @@ export function configurePlatformUpdates(
         // authenticated local path; stock done(false) restores its native state.
         const hit = await complete(info, signal, true, verified);
         if (!hit || hit.identity !== verified.identity) throw Error('Offline update cache changed');
+        reused = hit;
         reportMethod?.('cached');
         return hit.file;
       };
@@ -327,7 +319,12 @@ export function configurePlatformUpdates(
       }
     };
     try {
-      return await run();
+      const result = await run();
+      const final = await complete(info, signal, true, reused);
+      if (!final || final.file !== native.installerPath ||
+          (reused ? reused.identity !== final.identity : !final.fileId || final.fileId !== cache.partialIdentity()?.identity))
+        throw Error('Authenticated update is unavailable or changed after downloading');
+      return result;
     } finally {
       native.executeDownload = execute;
       helper.cleanCacheDirForPendingUpdate = clean;
@@ -339,9 +336,8 @@ export function configurePlatformUpdates(
       if (!journal) return;
       if (await complete(journal)) await cache!.clearJournal(true);
       else await clearIncomplete(journal, true);
-    })().catch(error => {
+    })().finally(() => {
       recovering = undefined;
-      throw error;
     });
     return recovering;
   }
@@ -382,33 +378,46 @@ export function configurePlatformUpdates(
     reportMethod?: (method: UpdateDownloadMethod) => void,
   ) {
     signal.throwIfAborted();
-    const { CancellationToken } = createRequire(require.resolve('electron-updater/package.json'))(
+    const { CancellationToken, CURRENT_APP_INSTALLER_FILE_NAME } = createRequire(require.resolve('electron-updater/package.json'))(
       'builder-util-runtime',
     ) as typeof import('builder-util-runtime');
     const cancellation = new CancellationToken();
     const abort = () => cancellation.cancel();
     signal.addEventListener('abort', abort, { once: true });
-    const observe = target === 'windows-x64' && !offline && reportMethod;
-    const executor = offline || observe ? native.httpExecutor : undefined;
+    const windowsTransfer = target === 'windows-x64' && !offline;
+    const executor = offline || windowsTransfer ? native.httpExecutor : undefined;
     const download = executor?.download,
       buffer = executor?.downloadToBuffer;
-    const differential = observe && native.differentialDownloadInstaller;
+    const differential = windowsTransfer && native.differentialDownloadInstaller;
     let attemptedDelta = false;
     if (offline && executor) {
       // Never fall through to network if a complete cache changes while restoring.
       executor.download = executor.downloadToBuffer = async () => {
         throw Error('Offline update cache changed');
       };
-    } else if (observe && executor && differential) {
-      // Observe the pinned NSIS downloader at its actual transfer boundaries.
-      // The fallback counts only once NSIS starts the full installer transfer.
-      native.differentialDownloadInstaller = function (...args) {
-        attemptedDelta = true;
-        observe('delta');
+    } else if (executor && differential) {
+      native.differentialDownloadInstaller = async function (...args) {
+        const helper = await native.getOrCreateDownloadHelper();
+        const baseline = path.join(helper.cacheDir, CURRENT_APP_INSTALLER_FILE_NAME);
+        try {
+          const stat = await lstat(baseline);
+          if (!stat.isFile() || stat.size === 0) return true;
+          const handle = await open(baseline, 'r');
+          await handle.close();
+        } catch (error) {
+          if (['ENOENT', 'EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) return true;
+          throw error;
+        }
+        signal.throwIfAborted();
         return differential.apply(this, args);
       };
+      executor.downloadToBuffer = function (...args) {
+        if (!attemptedDelta) reportMethod?.('delta');
+        attemptedDelta = true;
+        return buffer!.apply(this, args);
+      };
       executor.download = function (...args) {
-        observe(attemptedDelta ? 'full_fallback' : 'full');
+        reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
         return download!.apply(this, args);
       };
     }
@@ -454,11 +463,11 @@ export function configurePlatformUpdates(
       updater.allowPrerelease = value;
     },
     on(event, listener) {
-      if (event === 'download-invalidated') cacheEvents.on(event, listener);
+      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded')) cacheEvents.on(event, listener);
       else updater.on(event, listener);
     },
     removeListener(event, listener) {
-      if (event === 'download-invalidated') cacheEvents.removeListener(event, listener);
+      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded')) cacheEvents.removeListener(event, listener);
       else updater.removeListener(event, listener);
     },
     checkForUpdates(force = false) {
@@ -508,6 +517,8 @@ export function configurePlatformUpdates(
         try {
           const result = await guardedDownload(info!, combined, false, reportMethod);
           if (cache) await cache.clearJournal(true);
+          combined.throwIfAborted();
+          if (guardedWindows) cacheEvents.emit('update-downloaded', info);
           return result;
         } catch (error) {
           if (cache) {
@@ -551,7 +562,8 @@ export function configurePlatformUpdates(
         try {
           const info = selected ?? cache?.info();
           const verified = info && await complete(info, lifetime.signal, true);
-          if (!verified || (target === 'windows-x64' && native.installerPath !== verified.file))
+          if (!verified || (target === 'windows-x64' && (native.installerPath !== verified.file ||
+              installerIdentity(verified.file, info!, lstatSync(verified.file, { bigint: true })) !== verified.identity)))
             throw Error('Authenticated update is unavailable or changed before installation');
         } catch (error) {
           if (target === 'windows-x64' && !disposed) cacheEvents.emit('download-invalidated');

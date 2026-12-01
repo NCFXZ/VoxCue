@@ -1,5 +1,13 @@
 # VoxCue 本地实时语音实施与验收
 
+## Windows 1.5.3 短语气词识别限制
+
+本地 Paraformer 和 Qwen 对孤立或拉长的「嗯」「啊」「呃」会出现漏识或误识，结果受声线影响。例如同一段合成的「嗯」，可能没有文字，也可能被识别为「文」。开启「静音后自动提交完整问题」时，如果终稿成了普通文字，面试窗口可能自动发送一次请求。Paraformer 还可能将很短的「然后呢」识别为「然后」。需要逐条核对时，可在面试窗口关闭该开关，查看转写、编辑问题后手动发送。
+
+复核使用 Windows 文件语音合成，沿用固定模型和参数。正向过滤用例须先得到非空的自然静音终稿，再检查自动和手动发送。没有终稿、误识后自动发送，都保留为未满足预期的用例。复验入口见[面试文件音频专项](../test/scripts/interview-real-audio-smoke.mjs)。
+
+同一批十个 WAV 分别送入 1.5.2 与 1.5.3 商店包中的实际语音 Worker。对每个模型，两版的语音活动判定、临时及最终文本、音频时间戳与逐帧确认均一致。Huihui 声线下，Paraformer 的七组、Qwen 的四组未达到短语识别或自动提问预期。这个结论只覆盖上述固定文件输入。
+
 > 2026-10-17 测试保留规则已更新：全部既有测试产物按用户授权清理；下文旧 test/results/test-results 路径仅为历史运行记录，不作为当前可用交付物。当前验证见根 PROGRESS.md。
 
 ## 最新交互更新（2026-10-13 10:30）
@@ -20,8 +28,8 @@
 
 | 项目                 | 实际选择                                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Electron / 内嵌 Node | 38.8.6 / 22.22.0，Windows x64                                                                                         |
-| sherpa 官方 N-API    | sherpa-onnx-node / sherpa-onnx-win-x64 **1.13.8**，Apache-2.0，锁文件固定                                             |
+| Electron / 内嵌 Node | 45.5.0 / 24.22.3，Windows x64                                                                                         |
+| sherpa 官方 N-API    | sherpa-onnx-node / sherpa-onnx-win-x64 **2.0.3**，Apache-2.0，锁文件固定                                              |
 | ASR                  | streaming-paraformer-bilingual-zh-en INT8，官方维护者 revision `8e40c43232a1c5c66c82111efc5820d3accca11b`，Apache-2.0 |
 | Encoder              | 165462184 bytes，SHA256 `81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a`                            |
 | Decoder              | 71664561 bytes，SHA256 `f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f`                             |

@@ -711,11 +711,11 @@ export const uiMessages: Readonly<Record<string, string>> = {
     'Speech recognition process error. Check the model and restart.',
   '语音识别进程异常，请重新开始。': 'Speech recognition process error. Restart the interview.',
   '语音识别进程异常，尾段无法处理，请重新开始。':
-    'Speech recognition stopped before it could process the final audio. Restart the interview.',
+    'Speech recognition could not process the final audio segment. Restart the interview.',
   '语音识别进程在初始化完成前已退出，请重新开始。':
     'Speech recognition exited before initialization finished. Restart the interview.',
   '语音识别进程在尾段处理完成前退出，请重新开始。':
-    'Speech recognition exited before processing the final audio. Restart the interview.',
+    'Speech recognition stopped before it finished processing the final audio segment. Restart the interview.',
   '语音识别进程已退出，采集已停止。': 'Speech recognition exited. Audio capture stopped.',
   '系统音频发生短暂间断，转写已继续；不完整片段不会自动用于回答。':
     'System audio was briefly interrupted. Transcription has resumed. Incomplete segments will not trigger automatic answers.',

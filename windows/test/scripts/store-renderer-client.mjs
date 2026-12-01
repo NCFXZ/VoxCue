@@ -170,6 +170,7 @@ async function checkPersistence(main) {
   };
   const isolatedProfile = hasIsolatedProfile(config.version);
   const modernSource = hasIsolatedProfile(config.sourceVersion ?? config.version);
+  const upgradeFrom152 = config.sourceVersion === '1.5.2';
   const originalText = 'Synthetic Sandbox original: 中文与 English remain intact.';
   const bytes = Array.from(
     Buffer.from(`${originalText}\nFixture reference ${config.nonce}.\n`),
@@ -184,7 +185,7 @@ async function checkPersistence(main) {
     },
     history: [
       {
-        id: 'sandbox-persistence-record',
+        id: upgradeFrom152 ? config.nonce : 'sandbox-persistence-record',
         title: 'Sandbox persistence record',
         titleStatus: 'ready',
         titleSource: 'manual',
@@ -259,6 +260,38 @@ async function checkPersistence(main) {
         ),
       label,
     );
+  const fill = async (selector, text) => {
+    await poll(() => call(selector => {
+      const field = document.querySelector(selector);
+      if (!field?.getClientRects().length || field.disabled || field.readOnly ||
+          field.closest('[hidden],[inert]')) return false;
+      field.focus();
+      field.select();
+      return document.activeElement === field;
+    }, selector), 'editable ' + selector);
+    await main.send('Input.insertText', { text });
+  };
+  const attachmentName = 'pending-' + config.nonce + '.txt';
+  const attachmentText = 'Pending preserved attachment ' + config.nonce;
+  const draft = 'Unsent upgrade draft ' + config.nonce;
+  async function checkPendingDraft() {
+    await poll(() => call(async ({ attachmentName, attachmentText, draft }) => {
+      if (document.querySelector('textarea[aria-label="聊天消息"]')?.value !== draft) return false;
+      const card = [...document.querySelectorAll('.chat-attachment')]
+        .find(item => item.textContent.includes(attachmentName));
+      const id = card?.getAttribute('data-motion-revision');
+      if (!id) return false;
+      const read = request => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const db = await read(indexedDB.open('voxcue-preparation-chats'));
+      try {
+        const file = await read(db.transaction('files').objectStore('files').get(id));
+        return file?.blob instanceof Blob && await file.blob.text() === attachmentText;
+      } finally { db.close(); }
+    }, { attachmentName, attachmentText, draft }), 'pending draft and original attachment bytes');
+  }
   if (config.phase !== 'verify') {
     await click('button.user-button', 'settings user menu');
     await click('.user-menu [role="menuitem"]', 'open settings', ['设置', 'Settings']);
@@ -272,6 +305,42 @@ async function checkPersistence(main) {
       'theme selected and persisted through the settings UI');
     await click('.settings-sidebar .dialog-close-button', 'close settings');
     await poll(() => main.evaluate('!document.querySelector(".settings-dialog[open]")'), 'closed settings');
+    if (upgradeFrom152) {
+      await click('button[aria-label="个人信息"]', 'open old profile editor');
+      await fill('#personal-info-form input', expected.profile.name);
+      await click('button[form="personal-info-form"]:enabled', 'save old profile name');
+      for (const [label, text] of [
+        ['简历摘要', expected.profile.background],
+        ['职位描述摘要', expected.profile.jobDescription],
+      ]) {
+        const section = '#personal-info-panel details[aria-label="' + label + '"]';
+        if (!await call(selector => document.querySelector(selector)?.open, section))
+          await click(section + ' > summary', 'expand ' + label);
+        await call(async selector => {
+          const node = document.querySelector(selector);
+          node.getBoundingClientRect();
+          await Promise.allSettled(node.getAnimations({ subtree: true })
+            .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+            .map(animation => animation.finished));
+        }, section);
+        await click(section + ' button[aria-label="编辑"]:enabled', 'edit ' + label);
+        await fill('dialog[open] textarea[aria-label="内容"]', text);
+        await click('dialog[open] button[type="submit"]:enabled', 'save ' + label, '保存');
+        await poll(() => call(({ section, text }) =>
+          document.querySelector(section + ' .profile-summary')?.textContent.includes(text),
+          { section, text }), 'saved ' + label);
+      }
+      await click('button[aria-label="个人信息"]', 'close old profile editor');
+      await fill('textarea[aria-label="聊天消息"]', draft);
+      await call(({ attachmentName, attachmentText }) => {
+        const input = document.querySelector('input[aria-label="添加聊天文件"]:enabled');
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([attachmentText], attachmentName, { type: 'text/plain' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }, { attachmentName, attachmentText });
+      await checkPendingDraft();
+    }
   }
   async function checkIndex() {
     assert.ok(['seed', 'verify'].includes(config.phase));
@@ -353,7 +422,7 @@ async function checkPersistence(main) {
   const seededBindings =
     config.phase === 'verify'
       ? config.bindings
-      : await call(async ({ seed, modernSource }) => {
+      : await call(async ({ seed, modernSource, upgradeFrom152 }) => {
           const db = await new Promise((resolve, reject) => {
             const request = indexedDB.open('copilot-local-documents');
             request.onupgradeneeded = () => {
@@ -380,7 +449,8 @@ async function checkPersistence(main) {
           } finally {
             db.close();
           }
-          localStorage.setItem('copilot-personal-info-v1', JSON.stringify(seed.profile));
+          if (!upgradeFrom152)
+            localStorage.setItem('copilot-personal-info-v1', JSON.stringify(seed.profile));
           localStorage.setItem('copilot-interview-history-v1', JSON.stringify(seed.history));
           const result = await window.desktop.shortcutSettings({
             op: 'set',
@@ -398,7 +468,7 @@ async function checkPersistence(main) {
           if (help.state.bindings['toggle-shortcut-help'] !== 'Control+Alt+U' || help.state.error)
             throw Error('Synthetic shortcut help binding was rejected');
           return help.state.bindings;
-        }, { seed: expected, modernSource });
+        }, { seed: expected, modernSource, upgradeFrom152 });
   // The four supported pre-1.3 packages have the same nine actions. The seed
   // can also customize the help shortcut in 1.3 and later.
   const legacyBindings = {
@@ -479,6 +549,7 @@ async function checkPersistence(main) {
       return false;
     }
   }, 'reloaded persisted application');
+  if (upgradeFrom152) await checkPendingDraft();
   assert.deepEqual(await snapshot(), { ...expected, bindings });
   assert.deepEqual(
     await main.evaluate(`({ dark:document.documentElement.classList.contains('dark'),
@@ -528,6 +599,12 @@ async function checkPersistence(main) {
       ),
     'persisted transcript UI',
   );
+  if (upgradeFrom152) {
+    const clips = await call(recordId => window.desktop.recordings({ op: 'list', recordId }), config.nonce);
+    assert.equal(clips.length, 1);
+    assert.equal(clips[0].durationMs, 500);
+    assert.match(clips[0].url, /^voxcue-recording:\/\/local\//);
+  }
   await click('button[aria-label="查看回答：Sandbox persisted question"]', 'persisted answer');
   await poll(
     () =>
@@ -612,10 +689,12 @@ async function inspect() {
     const previous = config.phase === 'seed';
     update = await poll(async () => {
       const state = await main.evaluate('window.desktop.updates({op:"status"})');
-      if (state.phase === 'error') throw Error('Installed updater rejected the signed release');
-      return state.lastCheckedAt !== null && state.phase !== 'checking' ? state : undefined;
+      if (state.error) throw Error('Installed updater rejected the signed release');
+      return state.lastCheckedAt !== null && !['checking', 'downloading'].includes(state.phase)
+        ? state : undefined;
     }, 'installed updater consuming signed metadata');
     assert.equal(update.autoDownload, false);
+    assert.equal(update.lastCheckedAt, config.offerCheckedAt);
     assert.equal(update.phase, previous ? 'available' : 'idle');
     assert.equal(update.availableVersion, previous ? config.offeredVersion : null);
   }

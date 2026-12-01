@@ -6,6 +6,7 @@ import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
+import { waitForAsync } from './wait-for-async.mjs';
 import { opening, ending, longMarkdown } from '../fixtures/long-markdown.mjs';
 const fixture = path.join(testRoot, 'motion-entry.cjs');
 await writeFile(
@@ -82,6 +83,11 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.locator('.floating-brand').waitFor();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // The DOM can be ready before the native window is shown. Hidden windows
+  // intentionally skip panel animations, including a programmatic brand click.
+  await waitForAsync(page, async () =>
+    (await window.desktop.interviewState()).visible && document.visibilityState === 'visible',
+  );
   await click(page.getByRole('button', { name: '静音后自动提交完整问题', exact: true }));
   // Drain the port fixture's delayed opening segment before Playwright's
   // select-all/insert-text sequence establishes the manual draft.
@@ -508,7 +514,7 @@ try {
     globalThis.motionIpcFailure = 'late';
   });
   await click(toggle);
-  await page.waitForFunction(
+  await waitForAsync(page,
     async () => !(await window.desktop.interviewState()).transcriptVisible,
   );
   await app.evaluate(async () => {
@@ -546,14 +552,32 @@ try {
   );
   await click(toggle);
   await idle();
+  await page.waitForFunction(() => document.querySelector('.floating-transcript').hidden);
   await seed(21, 2);
   await page.locator('.transcript-item').nth(21).waitFor({ state: 'attached' });
   await click(toggle);
   await idle();
-  assert.ok(
-    await scroller.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight <= 1),
-    'A bottom-following transcript resumes at the bottom after hidden live updates',
-  );
+  await scroller.waitFor({ state: 'visible' });
+  // scrollHeight and clientHeight are rounded separately. Measure the actual
+  // limit once and restore the reader's position within the same frame.
+  const bottom = await scroller.evaluate(node => {
+    const top = node.scrollTop;
+    node.scrollTop = node.scrollHeight;
+    const limit = node.scrollTop;
+    node.scrollTop = top;
+    if (node.scrollTop !== top) throw Error('Failed to restore the measured transcript position');
+    return limit;
+  });
+  await page.waitForFunction(limit => {
+    const node = document.querySelector('.floating-transcript > .floating-scroll');
+    return node.clientHeight > 0 && node.dataset.followingLatest === 'true' &&
+      Math.abs(limit - node.scrollTop) <= 1;
+  }, bottom).catch(async cause => {
+    const scroll = await scroller.evaluate(node => ({
+      following: node.dataset.followingLatest, height: node.clientHeight, top: node.scrollTop, total: node.scrollHeight,
+    }));
+    throw Error('A bottom-following transcript must resume at the bottom: ' + JSON.stringify({ ...scroll, bottom }), { cause });
+  });
   await captureRequested(page, 'motion-restored');
   if ((await nativeState()).layout)
     assert.deepEqual(

@@ -3,6 +3,7 @@ import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { closeUiApp } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
+import { pointAtControl } from './assert-download-button.mjs';
 import { longMarkdown } from '../fixtures/long-markdown.mjs';
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -119,12 +120,14 @@ const app = await electron.launch({
   args: [await offlineElectronEntry(fixture)],
   env: { ...process.env, COPILOT_TEST_USER_DATA: profile, VITE_DEV_SERVER_URL: '' },
 });
-try {
+async function checkChatResponse() {
   const login = await app.firstWindow();
   await login.getByRole('heading', { name: '登录 VoxCue', exact: true }).waitFor();
   await login.waitForFunction(() => document.visibilityState === 'visible');
   const page = await enterPrimaryUiAccount(app, login);
   page.setDefaultTimeout(15000);
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR)
+    assert.equal(await page.evaluate(() => devicePixelRatio), Number(process.env.VOXCUE_TEST_SCALE_FACTOR));
   assert.equal(
     await page.evaluate(() => new Promise((resolve) => {
       const image = new Image();
@@ -520,7 +523,7 @@ try {
       ],
     ]) {
       await page.evaluate(() => document.activeElement?.blur());
-      await composer.hover();
+      await pointAtControl(app, composer);
       const theme = dark ? 'dark' : 'light';
       const normal = await stableLinkAppearance(link, { theme, kind, hovered: false });
       if (kind === 'ordinary')
@@ -530,7 +533,7 @@ try {
       await link.scrollIntoViewIfNeeded();
       await page.evaluate(() => new Promise((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await link.hover();
+      await pointAtControl(app, link);
       const hovered = await stableLinkAppearance(link, {
         theme,
         kind,
@@ -549,7 +552,7 @@ try {
       assert.equal(await link.getAttribute('title'), null);
       if (link === ordinaryLink)
         await captureRequested(link, 'chat-link-hover-' + (dark ? 'dark' : 'light'));
-      await composer.hover();
+      await pointAtControl(app, composer);
       await link.focus();
       await page.keyboard.press('Tab');
       await page.keyboard.press('Shift+Tab');
@@ -589,6 +592,10 @@ try {
       'Disabled controls and anchors without href stay noninteractive',
     );
     await captureRequested(page, 'chat-source-capsules-' + (dark ? 'dark' : 'light'));
+  }
+  if (process.argv.includes('--link-cursors-only')) {
+    console.log('PASS light and dark native pointer, keyboard focus and content cursors');
+    return;
   }
   if (process.argv.some((arg) => arg.startsWith('--screenshots='))) {
     const wasDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
@@ -786,6 +793,8 @@ try {
   await streamingAnswer.locator('.chat-answer').getByRole('link', { name: '实时来源 · docs.example.org' }).first().waitFor();
   await streamingAnswer.locator('.chat-source-group').getByText('docs.example.org', { exact: true }).waitFor();
   const answerBody = streamingAnswer.locator('.chat-answer');
+  // The icons load lazily. Bring the table's citation into view before verifying its image.
+  await citation.nth(1).scrollIntoViewIfNeeded();
   const readyIcons = answerBody.locator('.chat-source-icon[data-ready="true"] img');
   await readyIcons.nth(1).waitFor();
   const iconWatch = await answerBody.evaluateHandle(element => {
@@ -844,6 +853,9 @@ try {
   console.log(
     'PASS: compact tools, Markdown/code copy, effort, official account usage entry, preserved local ledger and light/dark typography, failure state, attachment proposal, reject/confirm. Test transport only; no production account used.',
   );
+}
+try {
+  await checkChatResponse();
 } catch (error) {
   const current = app.windows().at(-1);
   if (current && !current.isClosed()) {

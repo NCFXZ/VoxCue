@@ -38,6 +38,29 @@ export function probe(...args) {
 
 const quietInputMs = 450;
 
+// Electron rounds both ends of its DIP window rectangle at fractional scales.
+// Set the physical client size and verify the CSS viewport that actually lays out the page.
+export async function sizeOwnedClient(win, page, width, height) {
+  const { handle, pid, zoom } = await win.evaluate(w => ({
+    handle: w.getNativeWindowHandle().readBigUInt64LE().toString(), pid: process.pid,
+    zoom: w.webContents.getZoomFactor(),
+  }));
+  assert.equal(zoom, 1);
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR) assert.equal(dpr, Number(process.env.VOXCUE_TEST_SCALE_FACTOR));
+  let pixelsX = Math.round(width * dpr), pixelsY = Math.round(height * dpr);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    probe('size-client', handle, pid, pixelsX, pixelsY);
+    const viewport = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() =>
+      requestAnimationFrame(() => resolve([innerWidth, innerHeight])))));
+    if (viewport[0] === width && viewport[1] === height) return;
+    // At a fractional physical origin Chromium can enclose one extra logical pixel.
+    pixelsX += Math.sign(width - viewport[0]);
+    pixelsY += Math.sign(height - viewport[1]);
+  }
+  assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, height]);
+}
+
 async function waitForQuietMatrixCursor() {
   const deadline = performance.now() + 2500;
   let previous, stillSince;

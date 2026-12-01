@@ -22,6 +22,11 @@ const mirrorArgument = process.argv.find(arg => arg.startsWith('--mirror-base=')
 const mirror = mirrorArgument ? new URL(mirrorArgument) : undefined;
 if (mirror) assert.ok(mirror.protocol === 'https:' && !mirror.username && !mirror.password &&
   !mirror.search && !mirror.hash && mirror.pathname.endsWith('/'), 'Mirror base must be a public HTTPS directory');
+const mirrorCase = process.argv.find(arg => arg.startsWith('--mirror-case='))?.slice('--mirror-case='.length);
+if (mirrorCase !== undefined)
+  assert.ok(mirror && ['incremental', 'missing-old-blockmap'].includes(mirrorCase),
+    'A public mirror case requires --mirror-base and an expected download path');
+const mirrorSource = mirror?.origin === 'https://github.com' ? 'github' : 'cnb';
 async function hash(file) {
   const value = createHash('sha512');
   for await (const chunk of createReadStream(file)) value.update(chunk);
@@ -59,8 +64,29 @@ const allResults = [];
 async function proxyMirror(response, source, name, range) {
   const url = new URL(encodeURIComponent(source.candidate.tag) + '/' + encodeURIComponent(name), mirror);
   try {
-    const upstream = await fetch(url, { credentials: 'omit', headers: range ? { Range: range } : {},
+    const upstream = await fetch(url, { credentials: 'omit',
+      headers: { 'Accept-Encoding': 'identity', ...(range && { Range: range }) },
       signal: AbortSignal.timeout(300000) });
+    if (name === source.name + '.blockmap') {
+      if (mode === 'missing-old-blockmap' && source === from) {
+        counts.upstreamOldBlockmapStatus = upstream.status;
+        if (upstream.status === 404) counts.missingBlockmapVersion = source.metadata.version;
+      }
+      if (upstream.status === 200) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of upstream.body) {
+          size += chunk.length;
+          assert.ok(size <= source.map.length, 'Public blockmap is larger than the release artifact');
+          chunks.push(chunk);
+        }
+        const actual = Buffer.concat(chunks);
+        assert.ok(actual.equals(source.map), 'Public blockmap differs from the release artifact');
+        counts.blockmapBytes += actual.length;
+        response.writeHead(200, { 'Content-Length': actual.length }).end(actual);
+        return;
+      }
+    }
     if (range && upstream.status !== 206) {
       await upstream.body?.cancel();
       response.writeHead(416).end();
@@ -125,11 +151,14 @@ const server = createServer((request, response) => {
     else response.writeHead(200, { 'Content-Length': source.manifest.length }).end(source.manifest);
   } else if (match[2] === source.name + '.blockmap') {
     counts.blockmaps++;
-    if (mode === 'missing-blockmap' && source === to) response.writeHead(404).end();
-    else {
+    if (mirror) void proxyMirror(response, source, match[2]);
+    else if ((mode === 'missing-blockmap' && source === to) ||
+        (mode === 'missing-old-blockmap' && source === from)) {
+      counts.missingBlockmapVersion = source.metadata.version;
+      response.writeHead(404).end();
+    } else {
       counts.blockmapBytes += source.map.length;
-      if (mirror) void proxyMirror(response, source, match[2]);
-      else response.writeHead(200, { 'Content-Length': source.map.length }).end(source.map);
+      response.writeHead(200, { 'Content-Length': source.map.length }).end(source.map);
     }
   } else if (source === to && match[2] === to.name) {
     const range = request.headers.range;
@@ -253,13 +282,14 @@ try {
     }
   }, { root, port, version: from.metadata.version, publicKey, deadline: mirror ? 600000 : 60000 });
 
-  const cases = mirror ? [['cnb', 'incremental'], ['cnb', 'range-failure']] : [
-    ['github', 'incremental'], ...['incremental', 'missing-base', 'missing-blockmap', 'range-failure', 'corrupt-range'].map(mode => ['cnb', mode])];
+  const cases = mirror ? (mirrorCase ? [mirrorCase] : ['incremental', 'range-failure']).map(mode => [mirrorSource, mode]) : [
+    ['github', 'incremental'], ['github', 'missing-old-blockmap'],
+    ...['incremental', 'missing-base', 'missing-blockmap', 'missing-old-blockmap', 'range-failure', 'corrupt-range'].map(mode => ['cnb', mode])];
   for ([downloadSource, mode] of cases) {
     counts = { region: 0, releases: 0, manifests: 0, blockmaps: 0, blockmapBytes: 0,
       rangeRequests: 0, rangeBytes: 0, fullRequests: 0, fullBytes: 0 };
     injectedCorruption = false;
-    const directory = path.join(testRoot, downloadSource + '-' + mode);
+    const directory = path.join(testRoot, '更新 cache e\u0301', downloadSource + '-' + mode);
     await mkdir(path.join(directory, 'cache'), { recursive: true });
     if (mode !== 'missing-base') await copyFile(from.binary, path.join(directory, 'cache/installer.exe'));
     const preserved = !mirror && downloadSource === 'cnb' && mode === 'incremental'
@@ -278,12 +308,14 @@ try {
     assert.equal(result.differentialDisabled, false);
     assert.deepEqual(result.delivery.filter(event => event.stage === 'download'), [{
       type: 'update_delivery', stage: 'download', result: 'success',
-      method: mode === 'incremental' ? 'delta' : 'full_fallback', targetVersion: to.metadata.version,
+      method: mode === 'incremental' ? 'delta' : mode === 'missing-base' ? 'full' : 'full_fallback',
+      targetVersion: to.metadata.version,
     }]);
     assert.equal(counts.region, 1);
     assert.equal(counts.releases, 1);
     assert.equal(counts.manifests, 1);
-    assert.ok(counts.blockmaps > 0, 'Every case must attempt differential download');
+    if (mode === 'missing-base') assert.equal(counts.blockmaps, 0, 'No blockmaps without a usable installer baseline');
+    else assert.ok(counts.blockmaps > 0, 'A usable baseline starts a differential transfer');
     if (mode === 'incremental') {
       assert.equal(counts.rangeRequests, changed.length);
       assert.equal(counts.rangeBytes, changedBytes);
@@ -293,7 +325,12 @@ try {
     } else {
       assert.equal(counts.fullRequests, 1, 'Differential failure must retain exactly one full-download fallback');
       assert.equal(counts.fullBytes, to.size);
-      assert.ok(result.messages.some(message => message.includes('fallback to full download')), JSON.stringify(result.messages));
+      if (mode === 'missing-old-blockmap' || mode === 'missing-blockmap') {
+        assert.equal(counts.missingBlockmapVersion, mode === 'missing-old-blockmap' ? from.metadata.version : to.metadata.version);
+        if (mirror) assert.equal(counts.upstreamOldBlockmapStatus, 404, 'The public old blockmap must actually return HTTP 404');
+        assert.equal(counts.rangeRequests, 0, 'Missing blockmap must fall back before requesting binary ranges');
+      }
+      assert.equal(result.messages.some(message => message.includes('fallback to full download')), mode !== 'missing-base', JSON.stringify(result.messages));
       if (mode === 'range-failure') assert.ok(counts.rangeRequests > 0);
       if (mode === 'corrupt-range') {
         assert.equal(injectedCorruption, true);
@@ -304,9 +341,10 @@ try {
     allResults.push(summary);
     console.log(JSON.stringify(summary));
   }
+  const incremental = allResults.find(result => result.mode === 'incremental');
   console.log(JSON.stringify({ passed: true, from: from.metadata.version, to: to.metadata.version,
     mirrorBase: mirror?.href,
-    fullBytes: to.size, savedPercent: 100 * (1 - (allResults[0].rangeBytes + allResults[0].blockmapBytes) / to.size),
+    fullBytes: to.size, savedPercent: incremental && 100 * (1 - (incremental.rangeBytes + incremental.blockmapBytes) / to.size),
     productionAdapter: true, realNsisDownloader: true, results: allResults }));
 } finally {
   if (app) {

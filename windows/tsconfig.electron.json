@@ -1,11 +1,19 @@
 {
   "extends": "../shared/tsconfig.electron.json",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
+      "vscode-jsonrpc/node": [
+        "./node_modules/vscode-jsonrpc/lib/node/main.d.ts"
+      ],
+      "mammoth": [
+        "./node_modules/mammoth/lib/index.d.ts"
+      ],
+      "sharp": [
+        "./node_modules/sharp/dist/index.d.mts"
+      ],
       "*": [
-        "node_modules/@types/*",
-        "node_modules/*"
+        "./node_modules/@types/*",
+        "./node_modules/*"
       ]
     },
     "typeRoots": [

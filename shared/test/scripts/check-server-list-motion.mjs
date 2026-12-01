@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { captureRequested } from './capture-requested.mjs';
+import { sizeUiWindow } from './install-ui-account.mjs';
 
 // Install the observer before the real commit button is pressed. A reduced-
 // motion update may insert or remove the entire row between two driver calls.
@@ -165,11 +166,13 @@ async function checkRemovalLayout(app, page, row, capture = false) {
   const remove = row.locator('.ai-service-actions .confirm-delete');
   try {
     for (const size of ['default', 'minimum']) {
-      if (size === 'minimum') await win.evaluate((w, minimum) => w.setSize(...minimum), minimum);
+      const windows = process.platform === 'win32';
+      const expected = size === 'minimum' ? minimum : windows ? [1280, 800] : [original.width, original.height];
+      if (windows || size === 'minimum') await sizeUiWindow(win, page, ...expected);
       const native = await win.evaluate(w => ({ size: w.getSize(), content: w.getContentSize(), zoom: w.webContents.getZoomFactor() }));
       assert.equal(native.zoom, 1, 'Check the production page zoom');
-      const expected = size === 'minimum' ? minimum : [original.width, original.height];
-      assert.ok(native.size.every((value, i) => Math.abs(value - expected[i]) <= 1), JSON.stringify({ native, expected }));
+      const measured = windows ? native.content : native.size;
+      assert.ok(measured.every((value, i) => Math.abs(value - expected[i]) <= 1), JSON.stringify({ native, expected }));
       await page.waitForFunction(([width, height]) => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1, native.content);
       const dpr = await page.evaluate(() => devicePixelRatio);
       if (requestedScale) assert.equal(dpr, Number(requestedScale));

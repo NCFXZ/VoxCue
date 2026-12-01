@@ -677,7 +677,8 @@ try {
   await floating.getByRole('button', { name: '静音后自动提交完整问题', exact: true }).click();
   await floating.getByRole('textbox', { name: '面试提问', exact: true }).fill('TypeScript');
   await floating.getByRole('button', { name: '发送面试问题', exact: true }).click();
-  await floating.getByText('直接口语测试答案', { exact: true }).waitFor();
+  await floating.getByRole('article', { name: '回答：TypeScript', exact: true })
+    .getByText('直接口语测试答案', { exact: true }).waitFor();
   const interview = await app.evaluate(() => ({
     request: globalThis.profileRequests.at(-1),
     search: globalThis.profileSearches.at(-1),

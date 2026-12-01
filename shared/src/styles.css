@@ -5943,12 +5943,25 @@ details[open] > summary > .disclosure-chevron {
   .record-detail-toolbar {
     padding: 0 20px;
   }
-  .record-toolbar-actions:has(.confirm-delete-control.is-confirming) {
+  .record-toolbar-actions:has(.confirm-delete-control.is-confirming),
+  .custom-window-controls .record-toolbar-actions {
     min-width: 0;
     flex-shrink: 1;
   }
-  .record-toolbar-actions:has(.confirm-delete-control.is-confirming) > button {
+  .record-toolbar-actions:has(.confirm-delete-control.is-confirming) > button,
+  .custom-window-controls .record-toolbar-actions > button {
     min-width: 0;
+  }
+}
+@media (max-width: 1000px) {
+  /* Keep the two English export labels inside their buttons beside the Windows caption controls. */
+  .custom-window-controls:lang(en):has(.sidebar:not(.collapsed))
+    .record-detail-toolbar:has(.record-toolbar-actions > .confirm-delete-control.is-confirming:nth-child(4)) {
+    --page-gutter: 8px;
+    column-gap: 8px;
+    & > .record-toolbar-actions {
+      column-gap: 4px;
+    }
   }
 }
 @media (max-width: 760px) {

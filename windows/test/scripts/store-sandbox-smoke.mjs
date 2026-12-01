@@ -29,6 +29,7 @@ import { createRequire } from 'node:module';
 assert.equal(process.platform, 'win32');
 const argument = process.argv[2];
 const copilotVault = argument === '--copilot-vault';
+const speechSoak = argument === '--speech-soak';
 const appxBaselines = new Map([
   ['--appx-upgrade', ['1.2.3', '6d6fc9ae57aff3db3d66e317eb4444ddedbf9ecccf5fa60d2be270bea28d8fe4']],
   ['--appx-upgrade-1.2.2', ['1.2.2', 'b97c3b05c5550824c952d1a77aff02e5b110082e0b24e324c3e371926221a2e8', 'store']],
@@ -38,6 +39,7 @@ const appxBaselines = new Map([
   ['--appx-upgrade-1.3.5', ['1.3.5', '4a46b3835ed5d8e78295e8e2c593e0b69ffe6ce9e4e5b4b2439dfc37e9c8949e', 'store']],
   ['--appx-upgrade-1.3.6', ['1.3.6', '5a9681fd6f64ead50b05fd361959f51c9b270e7785f0c0e2d3b06b4ca6a1e7a6', 'store']],
   ['--appx-upgrade-1.5.0', ['1.5.0', 'feb86ded6b6e0bac12ffa585f041bfdf5832e954669d93cffca16208affff0e4', 'store']],
+  ['--appx-upgrade-1.5.2', ['1.5.2', 'bbba01135ca7e7dffcf82b79753bc444dfbb0de1de17917817c288dfe7aa5eac', 'store']],
 ]);
 const appxUpgrade = appxBaselines.has(argument);
 // Published, immutable originals used before installing the current package.
@@ -52,19 +54,21 @@ const previousVersions = new Map([
   ['--nsis-upgrade-1.3.5', ['1.3.5', '0e7aaf35faaa9d8c13c719d5e64828836a2c23f32d0583ae2f4c604f1ece8049', 'installer']],
   ['--nsis-upgrade-1.3.6', ['1.3.6', '8fd7af3aa69998257221247d68cab73e5f4eee8779e53ac95bf6ee69215661b3', 'installer']],
   ['--nsis-upgrade-1.5.0', ['1.5.0', 'ba2146a07a5f6671f0177ca99823e1408ff3f4f9855eded8b3d7033a40694136', 'installer']],
+  ['--nsis-upgrade-1.5.2', ['1.5.2', '530f39812fb2e9a14f81ed040227d44959f22771337ee645a36d07025667e184', 'installer']],
 ]);
 const nsisTask =
   argument === '--nsis-current' ? 'nsis-current'
     : previousVersions.has(argument) ? 'nsis-upgrade'
     : undefined;
-const appxArgument = argument?.startsWith('--appx=') ? argument : undefined;
+const candidate = appxUpgrade ? process.argv[3] : argument;
+const appxArgument = candidate?.startsWith('--appx=') && candidate.length > '--appx='.length
+  ? candidate : undefined;
 assert.ok(
   process.argv.length === 2 ||
     (process.argv.length === 3 &&
-      (copilotVault || appxUpgrade ||
-        nsisTask ||
-        (appxArgument?.startsWith('--appx=') && appxArgument.length > '--appx='.length))),
-  'Use the current Store release, --appx=<owned temporary current APPX>, --copilot-vault, --nsis-current, or an upgrade flag: ' +
+      (copilotVault || speechSoak || appxUpgrade || nsisTask || appxArgument)) ||
+    (process.argv.length === 4 && appxUpgrade && appxArgument),
+  'Use --appx=<owned temporary current APPX> alone or after a Store upgrade flag, --speech-soak for clean Store plus 600s ASR, --copilot-vault, --nsis-current, or an upgrade flag: ' +
     [...appxBaselines.keys(), ...previousVersions.keys()].join(', '),
 );
 const platformRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -87,7 +91,7 @@ const artifact = copilotVault
       : path.join(platformRoot, 'release/store', `VoxCue-Store-${version}-x64.appx`);
 const [previousVersion, previousDigest, previousDirectory = previousVersion] =
   appxBaselines.get(argument) ?? previousVersions.get(argument) ?? [];
-const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0'].includes(previousVersion);
+const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2'].includes(previousVersion);
 const checkRagUpgrade = checkCachedOffer || previousVersion === '1.2.0';
 let previousArtifact;
 if (previousVersion) {
@@ -331,6 +335,16 @@ async function stagePrevious() {
   assert.equal(await hash(target), previousDigest, 'Previous package copy changed');
   return previous;
 }
+async function stageRecording(requirePlatform) {
+  if (previousVersion !== '1.5.2') return undefined;
+  await copyFile(path.join(platformRoot, 'test/scripts/store-upgrade-recording.cjs'),
+    path.join(input, 'store-upgrade-recording.cjs'));
+  const { InterviewRecording } = requirePlatform('./dist-electron/shared/electron/backend/speech/recording.js');
+  const recording = new InterviewRecording(input, 1700000000000);
+  recording.append('system', new Float32Array(8000).fill(0.02), 16000, recording.startedAt);
+  await recording.close(recording.startedAt + 500);
+  return { name: path.basename(recording.file), sha256: await hash(recording.file) };
+}
 async function stageRagComponent(requirePlatform) {
   const { packagesFor } = requirePlatform('./dist-electron/shared/electron/backend/components/catalog.js');
   const { componentLocation } = requirePlatform('./dist-electron/shared/electron/backend/components/service.js');
@@ -413,12 +427,18 @@ function Check-ApiKeyPaste($directory) {
   $result.apiKeyPaste = $true
 }
 function Install-UpgradeRag($profileMarker) {
-  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0')) { throw 'Unexpected upgrade component' }
+  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2')) { throw 'Unexpected upgrade component' }
   $cache = Join-Path ([IO.Path]::GetDirectoryName($profileMarker)) 'component-cache'
   Assert-GuestProfilePath $cache
   if (Test-Path -LiteralPath $cache) { throw 'Upgrade fixture requires a fresh component cache' }
   $null = New-Item -ItemType Directory -Path $cache -Force
   Copy-Item -LiteralPath (Join-Path 'C:\VoxCueStoreInput' $config.ragDirectory) -Destination $cache -Recurse
+}
+function Check-UpgradeRecording($profileMarker, $seed) {
+  if ($config.previous.version -cne '1.5.2') { return }
+  $mode = if ($seed) { 'seed' } else { 'verify' }
+  & 'C:\VoxCueStoreInput\tools\node.exe' 'C:\VoxCueStoreInput\store-upgrade-recording.cjs' $profileMarker $mode
+  if ($LASTEXITCODE -ne 0) { throw ('Guest recording ' + $mode + ' failed') }
 }
 function Test-IndexRebuild($targetVersion) {
   $sourceVersion = [version]$config.previous.version
@@ -427,7 +447,7 @@ function Test-IndexRebuild($targetVersion) {
     ($sourceVersion -lt [version]'1.3.5' -and $target -ge [version]'1.3.5')
 }
 function Assert-UpgradeIndexLayout($profileMarker, $installedVersion) {
-  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0') -or [version]$config.version -lt [version]'1.3.5') { return }
+  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2') -or [version]$config.version -lt [version]'1.3.5') { return }
   $root = [IO.Path]::GetDirectoryName($profileMarker)
   $account = Join-Path (Join-Path $root 'account-profiles') '${createHash('sha256').update('local').digest('hex')}'
   $knowledge = Join-Path $account 'knowledge-v1'
@@ -494,7 +514,8 @@ try {
   $result.guestProfile = $guestProfile
   New-Item -ItemType Directory -Path $work | Out-Null
   # An independent guest watchdog also shuts down if install or inspection hangs.
-  $watch = '$end=(Get-Date).AddMinutes(12); while((Get-Date)-lt $end){if(Test-Path -LiteralPath "C:\VoxCueStoreOutput\stop"){break};Start-Sleep -Seconds 1};& "$env:WINDIR\System32\shutdown.exe" /s /t 0 /f'
+  $watchMinutes = if ($config.speechSoak) { 22 } else { 12 }
+  $watch = '$end=(Get-Date).AddMinutes(' + $watchMinutes + '); while((Get-Date)-lt $end){if(Test-Path -LiteralPath "C:\VoxCueStoreOutput\stop"){break};Start-Sleep -Seconds 1};& "$env:WINDIR\System32\shutdown.exe" /s /t 0 /f'
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch))
   Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden | Out-Null
   if ($config.task -eq 'copilot-vault') {
@@ -566,6 +587,7 @@ try {
     if ($config.ragDirectory) {
       if ($config.task -cne 'nsis-upgrade') { throw 'Unexpected NSIS upgrade component' }
       Install-UpgradeRag $profileMarker
+      Check-UpgradeRecording $profileMarker $true
     }
     $installers = @($config.current)
     if ($config.task -eq 'nsis-upgrade') { $installers = @($config.previous, $config.current) }
@@ -686,7 +708,10 @@ try {
         $runtimeFile = Join-Path $work ('runtime-' + $phases.Count + '.json')
         $options = @{nonce=$config.nonce; distribution='nsis'; appDirectory=$target; version=$expectedVersion;
           phase=$phase; sourceVersion=$config.previous.version; bindings=$bindings; expectedPid=$app.Id; close=$true}
-        if ($config.checkCachedOffer) { $options.offeredVersion = $config.current.version }
+        if ($config.checkCachedOffer) {
+          $options.offeredVersion = $config.current.version
+          $options.offerCheckedAt = $config.offerCheckedAt
+        }
         if ($config.ragDirectory) {
           $options.checkRag = $true
           $options.ragRevision = $result.ragRevision
@@ -730,6 +755,7 @@ try {
           if ($runtime.ragRevision -cnotmatch '^[a-f0-9]{64}$' -or
               ($phase -ceq 'verify' -and (($runtime.ragRevision -cne $result.ragRevision) -ne $options.rebuildIndex))) { throw 'Unexpected RAG revision across upgrade or restart' }
           Assert-UpgradeIndexLayout $profileMarker $expectedVersion
+          Check-UpgradeRecording $profileMarker $false
           $result.ragRevision = $runtime.ragRevision
         }
         # Never kill a product process and call that a successful flush/upgrade.
@@ -796,6 +822,23 @@ try {
       $bindings = Check-NsisRenderer $config.version 'seed' $null
     }
     $null = Check-NsisRenderer $config.version 'verify' $bindings
+    Stage 'uninstalling-current-nsis'
+    $uninstaller = Join-Path $target 'Uninstall VoxCue.exe'
+    Assert-GuestProfilePath $uninstaller
+    $profileHash = (Get-FileHash -LiteralPath $profileMarker -Algorithm SHA256).Hash
+    $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S /currentuser' -PassThru -WindowStyle Hidden
+    try {
+      if (-not $uninstall.WaitForExit(60000) -or $uninstall.ExitCode -ne 0) { throw 'Guest NSIS uninstall failed' }
+    } finally { $uninstall.Dispose() }
+    # The registered uninstaller can hand off to its temporary NSIS copy.
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while ((Test-Path -LiteralPath $exe) -or @(Registration).Count) {
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'Guest NSIS executable or registration remained after uninstall' }
+      Start-Sleep -Milliseconds 250
+    }
+    if ((Get-FileHash -LiteralPath $profileMarker -Algorithm SHA256).Hash -cne $profileHash) { throw 'Silent NSIS uninstall lost guest profile data' }
+    if ($config.ragDirectory) { Check-UpgradeRecording $profileMarker $false }
+    $result.uninstalled = $true
     foreach ($item in $installers) {
       if ((Get-FileHash -LiteralPath (Join-Path 'C:\VoxCueStoreInput' $item.name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $item.sha256) { throw 'Read-only NSIS source changed' }
     }
@@ -891,7 +934,6 @@ public static class PackageProcess {
       if (-not $browser -or $browser.ExecutablePath -ine $exe -or $browser.CreationDate.ToUniversalTime() -lt $launchUtc.AddSeconds(-1)) { throw 'Unexpected Store browser executable or start time' }
       $owner = Invoke-CimMethod -InputObject $browser -MethodName GetOwnerSid
       if ($owner.ReturnValue -ne 0 -or $owner.Sid -cne $guestSid) { throw 'Store browser is not owned by the guest account' }
-      if (-not $config.previous) { return }
       Stage ('closing-store-' + $runtime.version)
       Invoke-StoreInspector $runtimeConfig $runtimeFile $true
       $quitDeadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -907,16 +949,16 @@ public static class PackageProcess {
     } finally { $app.Dispose() }
   }
   $current = @{name=$config.artifactName; sha256=$config.sha256; version=$config.version; packageVersion=$config.packageVersion}
-  $items = @($current)
+  $items = @($current, $current)
+  $result.storeExitCodes = @()
   if ($config.previous) {
     $items = @($config.previous, $current, $current)
-    $result.storeExitCodes = @()
   }
   $phases = New-Object Collections.Generic.List[string]
   for ($pass = 0; $pass -lt $items.Count; $pass++) {
     $item = $items[$pass]
     $expectedLicenses = $config.licenses
-    if ($pass -lt 2) {
+    if ($pass -eq 0 -or ($config.previous -and $pass -eq 1)) {
       Stage ('copying-appx-' + $item.version)
       $source = Join-Path 'C:\VoxCueStoreInput' $item.name
       if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $item.sha256) { throw 'Mapped APPX checksum mismatch' }
@@ -970,18 +1012,21 @@ public static class PackageProcess {
     }
     $options = @{nonce=$config.nonce; version=$item.version; appDirectory=$appDirectory;
       storeUpdateMessage=$config.storeUpdateMessage; fixtureDirectory=$config.fixtureDirectory}
+    $options.phase = if ($pass -eq 0) { 'seed' } else { 'verify' }
     if ($config.previous) {
-      $options.phase = if ($pass -eq 0) { 'seed' } else { 'verify' }
       $options.sourceVersion = $config.previous.version
       $options.checkRag = $true
       if ($pass -eq 0) {
         Install-UpgradeRag $profileMarkers[1]
+        Check-UpgradeRecording $profileMarkers[1] $true
       } else {
         if ($profileMarker -ine $profileMarkers[1] -or (Get-FileHash -LiteralPath $profileMarker -Algorithm SHA256).Hash -cne $markerHash) { throw 'Store upgrade replaced the original LocalCache preference' }
         $options.bindings = $seedBindings
         $options.ragRevision = $result.ragRevision
         $options.rebuildIndex = $pass -eq 1 -and (Test-IndexRebuild $item.version)
       }
+    } elseif ($pass -gt 0) {
+      $options.bindings = $seedBindings
     }
     $runtimeConfig = Join-Path $work 'renderer-config.json'
     $runtimeFile = Join-Path $work ('runtime-' + $pass + '.json')
@@ -1007,11 +1052,12 @@ public static class PackageProcess {
     if ($localMode -isnot [bool] -or $localMode -ne $true) { throw 'Backend did not persist the selected local mode' }
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $item.sha256) { throw 'Read-only source APPX changed' }
     if ($runtime.persistence -isnot [bool] -or -not $runtime.persistence) { throw 'Packaged renderer persistence regression failed' }
+    if ($pass -eq 0) { $seedBindings = $runtime.bindings }
     if ($config.previous) {
       if ($profileMarker -ine $profileMarkers[1] -or $runtime.phase -cne $options.phase -or $runtime.ragRevision -cnotmatch '^[a-f0-9]{64}$') { throw 'Store upgrade profile or RAG evidence missing' }
       Assert-UpgradeIndexLayout $profileMarker $item.version
+      Check-UpgradeRecording $profileMarker $false
       if ($pass -eq 0) {
-        $seedBindings = $runtime.bindings
         $markerHash = (Get-FileHash -LiteralPath $profileMarker -Algorithm SHA256).Hash
       } else {
         if (($runtime.ragRevision -cne $result.ragRevision) -ne $options.rebuildIndex) { throw 'Unexpected Store RAG revision across upgrade or restart' }
@@ -1030,8 +1076,33 @@ public static class PackageProcess {
   $nativeFile = Join-Path $output ('package-native-' + $config.nonce + '.json')
   $nativeArgs = '"C:\VoxCueStoreInput\package-native-check.cjs" "' + $runtimeConfig + '" "' + $nativeFile + '" "' + $work + '"'
   Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId $applications[0].Id -Command 'C:\VoxCueStoreInput\tools\electron\electron.exe' -Args $nativeArgs -PreventBreakaway
-  $nativeDeadline = [DateTime]::UtcNow.AddSeconds(240)
+  function Assert-GuestSpeechDesktop {
+    $status = & 'C:\VoxCueStoreInput\tools\WindowProbe.exe' desktop | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $status.processSession -ne (Get-Process -Id $PID).SessionId -or
+        $status.inputDesktop -cne 'Default' -or $status.sessionFlags -ne 1 -or
+        -not $status.sessionActive -or -not $status.cursorReadable -or $status.lockWindow) { throw 'Guest speech test requires an unlocked active WDAG desktop' }
+  }
+  $nativeTimeout = if ($config.speechSoak) { 920 } else { 240 }
+  $nativeDeadline = [DateTime]::UtcNow.AddSeconds($nativeTimeout)
+  $soakClock = $null
+  $reportedMinute = -1
   while (-not (Test-Path -LiteralPath $nativeFile -PathType Leaf)) {
+    if ($config.speechSoak -and (Test-Path -LiteralPath ($nativeFile + '.speech'))) {
+      if (-not $soakClock) {
+        if ([IO.File]::ReadAllText($nativeFile + '.speech') -cne $config.nonce) { throw 'Speech owner mismatch' }
+        $soakClock = [Diagnostics.Stopwatch]::StartNew()
+        $nextDesktopCheck = 0
+      }
+      if ($soakClock.Elapsed.TotalSeconds -ge $nextDesktopCheck) {
+        Assert-GuestSpeechDesktop
+        $nextDesktopCheck = $soakClock.Elapsed.TotalSeconds + 5
+        $minute = [int][Math]::Floor($soakClock.Elapsed.TotalMinutes)
+        if ($minute -gt $reportedMinute) {
+          Stage ('checking-600s-public-speech-minute-' + $minute)
+          $reportedMinute = $minute
+        }
+      }
+    }
     if ([DateTime]::UtcNow -gt $nativeDeadline) { throw 'Package native checks timed out' }
     if (Test-Path -LiteralPath (Join-Path $output 'stop')) { throw 'Host requested Sandbox shutdown' }
     Start-Sleep -Milliseconds 250
@@ -1065,6 +1136,11 @@ public static class PackageProcess {
     if ($native.msvcRuntime.$name) { $systemVcRuntimeAbsent = $false }
   }
   $result.systemVcRuntimeAbsent = $systemVcRuntimeAbsent
+  if ($config.speechSoak) { $result.speechSoak = $native.speechSoak }
+  Stage 'uninstalling-current-appx'
+  Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop
+  if (Get-AppxPackage -Name $config.identityName) { throw 'Guest AppX registration remained after uninstall' }
+  $result.uninstalled = $true
   $result.ok = $true
   $result.stage = 'complete'
   $result.packageVersion = $package.Version.ToString()
@@ -1165,7 +1241,8 @@ try {
   requireDesktop();
   const tools = path.join(input, 'tools');
   await mkdir(tools);
-  const node = path.join(platformRoot, '.tools/node-v24.19.0-win-x64/node.exe');
+  if (speechSoak) await copyFile(probe, path.join(tools, 'WindowProbe.exe'));
+  const node = path.join(platformRoot, '.tools/node-v24.23.0-win-x64/node.exe');
   const verifiedTools = [[node, 'OpenJS Foundation']];
   let kit;
   if (!copilotVault && !nsisTask) {
@@ -1201,7 +1278,7 @@ try {
       await ordinary(manifest);
       assert.equal(
         JSON.parse(await readFile(manifest, 'utf8')).version,
-        '1.0.21',
+        '1.0.28',
         'Use the fixed Copilot SDK/runtime',
       );
     }
@@ -1213,6 +1290,9 @@ try {
       'dpapi.node',
       'msal-node-runtime.node',
       'msalruntime.dll',
+      'OneAuthInterop.dll',
+      'OneAuthInterop.dll.stamp.json',
+      'OneAuthInterop.LICENSE.txt',
     ]) {
       const source = path.join(
         platformRoot,
@@ -1272,12 +1352,15 @@ try {
     ]);
     const selected = signedWindowsUpdate(metadata, candidate, key.publicKey);
     assert.equal(selected.sha512, await hash(artifact, 'sha512', 'base64'));
+    let offerCheckedAt;
     if (checkCachedOffer) {
       const { UpdateCache } = requirePlatform('./dist-electron/shared/electron/backend/updates/cache.js');
       const cache = new UpdateCache(input, 'windows-x64', (value, target) =>
         validateSignedWindowsUpdate(value, target, key.publicKey),
       );
       await cache.latest(true, async () => selected);
+      offerCheckedAt = cache.lastCheckedAt();
+      assert.ok(Number.isSafeInteger(offerCheckedAt));
     }
     originalHash = await hash(artifact);
     const current = { name: path.basename(artifact), version, sha256: originalHash };
@@ -1300,7 +1383,9 @@ try {
         current,
         previous,
         ragDirectory,
+        recording: await stageRecording(requirePlatform),
         checkCachedOffer,
+        offerCheckedAt,
         asarSha256: await hash(archive),
         licenses: await licenseDigests(),
       }),
@@ -1348,6 +1433,14 @@ try {
       path.join(models.speechFixtures, 'english.wav'),
       path.join(fixtureDirectory, 'english.wav'),
     );
+    if (speechSoak) {
+      await copyFile(path.join(models.speechFixtures, 'chinese.wav'), path.join(fixtureDirectory, 'chinese.wav'));
+      for (const relative of ['shared/test/scripts/speech-soak.mjs', 'shared/scripts/workspace.mjs']) {
+        const destination = path.join(input, relative);
+        await mkdir(path.dirname(destination), { recursive: true });
+        await copyFile(path.join(repositoryRoot, relative), destination);
+      }
+    }
     const fixtures = requirePlatform('../shared/test/scripts/rag-fixtures.cjs');
     await writeFile(path.join(fixtureDirectory, 'fixture.pdf'), fixtures.pdf());
     await writeFile(path.join(fixtureDirectory, 'fixture.docx'), await fixtures.docx());
@@ -1372,6 +1465,10 @@ try {
     await copyFile(
       path.join(platformRoot, 'test/scripts/package-native-check.cjs'),
       path.join(input, 'package-native-check.cjs'),
+    );
+    await copyFile(
+      path.join(platformRoot, 'test/scripts/package-mobile-check.cjs'),
+      path.join(input, 'package-mobile-check.cjs'),
     );
     await copyFile(
       path.join(platformRoot, 'test/scripts/guest-screenshot-check.cjs'),
@@ -1404,9 +1501,11 @@ try {
         hostSid,
         version,
         packageVersion,
+        speechSoak,
         artifactName: path.basename(artifact),
         previous: appxUpgrade ? { ...await stagePrevious(), packageVersion: storeVersion(previousVersion) } : undefined,
         ragDirectory: appxUpgrade ? await stageRagComponent(requirePlatform) : undefined,
+        recording: await stageRecording(requirePlatform),
         sha256: originalHash,
         licenses: await licenseDigests(),
         identityName: 'NCFX.VoxCue',
@@ -1459,7 +1558,7 @@ try {
   assert.ok(child.pid, 'Sandbox process did not start');
   owned.set(child.pid, null);
   console.log(label + ': starting isolated guest');
-  const deadline = Date.now() + 10 * 60 * 1000;
+  const deadline = Date.now() + (speechSoak ? 20 : 10) * 60 * 1000;
   while (true) {
     interrupted.signal.throwIfAborted();
     requireDesktop();
@@ -1477,7 +1576,10 @@ try {
       assert.match(result.guestSid, /^S-\d+(?:-\d+)+$/);
       assert.notEqual(result.guestSid, hostSid);
       assert.equal(result.guestProfile.toLowerCase(), 'c:\\users\\wdagutilityaccount');
-      if (!copilotVault) assert.equal(result.apiKeyPaste, true, 'Missing installed password paste verification');
+      if (!copilotVault) {
+        assert.equal(result.apiKeyPaste, true, 'Missing installed password paste verification');
+        assert.equal(result.uninstalled, true, 'Missing guest package uninstall verification');
+      }
       if (copilotVault) {
         assert.equal(result.task, 'copilot-vault');
         assert.equal(result.exitCode, 0);
@@ -1548,10 +1650,18 @@ try {
         );
         assert.equal(result.sourceUnchanged, true);
         assert.equal(typeof result.systemVcRuntimeAbsent, 'boolean');
+        assert.deepEqual(result.storeExitCodes, appxUpgrade ? [0, 0, 0] : [0, 0]);
+        if (speechSoak) {
+          const soak = result.speechSoak;
+          assert.equal(soak.runtime, 'installed');
+          assert.ok(soak.wallMs >= 600000 && soak.audioMs > 0 && soak.maxQueueMs <= 2000);
+          assert.ok(soak.finals > 0 && soak.interim > 0);
+          assert.equal(soak.unacknowledgedPackets, 0);
+          assert.equal(soak.workerThreadIdAfterClose, -1);
+        }
         if (appxUpgrade) {
           assert.equal(result.packageFamilyName, 'NCFX.VoxCue_1syhqk59eh0f0');
           assert.equal(result.userData.toLowerCase(), profiles[1].toLowerCase());
-          assert.deepEqual(result.storeExitCodes, [0, 0, 0]);
           assert.deepEqual(result.storeUpgradePhases, [
             storeVersion(previousVersion) + '/' + previousVersion + ':seed',
             packageVersion + '/' + version + ':verify',

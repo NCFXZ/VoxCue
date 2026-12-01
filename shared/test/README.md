@@ -87,7 +87,7 @@ Mac 在 `macos/` 串行运行 `node test/scripts/interview-real-audio-smoke.mjs 
 
 Windows 差分下载入口：在 `windows/` 执行 `node test/scripts/updates-differential-smoke.mjs --from-release=release/1.3.0/installer --to-release=release/installer`，或显式指定其他两份已签名发行目录。先用固定公钥核验清单并核对安装包 SHA512，再在 owner 临时缓存中通过生产 IP 分流、更新适配器及真实 NsisUpdater 下载；覆盖海外 GitHub 增量和大陆 CNB 增量／故障矩阵，选版、清单、blockmap 与安装包必须保持同源。成功场景必须只请求变化字节，旧包缺失、blockmap 缺失、Range 失败及差分校验失败必须转全量并通过最终校验。所有 Electron 传输仅限声明的本机回环端口，安装入口拒绝执行，正式发行文件只读。此项无需重新打包；单测和通用 native 入口不能代替它。
 
-镜像实测可显式追加 `--mirror-base=https://<下载源>/<路径>/`（末尾保留 `/`）。镜像目录下按 `v<版本>/<原始文件名>` 提供清单、安装包及新旧 blockmap。父进程匿名从该 HTTPS 源转发真实响应到声明的回环端口，Electron 仍保持离线隔离；只运行正常增量和 Range 失败后的全量下载，均核对已签名清单及完整 SHA512，不执行安装器。不支持 Range 的镜像不能算作增量通过，也不会把整包响应重复当成各个分段下载。
+公网实测可追加 `--mirror-base=https://<下载源>/<路径>/`（末尾保留 `/`）。下载目录按 `v<版本>/<原始文件名>` 提供资产，父进程将该 HTTPS 源的匿名响应转发至 Electron 的隔离回环端口。默认验收正常增量及 Range 失败后的全量下载，也可用 `--mirror-case=incremental` 单独验收增量。线上已撤下的旧版使用 `--mirror-case=missing-old-blockmap`，须实际读到旧图 HTTP 404，随后恰好一次全量下载。所有路径均认证清单和最终文件 SHA512。增量请求必须收到 HTTP 206。
 
 Mac 五档入口 `test/scripts/ui-refinement-matrix.mjs` 以 `--list` 预览完整排程，默认执行全部组及 100/125/150/175/200% 缩放。`interview-effort-smoke.mjs` 纳入 Mac 功能矩阵，核对活动保存期间的 DOM/焦点、忙锁与失败回滚。菜单/弹窗退出快照使用独立 SVG 资源标识，`settings-smoke.mjs` 在浅深中间帧核对图标像素、mask 引用和身份隔离，`profile-selection-smoke.mjs` 保留即时解锁及快照清理。
 
@@ -615,6 +615,8 @@ node ../shared/test/scripts/typography-smoke.mjs
 node ../shared/test/scripts/audio-pipeline-smoke.mjs
 node ../shared/test/scripts/run-electron-node.mjs ../shared/test/scripts/speech-soak.mjs --seconds=600
 ```
+
+Windows 也可运行 `node test/scripts/store-sandbox-smoke.mjs --speech-soak`，在已解锁的独立 Windows Sandbox 中从全新 Store 安装、重启回读，使用安装包的 Worker、已校验的公开双轨音频和模型执行同一 600 秒入口，完成后卸载。
 
 functional-suite 顺序覆盖共用界面与本机原生窗口/权限/图标/启动器、用户数据迁移、更新和模型缓存；Mac 矩阵同时包含 dmg，核对临时压缩镜像的 Finder 布局、Retina 素材、拖拽目标、签名及取消卸载清理。运行前使用正式固定资源目录/摘要在本次临时根准备模型，并下载固定 revision/摘要的官方公开音频。开发态测试通过独立宿主注入临时模型路径，安装态回归仍使用真实组件缓存；不补回工作区或真实 userData 的模型。interview-stability 为重复面试、重载、Dock/置顶与透明度联动；audio-pipeline 使用合成采集端口驱动真实 utilityProcess、控制器、ASR Worker，并验证进程强制退出后的恢复。Mac native-build 只在临时目录编译/签名验证原生音频、权限绑定和启动器，不覆盖现用组件。
 

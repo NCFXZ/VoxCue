@@ -1281,6 +1281,9 @@ try {
   const microphone = await microphoneWindow;
   microphone.setDefaultTimeout(15000);
   await microphone.locator('.floating-toolbar').waitFor();
+  // Shortcut callbacks ignore input until the new native window and its renderer are ready.
+  await waitForAsync(microphone, async () =>
+    (await window.desktop.interviewState()).visible && document.visibilityState === 'visible');
   await microphone.getByRole('status', { name: '麦克风：正常', exact: true }).waitFor();
   const microphoneState = await microphone.evaluate(() => window.desktop.interviewState());
   assert.equal(microphoneState.configuration.inputMode, 'transcription');
@@ -1326,7 +1329,19 @@ try {
   await microphone.getByText('Synthetic interview answer', { exact: true }).waitFor();
   assert.equal(await microphone.locator('textarea').inputValue(), '');
   await invoke('Control+Shift+M');
-  await microphone.getByRole('status', { name: '麦克风：未启用', exact: true }).waitFor();
+  await microphone.getByRole('status', { name: '麦克风：未启用', exact: true }).waitFor().catch(async error => {
+    console.error('Second interview microphone state', JSON.stringify({
+      renderer: await microphone.evaluate(async () => {
+        const { configuration } = await window.desktop.interviewState();
+        return {
+          focused: document.hasFocus(), inputMode: configuration.inputMode, sources: configuration.options.sources,
+          labels: [...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => [node.ariaLabel, node.textContent]),
+        };
+      }),
+      audio: await app.evaluate(() => globalThis.shortcutUi.audioCalls.slice(-6).map(call => [call.op, call.state])),
+    }));
+    throw error;
+  });
   await invoke('Control+Shift+M');
   await microphone.getByRole('status', { name: '麦克风：正常', exact: true }).waitFor();
   await microphone.getByRole('button', { name: '面试设置', exact: true }).click();

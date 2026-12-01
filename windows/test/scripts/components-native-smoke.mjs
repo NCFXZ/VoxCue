@@ -15,6 +15,7 @@ assert.equal(process.platform, 'win32');
 const profile = path.join(testRoot, 'profile');
 await mkdir(profile);
 const cacheSource = process.env.VOXCUE_TEST_COMPONENT_CACHE;
+const initialProfile = cacheSource ? path.join(testRoot, 'missing-profile') : profile;
 const { packagesFor } = workspace.platformRequire(
   path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/components/catalog.js'),
 );
@@ -22,16 +23,16 @@ const { componentLocation } = workspace.platformRequire(
   path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/components/service.js'),
 );
 const cachedPackages = packagesFor(process.platform, process.arch).filter((pkg) => !pkg.optional);
-const restoreCached = cacheSource
-  ? () =>
+const stageCached = cacheSource
+  ? (target, id) =>
       stageModelFixtures(
         path.resolve(cacheSource),
-        path.join(profile, 'component-cache'),
-        cachedPackages,
+        path.join(target, 'component-cache'),
+        id ? cachedPackages.filter(pkg => pkg.id === id) : cachedPackages,
         componentLocation,
       )
   : undefined;
-if (restoreCached) await restoreCached();
+if (stageCached) await stageCached(profile);
 const fixture = path.join(testRoot, 'managed-components.cjs');
 await writeFile(
   fixture,
@@ -47,12 +48,20 @@ await writeFile(
     "  speechModels: path.join(temporary, 'missing-speech'),",
     "  ragModel: path.join(temporary, 'missing-rag'),",
     '});',
+    'if (process.env.COPILOT_TEST_USER_DATA === ' + JSON.stringify(cacheSource ? initialProfile : '') + ') {',
+    "  const { ComponentService } = require(path.join(root, 'dist-electron/shared/electron/backend/components/service.js'));",
+    '  const verify = ComponentService.prototype.verify;',
+    '  ComponentService.prototype.verify = async function (...args) {',
+    '    ComponentService.prototype.verify = verify;',
+    '    await new Promise(resolve => { globalThis.releaseInitialScan = resolve; });',
+    '    return verify.apply(this, args);',
+    '  };',
+    '}',
     "require(path.join(root, 'dist-electron/shared/electron/main.js'));",
   ].join('\n'),
 );
 const env = {
   ...process.env,
-  COPILOT_TEST_USER_DATA: profile,
   VITE_DEV_SERVER_URL: '',
 };
 // Force the production managed component-cache path in this temporary profile.
@@ -60,14 +69,14 @@ const env = {
 delete env.VOXCUE_TEST_SPEECH_MODELS;
 delete env.VOXCUE_TEST_RAG_MODEL;
 delete env.ELECTRON_RUN_AS_NODE;
-const launch = async () =>
+const launch = async (target) =>
   electron.launch({
     args: [await offlineElectronEntry(fixture, { componentDownloads: !cacheSource })],
-    env,
+    env: { ...env, COPILOT_TEST_USER_DATA: target },
   });
 let app;
 try {
-  app = await launch();
+  app = await launch(initialProfile);
   await app.evaluate(async ({ app, session }) => {
     await app.whenReady();
     const controller = new AbortController();
@@ -84,20 +93,10 @@ try {
     await new Promise(resolve => setTimeout(resolve, 30));
     if (!refused) throw Error('Offline session fetch was not refused');
   });
-  if (cacheSource) {
-    const login = await app.firstWindow();
-    await waitForAsync(
-      login,
-      async () => (await window.desktop.components({ op: 'status' })).phase === 'ready',
-      undefined,
-      { timeout: 30000 },
-    );
-  } else {
-    const { errors } = await checkComponents(app);
-    assert.deepEqual(errors, []);
-  }
+  const { errors } = await checkComponents(app, stageCached && (id => stageCached(initialProfile, id)));
+  assert.deepEqual(errors, []);
   await closeUiApp(app);
-  app = await launch();
+  app = await launch(profile);
   const login = await app.firstWindow();
   await login.waitForLoadState('domcontentloaded');
   await login
@@ -120,7 +119,7 @@ try {
     { timeout: 30000 },
   );
   assert.deepEqual(await app.evaluate(() => globalThis.componentReuseRequests), []);
-  await checkComponentRemoval(app, login, restoreCached);
+  await checkComponentRemoval(app, login, stageCached && (() => stageCached(profile)));
   if (cacheSource)
     for (const pkg of cachedPackages)
       await verifyCachedComponent(componentLocation(path.resolve(cacheSource), pkg), pkg);

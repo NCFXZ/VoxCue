@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { decodeJwt } from 'jose';
+import { unpackedExecutablePath } from '../unpackedExecutablePath';
 import {
   ProviderCredentialAccess,
   ProviderCredentialUnavailable,
@@ -41,10 +42,6 @@ function partialKeyringError(text: string) {
 }
 const requirePackage = createRequire(__filename);
 export const codexRuntimeVersion = '0.172.0';
-// node_modules is unpacked by both platform packagers; spawn needs its real path.
-export function unpackedUsagePath(file: string) {
-  return file.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
-}
 export function codexUsageExecutable() {
   const target =
     process.platform === 'darwin' && process.arch === 'arm64'
@@ -59,7 +56,7 @@ export function codexUsageExecutable() {
     requirePackage(manifest).version !== `${codexRuntimeVersion}-${target[0]}`
   )
     throw unavailable();
-  return unpackedUsagePath(
+  return unpackedExecutablePath(
     path.join(path.dirname(manifest), 'vendor', target[1], 'bin', target[2]),
   );
 }

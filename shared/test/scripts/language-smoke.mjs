@@ -1,4 +1,4 @@
-import { connectUiAccount, installUiAccount, closeUiApp } from './install-ui-account.mjs';
+import { connectUiAccount, installUiAccount, closeUiApp, sizeUiWindow } from './install-ui-account.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { captureRequested } from './capture-requested.mjs';
@@ -204,12 +204,9 @@ try {
     }
   }
   const nativeWindow = await app.browserWindow(page);
-  const minimumWidth = await nativeWindow.evaluate(window => {
-    const [width, height] = window.getMinimumSize();
-    window.setSize(width, height);
-    return window.getContentBounds().width;
-  });
-  await page.waitForFunction(width => Math.abs(innerWidth - width) < 1, minimumWidth);
+  const minimum = await nativeWindow.evaluate(window => window.getMinimumSize());
+  await sizeUiWindow(nativeWindow, page, ...minimum);
+  await page.waitForFunction(width => innerWidth === width, minimum[0]);
   for (const name of ['General', 'AI services', 'Speech services', 'Interview settings', 'Shortcuts', 'About & updates']) {
     await page
       .getByRole('navigation', { name: 'Settings categories' })
@@ -218,8 +215,9 @@ try {
     await page.getByRole('heading', { name, exact: true }).waitFor();
     await audit('Narrow ' + name);
   }
-  await nativeWindow.evaluate(window => window.setSize(1280, 800));
-  await page.waitForFunction(() => innerWidth >= 1000);
+  await sizeUiWindow(nativeWindow, page, 1280, 800);
+  await page.waitForFunction(() => innerWidth === 1280);
+  await nativeWindow.dispose();
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await audit('Preparation');
   await page.locator('.page-toolbar').getByText('Interview preparation', { exact: true }).waitFor();

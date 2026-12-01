@@ -8,6 +8,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { abortable } from '../cancellable';
+import { unpackedExecutablePath } from '../unpackedExecutablePath';
 import { installCopilotAttachmentEncoder } from './attachments';
 import type { ProviderCredentialAccess } from '../auth/providerCredentialAccess';
 
@@ -32,7 +33,7 @@ export function copilotRuntimeConnection() {
     process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime',
   );
   return RuntimeConnection.forStdio({
-    path: binary.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2'),
+    path: unpackedExecutablePath(binary),
   });
 }
 

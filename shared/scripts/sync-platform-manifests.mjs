@@ -8,8 +8,10 @@ const checking = process.argv.includes('--check');
 if (process.argv.includes('--all') && !checking)
   throw Error('--all is read-only and requires --check.');
 const common = JSON.parse(await readFile(path.join(sharedRoot, 'package.json'), 'utf8'));
-const workspaceConfig = await readFile(path.join(sharedRoot, 'pnpm-workspace.yaml'), 'utf8');
-const npmConfig = await readFile(path.join(sharedRoot, '.npmrc'), 'utf8');
+// Git may check text out as CRLF on Windows. Compare logical contents on both hosts.
+const readText = async (file) => (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
+const workspaceConfig = await readText(path.join(sharedRoot, 'pnpm-workspace.yaml'));
+const npmConfig = await readText(path.join(sharedRoot, '.npmrc'));
 let stale = false;
 for (const platform of ['windows', 'macos']) {
   const root = path.join(repositoryRoot, platform);
@@ -61,7 +63,7 @@ for (const platform of ['windows', 'macos']) {
   };
   for (const [name, expected] of Object.entries(files)) {
     const file = path.join(root, name);
-    const actual = await readFile(file, 'utf8').catch(() => undefined);
+    const actual = await readText(file).catch(() => undefined);
     if (actual === expected) continue;
     if (platform !== platformName) {
       console.warn(`Read-only pending on ${platform}: ${name}`);
@@ -106,7 +108,7 @@ const rootManifest =
     2,
   ) + '\n';
 const rootFile = path.join(repositoryRoot, 'package.json');
-if ((await readFile(rootFile, 'utf8').catch(() => undefined)) !== rootManifest) {
+if ((await readText(rootFile).catch(() => undefined)) !== rootManifest) {
   if (process.argv.includes('--check')) {
     console.error('Out of date: package.json');
     stale = true;
@@ -115,7 +117,7 @@ if ((await readFile(rootFile, 'utf8').catch(() => undefined)) !== rootManifest) 
 // The root only dispatches commands. Corepack enforces its pinned pnpm without a root lockfile.
 const rootWorkspace = 'packages: []\nlockfile: false\npmOnFail: error\nverifyDepsBeforeRun: false\n';
 const workspaceFile = path.join(repositoryRoot, 'pnpm-workspace.yaml');
-if ((await readFile(workspaceFile, 'utf8').catch(() => undefined)) !== rootWorkspace) {
+if ((await readText(workspaceFile).catch(() => undefined)) !== rootWorkspace) {
   if (process.argv.includes('--check')) {
     console.error('Out of date: pnpm-workspace.yaml');
     stale = true;

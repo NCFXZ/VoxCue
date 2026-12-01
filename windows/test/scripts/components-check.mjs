@@ -7,7 +7,7 @@ import {
   assertInitialDownloadProgress,
 } from '../../../shared/test/scripts/assert-download-button.mjs';
 // Called only against an isolated installed application. Fixed production assets and checksums remain real.
-export async function checkComponents(application) {
+export async function checkComponents(application, stageComponent) {
   let page = await application.firstWindow();
   page.setDefaultTimeout(15000);
   const errors = [];
@@ -21,7 +21,7 @@ export async function checkComponents(application) {
     0,
   );
   assert.equal(await page.evaluate(() => Object.hasOwn(window.desktop, 'signInWithCopilot')), true);
-  await installUiAccount(application);
+  await installUiAccount(application, { speech: true });
   await application.evaluate(({ app }) => {
     const require = process
       .getBuiltinModule('module')
@@ -29,6 +29,12 @@ export async function checkComponents(application) {
     const { ComponentService } = require(
       app.getAppPath() + '/dist-electron/shared/electron/backend/components/service.js',
     );
+    const { ProfileSelfHostedServers } = require(app.getAppPath() + '/dist-electron/shared/electron/application/selfHostedServers.js');
+    ProfileSelfHostedServers.prototype.list = async () => ({ selected: null, servers: [{
+      id: '00000000-0000-4000-8000-000000000010', name: '合成远程识别', kind: 'speech',
+      url: 'wss://speech.example.test', protocol: 'streaming', hasToken: false,
+    }] });
+    ProfileSelfHostedServers.prototype.status = async () => ({ reachable: false });
     globalThis.componentDiagnostics = [];
     const download = ComponentService.prototype.download;
     ComponentService.prototype.download = function (...args) {
@@ -50,7 +56,7 @@ export async function checkComponents(application) {
       };
     }
   });
-  await application.evaluate(({ session }) => {
+  await application.evaluate(({ session }, offline) => {
     globalThis.componentRequests = [];
     globalThis.ragMode = 'cancel';
     const componentSession = session.fromPartition('voxcue-components');
@@ -58,6 +64,13 @@ export async function checkComponents(application) {
       globalThis.componentRequests.push(details.url);
       callback({});
     });
+    if (offline) {
+      componentSession.fetch = async url => {
+        globalThis.componentRequests.push(String(url));
+        throw Error('The staged component fixture forbids downloads');
+      };
+      return;
+    }
     const fetch = componentSession.fetch.bind(componentSession);
     componentSession.fetch = async (url, options) => {
       const response = await fetch(url, options);
@@ -90,7 +103,7 @@ export async function checkComponents(application) {
         { status: response.status, statusText: response.statusText, headers: response.headers },
       );
     };
-  });
+  }, Boolean(stageComponent));
   const main = await connectUiAccount(application, page);
   page = main;
   page.setDefaultTimeout(15000);
@@ -102,6 +115,15 @@ export async function checkComponents(application) {
   const notices = page.locator('.chat-settings-notices');
   const speechNotice = notices.locator('.components-notice[aria-label="语音组件提示"]');
   const ragNotice = notices.locator('.components-notice[aria-label="知识库组件提示"]');
+  if (stageComponent) {
+    await waitForAsync(application, () => typeof globalThis.releaseInitialScan === 'function');
+    try {
+      assert.equal(await speechNotice.count(), 0);
+      assert.equal(await ragNotice.count(), 0);
+    } finally {
+      await application.evaluate(() => globalThis.releaseInitialScan());
+    }
+  }
   await speechNotice
     .getByText('语音识别组件未下载，请下载本机组件，或设置语音 API／自建服务器。', { exact: true })
     .waitFor();
@@ -128,8 +150,14 @@ export async function checkComponents(application) {
   assert.equal(blockedImport.ok, false);
   assert.match(blockedImport.error, /知识库检索/);
   assert.equal(await page.getByRole('button', { name: '下载', exact: true }).count(), 0);
+  const settings = page.getByRole('dialog', { name: '设置', exact: true });
+  await speechNotice.getByRole('button', { name: '前往设置', exact: true }).click();
+  await settings.getByRole('radio', { name: '自建服务器', exact: true }).click();
+  await settings.getByRole('group', { name: '合成远程识别' }).getByRole('button', { name: '启用' }).click();
+  await settings.getByRole('button', { name: '关闭设置' }).click();
+  await speechNotice.waitFor({ state: 'detached' });
+  await ragNotice.waitFor();
   await ragNotice.getByRole('button', { name: '前往设置', exact: true }).click();
-  let settings = page.getByRole('dialog', { name: '设置', exact: true });
   await settings.getByRole('heading', { name: '本地组件', exact: true }).waitFor();
   await settings.locator('[data-settings-target="rag"][data-location-highlight]').waitFor();
   assert.equal(await settings.locator('.component-row').count(), 3);
@@ -146,6 +174,12 @@ export async function checkComponents(application) {
     await page.screenshot(); // Buffer only, never written.
   }
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await ragNotice.getByRole('button', { name: '前往设置', exact: true }).click();
+  await settings.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '语音服务' }).click();
+  await settings.getByRole('radio', { name: '本机模型', exact: true }).click();
+  await settings.getByRole('group', { name: '本机模型', exact: true }).getByRole('button', { name: '启用' }).click();
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await speechNotice.waitFor();
   const blocked = await page.evaluate(async () => {
     try {
       await window.desktop.openInterview({
@@ -185,6 +219,77 @@ export async function checkComponents(application) {
   await settings.getByRole('heading', { name: '本地组件', exact: true }).waitFor();
   const rag = settings.locator('.component-row[data-component-id="rag"]');
   const speech = settings.locator('.component-row[data-component-id="speech"]');
+  if (stageComponent) await stageComponent('rag');
+  else await checkRagTransport(application, page, settings, rag, speech);
+  await rag.getByRole('button', { name: '下载', exact: true }).click();
+  if (!stageComponent) await assertDownloadButton(page, rag.locator('.download-button'), { app: application });
+  await waitForAsync(
+    page,
+    async () =>
+      (await window.desktop.components({ op: 'status' })).items.find((item) => item.id === 'rag')
+        .phase === 'ready',
+    undefined,
+    { timeout: 180000 },
+  );
+  await rag.getByRole('button', { name: '删除：知识库检索', exact: true }).waitFor();
+  assert.equal(await rag.getByText('已就绪', { exact: true }).count(), 0);
+  assert.match(await rag.innerText(), /85\.0 MB/);
+  assert.doesNotMatch(await settings.innerText(), /MiB/);
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await page.waitForFunction(
+    () => !document.querySelector('[aria-label="面试知识库"].choice-trigger')?.disabled,
+  );
+  assert.equal(
+    await personal.getByRole('button', { name: '面试知识库', exact: true }).isEnabled(),
+    true,
+  );
+  await page.getByRole('button', { name: '个人信息', exact: true }).click();
+  await personal.waitFor({ state: 'hidden' });
+  await ragNotice.waitFor({ state: 'detached' });
+  await speechNotice.getByRole('button', { name: '前往设置', exact: true }).click();
+  await settings.getByRole('heading', { name: '语音服务', exact: true }).waitFor();
+  assert.equal(await settings.getByRole('radio', { name: '本机模型', exact: true }).getAttribute('aria-checked'), 'true');
+  if (stageComponent) await stageComponent('speech');
+  await speech.getByRole('button', { name: '下载', exact: true }).click();
+  await waitForAsync(
+    page,
+    async () => (await window.desktop.components({ op: 'status' })).phase === 'ready',
+    undefined,
+    { timeout: 180000 },
+  );
+  await speech.getByRole('button', { name: '删除：轻量语音识别', exact: true }).waitFor();
+  assert.equal(await speech.getByText('已就绪', { exact: true }).count(), 0);
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+  assert.equal(await start.isEnabled(), true);
+  await speechNotice.waitFor({ state: 'detached' });
+  assert.equal(await ragNotice.count(), 0);
+  await page.getByRole('button', { name: '知识库', exact: true }).click();
+  assert.equal(
+    await page.getByRole('button', { name: '创建知识库', exact: false }).first().isEnabled(),
+    true,
+  );
+  const state = await page.evaluate(() => window.desktop.components({ op: 'status' }));
+  assert.equal(state.phase, 'ready');
+  assert.ok(state.items.every((item) => item.optional || item.phase === 'ready'));
+  const requests = await application.evaluate(() => globalThis.componentRequests);
+  if (stageComponent) assert.deepEqual(requests, []);
+  else for (const name of ['VoxCue-Models-Speech-1.0.0.zip', 'VoxCue-Models-RAG-1.0.0.zip'])
+    assert.equal(
+      requests.filter(
+        (url) =>
+          url.startsWith('https://github.com/NCFXZ/VoxCue/releases/download/') &&
+          url.endsWith('/' + name),
+      ).length,
+      name.includes('RAG') ? 3 : 1,
+    );
+  assert.ok(requests.every((url) => !url.includes('copilot')));
+  console.log(
+    'PASS: ChatGPT/Copilot login before downloads; settings shortcuts, theme rings, MB and speech/RAG feature guards.',
+  );
+  return { page, errors };
+}
+
+async function checkRagTransport(application, page, settings, rag, speech) {
   console.log('Native components: real RAG download cancellation');
   await assertInitialDownloadProgress(
     rag.locator('.download-button'),
@@ -235,70 +340,4 @@ export async function checkComponents(application) {
   await application.evaluate(() => {
     globalThis.ragMode = 'real';
   });
-  console.log('Native components: real RAG download and installation');
-  await rag.getByRole('button', { name: '下载', exact: true }).click();
-  await assertDownloadButton(page, rag.locator('.download-button'), { app: application });
-  await waitForAsync(
-    page,
-    async () =>
-      (await window.desktop.components({ op: 'status' })).items.find((item) => item.id === 'rag')
-        .phase === 'ready',
-    undefined,
-    { timeout: 180000 },
-  );
-  await rag.getByRole('button', { name: '删除：知识库检索', exact: true }).waitFor();
-  assert.equal(await rag.getByText('已就绪', { exact: true }).count(), 0);
-  assert.match(await rag.innerText(), /85\.0 MB/);
-  assert.doesNotMatch(await settings.innerText(), /MiB/);
-  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-  await page.waitForFunction(
-    () => !document.querySelector('[aria-label="面试知识库"].choice-trigger')?.disabled,
-  );
-  assert.equal(
-    await personal.getByRole('button', { name: '面试知识库', exact: true }).isEnabled(),
-    true,
-  );
-  await page.getByRole('button', { name: '个人信息', exact: true }).click();
-  await personal.waitFor({ state: 'hidden' });
-  await ragNotice.waitFor({ state: 'detached' });
-  await speechNotice.getByRole('button', { name: '前往设置', exact: true }).click();
-  await settings.getByRole('heading', { name: '语音服务', exact: true }).waitFor();
-  assert.equal(await settings.getByRole('radio', { name: '本机模型', exact: true }).getAttribute('aria-checked'), 'true');
-  console.log('Native components: real speech download and installation');
-  await speech.getByRole('button', { name: '下载', exact: true }).click();
-  await waitForAsync(
-    page,
-    async () => (await window.desktop.components({ op: 'status' })).phase === 'ready',
-    undefined,
-    { timeout: 180000 },
-  );
-  await speech.getByRole('button', { name: '删除：轻量语音识别', exact: true }).waitFor();
-  assert.equal(await speech.getByText('已就绪', { exact: true }).count(), 0);
-  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-  assert.equal(await start.isEnabled(), true);
-  await speechNotice.waitFor({ state: 'detached' });
-  assert.equal(await ragNotice.count(), 0);
-  await page.getByRole('button', { name: '知识库', exact: true }).click();
-  assert.equal(
-    await page.getByRole('button', { name: '创建知识库', exact: false }).first().isEnabled(),
-    true,
-  );
-  const state = await page.evaluate(() => window.desktop.components({ op: 'status' }));
-  assert.equal(state.phase, 'ready');
-  assert.ok(state.items.every((item) => item.optional || item.phase === 'ready'));
-  const requests = await application.evaluate(() => globalThis.componentRequests);
-  for (const name of ['VoxCue-Models-Speech-1.0.0.zip', 'VoxCue-Models-RAG-1.0.0.zip'])
-    assert.equal(
-      requests.filter(
-        (url) =>
-          url.startsWith('https://github.com/NCFXZ/VoxCue/releases/download/') &&
-          url.endsWith('/' + name),
-      ).length,
-      name.includes('RAG') ? 3 : 1,
-    );
-  assert.ok(requests.every((url) => !url.includes('copilot')));
-  console.log(
-    'PASS: ChatGPT/Copilot login before downloads; settings shortcuts, theme rings, MB and speech/RAG feature guards.',
-  );
-  return { page, errors };
 }

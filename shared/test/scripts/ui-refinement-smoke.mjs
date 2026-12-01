@@ -3,6 +3,7 @@ import { testRoot, electron } from './test-workspace.mjs';
 import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { captureRequested } from './capture-requested.mjs';
+import { assertFixedUiZoom } from './assert-fixed-ui-zoom.mjs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -20,40 +21,6 @@ const settle = (page) =>
       .every((a) => a.effect?.getTiming().iterations === Infinity || a.playState !== 'running'),
   );
 const errors = [];
-async function fixedZoom(page) {
-  for (const key of [
-    'Control+-',
-    'Control+=',
-    'Control+Shift+=',
-    'Control+0',
-    ...(process.platform === 'darwin' ? ['Meta+-', 'Meta+=', 'Meta+Shift+=', 'Meta+0'] : []),
-  ]) {
-    await page.keyboard.press(key);
-    assert.equal(
-      await app.evaluate(
-        ({ BrowserWindow }, url) =>
-          BrowserWindow.getAllWindows()
-            .find((w) => w.webContents.getURL() === url)
-            .webContents.getZoomFactor(),
-        page.url(),
-      ),
-      1,
-    );
-  }
-  const session = await page.context().newCDPSession(page);
-  try {
-    await session.send('Input.synthesizePinchGesture', {
-      x: 180,
-      y: 160,
-      scaleFactor: 1.5,
-      relativeSpeed: 800,
-      gestureSourceType: 'touch',
-    });
-    assert.equal(await page.evaluate(() => visualViewport.scale), 1);
-  } finally {
-    await session.detach();
-  }
-}
 try {
   const rendererExits = [];
   app.on('console', (message) => {
@@ -117,12 +84,12 @@ try {
     };
   });
   const login = await app.firstWindow();
-  await fixedZoom(login);
+  await assertFixedUiZoom(app, login);
   const page = await connectUiAccount(app, login);
   page.setDefaultTimeout(15000);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.getByRole('textbox', { name: '聊天消息' }).waitFor();
-  await fixedZoom(page);
+  await assertFixedUiZoom(app, page);
   await page.evaluate(() => {
     localStorage.setItem(
       'copilot-personal-info-v1',

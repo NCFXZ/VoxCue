@@ -639,12 +639,12 @@ try {
     .waitFor();
   assert.equal(page.isClosed(), false);
   await page.evaluate(() => window.restoreUpdateWrites());
-  if (materialProbe) {
+  if (materialProbe || process.platform === 'win32') {
     const main = await app.browserWindow(page);
     assert.equal(await main.evaluate((win) => win.isEnabled()), true, 'Save failure restores input');
-    assert.equal(await updateSheetAlpha(main), null);
+    if (materialProbe) assert.equal(await updateSheetAlpha(main), null);
     await focusUiWindow(app, page);
-    await checkSaveInput(page, main, settings, false);
+    if (materialProbe) await checkSaveInput(page, main, settings, false);
     // Drop one final-save request to exercise the real timeout and inspect the
     // native sheet during the pending save. A second install must remain inert.
     await main.evaluate(win => {
@@ -662,12 +662,15 @@ try {
     await settings.getByRole('button', { name: '重启并更新', exact: true }).click();
     await waitForAsync(app, () => globalThis.heldUpdateSave === true);
     await settings.getByText('正在保存聊天并准备更新…', { exact: true }).waitFor();
-    await captureSaveSheet(main, 'light');
-    await checkAccessibleSave(page, main, settings, 'light');
+    if (materialProbe) {
+      await captureSaveSheet(main, 'light');
+      await checkAccessibleSave(page, main, settings, 'light');
+    }
     assert.equal(await main.evaluate(win => win.isEnabled()), false);
     assert.equal((await page.evaluate(() => window.desktop.updates({ op: 'install' }))).phase, 'installing');
     await settings.getByRole('alert').getByText('更新尚未安装，窗口已保留。请确认聊天已保存后重试。', { exact: true }).waitFor();
-    assert.equal(await updateSheetAlpha(main), null);
+    assert.equal(await main.evaluate(win => win.isEnabled()), true, 'Save timeout restores input');
+    if (materialProbe) assert.equal(await updateSheetAlpha(main), null);
     await page.emulateMedia({ colorScheme: 'dark' });
     await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; });
     await page.evaluate(() => document.documentElement.classList.add('dark'));
@@ -681,15 +684,17 @@ try {
       }
     });
     assert.equal(await main.evaluate((win) => win.isEnabled()), false, 'No edits after the final save');
-    await captureSaveSheet(main, 'dark');
-    await checkAccessibleSave(page, main, settings, 'dark');
+    if (materialProbe) {
+      await captureSaveSheet(main, 'dark');
+      await checkAccessibleSave(page, main, settings, 'dark');
+    }
     await app.evaluate(() => {
       globalThis.updateDriver.holdInstall = false;
       globalThis.updateDriver.emit('error', Error('synthetic install failure'));
     });
     await waitPhase(page, 'downloaded');
     assert.equal(await main.evaluate((win) => win.isEnabled()), true, 'Installer failure restores input');
-    assert.equal(await updateSheetAlpha(main), null);
+    if (materialProbe) assert.equal(await updateSheetAlpha(main), null);
   }
   for (const theme of ['light', 'dark']) {
     await page.evaluate(

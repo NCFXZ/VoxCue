@@ -23,6 +23,8 @@ export async function checkComponentRemoval(application, page, restoreCached) {
   await installUiAccount(application);
   page = await connectUiAccount(application, page);
   await page.getByRole('textbox', { name: '聊天消息', exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.interview-start-trigger')?.disabled === false);
+  assert.equal(await page.locator('.chat-settings-notices .components-notice[aria-label$="组件提示"]').count(), 0);
   await application.evaluate(({ app }) => {
     const require = process
       .getBuiltinModule('module')
@@ -326,7 +328,10 @@ require(${JSON.stringify(path.join(unpacked, 'dist-electron/windows/electron/spe
     });
     if (restoreCached) {
       await restoreCached();
-      state = await page.evaluate(() => window.desktop.components({ op: 'status' }));
+      state = await page.evaluate(async () => {
+        await window.desktop.components({ op: 'download', id: 'rag' });
+        return window.desktop.components({ op: 'download', id: 'speech' });
+      });
     } else state = await page.evaluate(() => window.desktop.components({ op: 'download' }));
     assert.equal(state.phase, 'ready', state.error);
     await application.evaluate(({ session }) => {
