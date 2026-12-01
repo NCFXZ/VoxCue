@@ -25,11 +25,11 @@
     "onnxruntime-common": "1.30.0"
   },
   "optionalDependencies": {
-    "sherpa-onnx-darwin-arm64": "1.13.8",
-    "@github/copilot-sdk-darwin-arm64": "1.0.21",
-    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.171.0-darwin-arm64"
+    "sherpa-onnx-darwin-arm64": "2.0.3",
+    "@github/copilot-sdk-darwin-arm64": "1.0.28",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.172.0-darwin-arm64"
   },
   "devDependencies": {
-    "@electron/packager": "20.3.0"
+    "@electron/packager": "20.3.1"
   }
 }

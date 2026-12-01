@@ -1,6 +1,6 @@
 import { it, expect, afterEach, vi } from 'vitest';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
-import { mkdtemp, rm, readFile, writeFile, lstat } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, lstat, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import { get } from 'node:http';
@@ -145,6 +145,11 @@ it('loopback installer serves only its token feed and verified archive; rejects 
       request.on('error', reject);
     });
     expect(status).toBe(404);
+    await rename(file, file + '.saved');
+    await writeFile(file, Buffer.alloc(f.bytes.length));
+    const replaced = await fetch(archive);
+    expect(replaced.status).toBe(409);
+    expect(await replaced.text()).toBe('');
   } finally {
     feed.close();
   }

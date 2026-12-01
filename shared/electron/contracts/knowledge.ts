@@ -15,7 +15,7 @@ export const validKnowledgeDocumentName = (name: unknown): name is string =>
 
 export type KnowledgeMode = 'keyword' | 'vector' | 'hybrid';
 export type KnowledgePhase =
-  'queued' | 'parsing' | 'embedding' | 'indexing' | 'ready' | 'failed' | 'cancelled';
+  'queued' | 'parsing' | 'embedding' | 'waiting-to-write' | 'indexing' | 'ready' | 'failed' | 'cancelled';
 export interface KnowledgeDocument {
   documentId: string;
   baseId: string;

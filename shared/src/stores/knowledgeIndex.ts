@@ -23,7 +23,7 @@ interface IndexState {
 }
 const message = (e: unknown) => (e instanceof Error ? e.message : '知识库操作失败。');
 const processing = (status?: KnowledgeStatus) =>
-  !!status && ['queued', 'parsing', 'embedding', 'indexing'].includes(status.phase);
+  !!status && ['queued', 'parsing', 'embedding', 'waiting-to-write', 'indexing'].includes(status.phase);
 interface IndexJob {
   id: string;
   baseId: string;

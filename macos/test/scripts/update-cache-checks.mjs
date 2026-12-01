@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, sign } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, open, rename, access, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import workspace from '../../../shared/scripts/workspace.mjs';
@@ -220,6 +220,10 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
         if (Date.now() > deadline) throw Error('No streamed partial archive');
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      const stat = fs.lstatSync(file, { bigint: true });
+      const journal = JSON.parse(fs.readFileSync(globalThis.cachePath + '/release-cache.json', 'utf8'));
+      if (journal.partial?.identity !== [stat.dev, stat.ino, stat.birthtimeNs].join('/'))
+        throw Error('Streamed bytes were written before recording file identity');
       fs.writeFileSync(globalThis.cachePath + '/archives/keep.txt', 'unrelated');
       const one = globalThis.cacheDriver.dispose(),
         two = globalThis.cacheDriver.dispose();
@@ -253,6 +257,33 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
       true,
     );
     await dispose();
+    for (const name of ['crash-owned', 'crash-replaced', 'crash-legacy']) {
+      await start(name);
+      await dispose();
+      const cache = path.join(directory, name);
+      const journal = path.join(cache, 'release-cache.json');
+      const partial = path.join(cache, 'archives', update.url + '.partial');
+      const state = JSON.parse(await readFile(journal, 'utf8'));
+      state.download = state.info;
+      const handle = await open(partial, 'wx', 0o600);
+      try {
+        const stat = await handle.stat({ bigint: true });
+        if (name !== 'crash-legacy') state.partial = { identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/') };
+        await handle.writeFile('interrupted');
+      } finally { await handle.close(); }
+      await writeFile(journal, JSON.stringify(state));
+      if (name === 'crash-replaced') {
+        await rename(partial, partial + '.original');
+        await writeFile(partial, 'replacement', { mode: 0o600 });
+      }
+      const before = { ...counts };
+      assert.equal((await start(name, true)).phase, 'available');
+      assert.deepEqual(counts, before);
+      assert.equal((await host.evaluate(() => globalThis.cacheUpdates.download())).phase, 'downloaded');
+      if (name === 'crash-owned') await assert.rejects(access(partial), { code: 'ENOENT' });
+      else assert.equal(await readFile(partial, 'utf8'), name === 'crash-legacy' ? 'interrupted' : 'replacement');
+      await dispose();
+    }
     for (const mode of ['signature', 'archive', 'linked-archive']) {
       await start(mode);
       await host.evaluate(() => globalThis.cacheUpdates.download());
@@ -274,11 +305,16 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
         }
       }, mode);
       const before = { ...counts };
-      assert.equal((await start(mode)).phase, mode === 'archive' ? 'available' : 'error');
+      assert.equal((await start(mode)).phase, mode === 'signature' ? 'error' : 'available');
       assert.deepEqual(counts, before);
-      if (mode === 'archive') {
+      if (mode !== 'signature') {
         assert.equal((await host.evaluate(() => globalThis.cacheUpdates.download())).phase, 'downloaded');
         assert.deepEqual(counts, { ...before, archives: before.archives + 1 });
+        if (mode === 'linked-archive') {
+          const archive = path.join(directory, mode, 'archives', update.url);
+          assert.ok((await lstat(archive)).isSymbolicLink());
+          assert.deepEqual(await readFile(archive + '.original'), bytes);
+        }
       }
       await dispose();
     }

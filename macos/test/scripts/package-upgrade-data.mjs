@@ -25,7 +25,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 
 const targetVersion = workspace.platformRequire('./package.json').version;
-const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', targetVersion].includes(version);
+const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', targetVersion].includes(version);
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
   if (result.error || result.status !== 0)
@@ -267,7 +267,8 @@ export async function verifyPreviousVersionData({
 }) {
   await requireGuestIsolation();
   const currentProfile = usesCurrentProfile(fromVersion);
-  const hasPerLibraryIndex = ['1.3.5', '1.3.6'].includes(fromVersion);
+  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1'].includes(fromVersion);
+  const hasPendingAttachments = ['1.3.6', '1.5.1'].includes(fromVersion);
   const previousZip = await verifiedUpgradeArchive(fromVersion);
   const original = `upgrademacoriginal ${fromVersion} original: 中文与 English remain byte-for-byte intact.\n`;
   const baseName = `${fromVersion} 覆盖升级资料`;
@@ -324,11 +325,12 @@ export async function verifyPreviousVersionData({
   let offerCheckedAt;
   async function checkCachedOffer(page, version) {
     if (offerCheckedAt === undefined) return;
-    await waitForAsync(page, async () => {
-      const state = await window.desktop.updates({ op: 'status' });
-      return !['checking', 'downloading'].includes(state.phase);
-    }, undefined, { timeout: 15000 });
-    const state = await page.evaluate(() => window.desktop.updates({ op: 'status' }));
+    // The renderer can mount before the native window is shown and starts its update check.
+    const state = await waitForAsync(page, () => window.desktop.updates({ op: 'status' }), undefined, {
+      timeout: 15000,
+      matches: value => (value.lastCheckedAt !== null || value.error !== null) &&
+        !['checking', 'downloading'].includes(value.phase),
+    });
     assert.deepEqual({ currentVersion: state.currentVersion, autoDownload: state.autoDownload,
       phase: state.phase, availableVersion: state.availableVersion, lastCheckedAt: state.lastCheckedAt,
       error: state.error }, { currentVersion: version, autoDownload: false,
@@ -433,7 +435,7 @@ export async function verifyPreviousVersionData({
         feed.close();
       }
     }
-    if (fromVersion === '1.3.6') {
+    if (hasPendingAttachments) {
       const fileInput = old.getByLabel('添加聊天文件', { exact: true }).and(old.locator(':enabled'));
       await fileInput.setInputFiles({
         name: attachmentName, mimeType: 'text/plain', buffer: Buffer.from(attachmentText),
@@ -446,6 +448,14 @@ export async function verifyPreviousVersionData({
     await panel.getByRole('button', { name: '保存', exact: true }).click();
     const section = panel.locator('details[aria-label="简历摘要"]');
     if (!(await section.evaluate((node) => node.open))) await section.locator('summary').click();
+    // Archived panels expand a clipped ::details-content before the edit button
+    // can receive pointer input. Wait for that disclosure's finite transitions.
+    await section.evaluate(async node => {
+      node.getBoundingClientRect();
+      await Promise.allSettled(node.getAnimations({ subtree: true })
+        .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+        .map(animation => animation.finished));
+    });
     await section.getByRole('button', { name: '编辑', exact: true }).click();
     const editor = old.getByRole('dialog', { name: '编辑简历摘要', exact: true });
     await editor
@@ -558,7 +568,7 @@ export async function verifyPreviousVersionData({
     }
     await replaceOwnedBundle(bundle, zip);
     let current = await launch(targetVersion);
-    if (fromVersion === '1.3.6') await checkPendingAttachment(current, attachmentName, attachmentText);
+    if (hasPendingAttachments) await checkPendingAttachment(current, attachmentName, attachmentText);
     await checkCachedOffer(current, targetVersion);
     const migrated = currentProfile
       ? before

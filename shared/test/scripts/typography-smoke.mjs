@@ -569,7 +569,9 @@ try {
       if (menu === 'model') await openModelMenu(page);
       else if (menu === 'effort') await openReasoningControl(page);
       else await page.getByRole('button', { name: label, exact: true }).click();
-      await page.mouse.move(0, 0);
+      // The open menu owns pointer events. Park inside the window, away from its resize edges.
+      const composer = await page.locator('.chat-composer textarea').boundingBox();
+      await page.mouse.move(composer.x + composer.width / 2, composer.y + composer.height / 2);
       await inspect(page, `chat-menu-${menu}-${theme}`);
       await page.keyboard.press('Escape');
     }

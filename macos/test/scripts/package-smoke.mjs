@@ -169,8 +169,8 @@ for (const file of [
   'dist-electron/shared/electron/backend/atomicFile.js',
   'dist-electron/shared/electron/backend/screenshot/worker.js',
   'dist-electron/shared/electron/backend/screenshot/host.js',
-  'node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.5.node',
-  'node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.7.dylib',
+  'node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.6.node',
+  'node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.8.dylib',
 ]) {
   assert.equal(asar.statFile(archive, file).unpacked, true, 'Actual unpacked runtime closure: ' + file);
   assert.ok((await lstat(path.join(archive + '.unpacked', file))).isFile());
@@ -182,7 +182,7 @@ assert.equal(
   JSON.parse(
     asar.extractFile(path.join(resources, 'app.asar'), 'node_modules/ws/package.json').toString(),
   ).version,
-  '8.22.2',
+  '8.23.1',
 );
 assert.ok(entries.includes('/dist/mobile.html'));
 assert.ok(entries.includes('/dist/.vite/manifest.json'));
@@ -190,7 +190,7 @@ assert.equal(
   JSON.parse(
     asar.extractFile(path.join(resources, 'app.asar'), 'node_modules/zod/package.json').toString(),
   ).version,
-  '4.6.6',
+  '4.6.7',
 );
 assert.ok(
   !entries.some((file) => /\/node_modules\/zod\/.* \d+\./.test(file)),
@@ -765,7 +765,7 @@ try {
   // Refresh the renderer after installing the synthetic account service.
   await page.reload();
   const mainPage = await connectUiAccount(app, page);
-  const mobile = await app.evaluate(async ({ app }) => {
+  const mobile = await app.evaluate(async ({ app, BrowserWindow }) => {
     const load = process
       .getBuiltinModule('module')
       .createRequire(app.getAppPath() + '/package.json');
@@ -822,7 +822,7 @@ try {
       for (const file of files)
         if (!(await assets.read('/' + file))?.body.length)
           throw Error('Incomplete packaged mobile closure');
-      return {
+      const assetCheck = {
         files: files.size,
         state: service.state().status,
         denied: await Promise.all(
@@ -831,6 +831,44 @@ try {
           ),
         ),
       };
+      const phone = new BrowserWindow({
+        width: 390,
+        height: 844,
+        webPreferences: {
+          partition: 'voxcue-package-mobile',
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      try {
+        phone.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        phone.webContents.on('will-navigate', event => event.preventDefault());
+        await phone.loadURL(service.pairing().url);
+        const evaluate = (script) => phone.webContents.executeJavaScript(script);
+        const waitFor = async (read, label) => {
+          const deadline = Date.now() + 10000;
+          do {
+            const result = await read();
+            if (result) return result;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          } while (Date.now() < deadline);
+          throw Error('Packaged mobile pairing timed out at ' + label);
+        };
+        if (await evaluate('navigator.onLine')) throw Error('Expected the guest without an internet route');
+        await waitFor(() => evaluate("!!document.querySelector('.mobile-connect:not(:disabled)')"), 'connect button');
+        await evaluate("document.querySelector('.mobile-connect').click()");
+        const code = await waitFor(() => evaluate("document.querySelector('.mobile-pairing-code')?.textContent"), 'phone code');
+        await waitFor(() => service.pending?.socket, 'authenticated socket');
+        const pending = service.state().pending;
+        if (!pending || !/^\d{6}$/.test(pending.code) || pending.code !== code.replace(/\s/g, ''))
+          throw Error('Phone and desktop pairing codes differ');
+        const approved = service.approve(pending.id).status;
+        await waitFor(() => evaluate("!!document.querySelector('.mobile-connection-state.is-connected')"), 'approval on phone');
+        return { ...assetCheck, approved, online: await evaluate('navigator.onLine') };
+      } finally {
+        phone.destroy();
+      }
     } finally {
       await service.disconnect();
     }
@@ -838,8 +876,10 @@ try {
   assert.ok(mobile.files >= 2);
   assert.deepEqual(mobile.denied, [404, 404, 404]);
   assert.equal(mobile.state, 'waiting', 'Loading assets does not bypass pairing approval');
+  assert.equal(mobile.approved, 'connected');
+  assert.equal(mobile.online, false);
   console.log(
-    'PASS: final ASAR ws/LAN service and complete mobile asset closure; private desktop files denied.',
+    'PASS: final ASAR mobile assets and approved LAN WebSocket pairing without internet; private desktop files denied.',
   );
   {
     await mainPage.waitForFunction(() =>

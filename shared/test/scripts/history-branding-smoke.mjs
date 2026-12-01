@@ -154,6 +154,44 @@ try {
     await main.evaluate(() => {
       const frames = [];
       let frame;
+      let timingError = 'The product did not start a view transition';
+      const startTransition = document.startViewTransition;
+      document.startViewTransition = function (...args) {
+        delete document.startViewTransition;
+        const transition = startTransition.apply(this, args);
+        transition.ready.then(() => {
+          const root = document.documentElement;
+          const readTiming = (side) => {
+            const style = getComputedStyle(root, `::view-transition-${side}(screen)`);
+            return [style.animationName, style.animationDuration, style.animationDelay, style.animationTimingFunction];
+          };
+          const easing = 'cubic-bezier(0.2, 0, 0, 1)';
+          const actual = [readTiming('old'), readTiming('new')];
+          const expected = [
+            ['screen-exit, view-fade-out', '0.24s, 0.096s', '0s', easing],
+            ['screen-enter, view-fade-in', '0.24s, 0.204s', '0s, 0.036s', easing],
+          ];
+          if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+            timingError = 'Unexpected page animation timing: ' + JSON.stringify(actual);
+            return;
+          }
+          const animations = document.getAnimations();
+          const snapshots = animations.filter((animation) =>
+            ['::view-transition-old(screen)', '::view-transition-new(screen)'].includes(animation.effect?.pseudoElement),
+          );
+          if (snapshots.length !== 4 || snapshots.some((animation) => animation.playbackRate !== 1)) {
+            timingError = 'Expected four page snapshot animations at their original playback rate: ' +
+              JSON.stringify(animations.map(({ animationName, effect, playbackRate }) =>
+                [animationName, effect?.pseudoElement, playbackRate]));
+            return;
+          }
+          // Slow the real snapshots only after validating both product animations.
+          // This lets a low-refresh guest paint their short overlap on multiple frames.
+          for (const animation of snapshots) animation.updatePlaybackRate(0.2);
+          timingError = '';
+        }).catch((error) => { timingError = String(error); });
+        return transition;
+      };
       const sample = (time) => {
         const root = document.documentElement;
         if (root.dataset.viewDirection) {
@@ -175,17 +213,23 @@ try {
         frame = requestAnimationFrame(sample);
       };
       frame = requestAnimationFrame(sample);
-      window.historyViewFrames = { frames, stop: () => cancelAnimationFrame(frame) };
+      window.historyViewFrames = {
+        stop() {
+          delete document.startViewTransition;
+          cancelAnimationFrame(frame);
+          return { frames, timingError };
+        },
+      };
     });
   };
   const finishViewFrames = async (direction) => {
     await main.waitForFunction(() => !document.documentElement.dataset.viewDirection);
-    const frames = await main.evaluate(() => {
+    const { frames, timingError } = await main.evaluate(() => {
       const probe = window.historyViewFrames;
-      probe.stop();
       delete window.historyViewFrames;
-      return probe.frames;
+      return probe.stop();
     });
+    assert.equal(timingError, '');
     const intermediate = frames.filter(
       (frame) =>
         frame.direction === direction &&
@@ -199,6 +243,9 @@ try {
       direction + ': both complete pages must have intermediate opacity frames: ' +
         JSON.stringify(frames.map(({ time, direction, old, next }) => [time, direction, old.opacity, next.opacity])),
     );
+    assert.ok(intermediate.some((frame, i) => i > 0 &&
+      frame.old.opacity < intermediate[i - 1].old.opacity &&
+      frame.next.opacity > intermediate[i - 1].next.opacity), 'Both page fades must advance');
     const axis = direction === 'page' ? 'y' : 'x';
     const sign = direction === 'back' ? 1 : -1;
     assert.ok(

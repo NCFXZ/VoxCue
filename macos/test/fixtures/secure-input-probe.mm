@@ -3,6 +3,13 @@
 #include <cstring>
 #include <cmath>
 
+@interface SyntheticFlippedOwner : NSView
+@end
+@implementation SyntheticFlippedOwner
+- (BOOL)isFlipped { return YES; }
+@end
+static __weak NSView *fixtureOwner;
+
 static NSView *findView(NSView *view, void *address) {
     if ((__bridge void *)view == address) return view;
     for (NSView *child in view.subviews) {
@@ -35,8 +42,8 @@ static NSTextField *findField(NSView *view, NSString *label) {
     return nil;
 }
 static napi_value probe(napi_env env, napi_callback_info info) {
-    char action[20], labelBytes[100]; napi_value args[3], result;
-    size_t count = 3, length = 0;
+    char action[20], labelBytes[100]; napi_value args[5], result;
+    size_t count = 5, length = 0;
     napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
     if (count < 1 || napi_get_value_string_utf8(env, args[0], action, sizeof(action), &length) != napi_ok) {
         napi_throw_error(env, nullptr, "Invalid fixture action"); return nullptr;
@@ -49,21 +56,42 @@ static napi_value probe(napi_env env, napi_callback_info info) {
         }
         label = [NSString stringWithUTF8String:labelBytes];
     }
-    NSView *root = count == 3 ? ownedView(env, args[2]) : NSApp.keyWindow.contentView;
-    if (count == 3 && !root) {
+    NSView *root = count >= 3 ? ownedView(env, args[2]) : NSApp.keyWindow.contentView;
+    if (count >= 3 && !root) {
         napi_throw_error(env, nullptr, "Owned synthetic window is unavailable"); return nullptr;
+    }
+    if (!strcmp(action, "flipped-owner") || !strcmp(action, "unflipped-owner")) {
+        if (count != 3 || fixtureOwner) { napi_throw_error(env, nullptr, "Expected one test owner"); return nullptr; }
+        NSView *view = !strcmp(action, "flipped-owner") ? [SyntheticFlippedOwner new] : [NSView new];
+        view.frame = root.bounds;
+        [view setBoundsOrigin:NSMakePoint(7, 11)];
+        [root addSubview:view];
+        fixtureOwner = view;
+        void *address = (__bridge void *)view;
+        napi_create_buffer_copy(env, sizeof(address), &address, nullptr, &result);
+        return result;
+    } else if (!strcmp(action, "retire-owner") && count == 3 && root == fixtureOwner) {
+        [root removeFromSuperview];
+        fixtureOwner = nil;
+        return nullptr;
     }
     NSTextField *field = findField(root, label);
     NSTextView *editor = (NSTextView *)field.currentEditor;
-    NSString *state = !field ? @"closed" : field.hidden ? @"hidden" :
+    NSView *clip = field.superview, *owner = clip.superview;
+    NSString *state = !field ? @"closed" : field.isHiddenOrHasHiddenAncestor ? @"hidden" :
         [field isKindOfClass:NSSecureTextField.class] ? @"masked" : @"visible";
     if (!strcmp(action, "geometry")) {
-        NSRect bounds = field.superview.bounds, frame = field.frame;
+        NSRect bounds = owner.bounds, frame = [field convertRect:field.bounds toView:owner];
+        auto top = [&](NSRect rect) {
+            return owner.isFlipped ? NSMinY(rect) - NSMinY(bounds) : NSMaxY(bounds) - NSMaxY(rect);
+        };
         NSColor *ink = [field.textColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
         NSDictionary *geometry = @{@"state": state,
             @"x": @(NSMinX(frame) - NSMinX(bounds)),
-            @"y": @(field.superview.isFlipped ? NSMinY(frame) - NSMinY(bounds) : NSMaxY(bounds) - NSMaxY(frame)),
+            @"y": @(top(frame)),
             @"width": @(NSWidth(frame)), @"height": @(NSHeight(frame)),
+            @"clip": @{@"x": @(NSMinX(clip.frame) - NSMinX(bounds)), @"y": @(top(clip.frame)),
+                @"width": @(NSWidth(clip.frame)), @"height": @(NSHeight(clip.frame))},
             @"font": @(field.font.pointSize), @"dark": @([field.appearance.name isEqual:NSAppearanceNameDarkAqua]),
             @"length": @((editor.string ?: field.stringValue).length),
             @"focused": @(editor && field.window.firstResponder == editor),
@@ -73,6 +101,29 @@ static napi_value probe(napi_env env, napi_callback_info info) {
             @"backingScale": @(field.window.backingScaleFactor)};
         NSData *json = [NSJSONSerialization dataWithJSONObject:geometry options:0 error:nil];
         napi_create_string_utf8(env, (const char *)json.bytes, json.length, &result);
+        return result;
+    } else if (!strcmp(action, "hit") || !strcmp(action, "click")) {
+        double x, y;
+        if (count != 5 || !field || napi_get_value_double(env, args[3], &x) != napi_ok ||
+            napi_get_value_double(env, args[4], &y) != napi_ok || !std::isfinite(x) || !std::isfinite(y)) {
+            napi_throw_error(env, nullptr, "Invalid owned input point"); return nullptr;
+        }
+        NSRect bounds = owner.bounds;
+        NSPoint point = NSMakePoint(NSMinX(bounds) + x, owner.isFlipped ? NSMinY(bounds) + y : NSMaxY(bounds) - y);
+        NSWindow *window = owner.window;
+        NSView *surface = window.contentView;
+        NSView *hit = [surface hitTest:[owner convertPoint:point toView:surface.superview]];
+        if (!strcmp(action, "click")) {
+            auto event = [&](NSEventType type) {
+                return [NSEvent mouseEventWithType:type location:[owner convertPoint:point toView:nil] modifierFlags:0
+                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+                    eventNumber:1 clickCount:1 pressure:type == NSEventTypeLeftMouseDown ? 1 : 0];
+            };
+            // A text control may run a tracking loop until mouse-up.
+            [NSApp postEvent:event(NSEventTypeLeftMouseUp) atStart:YES];
+            [window sendEvent:event(NSEventTypeLeftMouseDown)];
+        }
+        napi_get_boolean(env, hit == clip || [hit isDescendantOf:clip], &result);
         return result;
     } else if (!strcmp(action, "type")) {
         if (!editor) { napi_throw_error(env, nullptr, "Synthetic field has no editor"); return nullptr; }

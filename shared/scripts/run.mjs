@@ -39,7 +39,11 @@ if (platform === 'macos' && task.startsWith('test:')) {
   );
   runtimeDirectory = (await prepareRuntime()).directory;
 }
-const child = spawn(process.execPath, [executable, 'run', task, ...args], {
+const nodeLauncher = /\.[cm]?js$/i.test(executable);
+const command = nodeLauncher ? process.execPath : executable;
+const commandArgs = ['run', task, ...args];
+if (nodeLauncher) commandArgs.unshift(executable);
+const child = spawn(command, commandArgs, {
   cwd: directory,
   stdio: 'inherit',
   env: {

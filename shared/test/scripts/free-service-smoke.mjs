@@ -37,7 +37,10 @@ async function assertSidebarLayout(main, inline = false) {
       .getBoundingClientRect();
     const avatar = node.closest('.user-button').querySelector('.avatar').getBoundingClientRect();
     const note = node.getBoundingClientRect();
-    const heading = node.querySelector('.account-usage-heading').getBoundingClientRect();
+    const headingElement = node.querySelector('.account-usage-heading');
+    const heading = headingElement.getBoundingClientRect();
+    const headingText = document.createRange();
+    headingText.selectNodeContents(headingElement);
     return {
       right: rect.right,
       left: rect.left,
@@ -46,6 +49,8 @@ async function assertSidebarLayout(main, inline = false) {
       rows: new Set([...range.getClientRects()].map((row) => Math.round(row.top))).size,
       valueTop: rect.top,
       headingTop: heading.top,
+      headingTextTop: headingText.getBoundingClientRect().top,
+      valueBoxTop: node.querySelector('.account-usage-values').getBoundingClientRect().top,
       headingBottom: heading.bottom,
       headingLeft: heading.left,
       emailLeft: email.left,
@@ -66,8 +71,9 @@ async function assertSidebarLayout(main, inline = false) {
   assert.ok(Math.abs(layout.avatarCenter - layout.textCenter) <= 1, 'Avatar centers with the text');
   if (inline)
     assert.ok(
-      Math.abs(layout.valueTop - layout.headingTop) <= 1,
-      'Single period stays on one line',
+      Math.abs(layout.valueBoxTop - layout.headingTop) <= 1 &&
+        Math.abs(layout.valueTop - layout.headingTextTop) <= 1,
+      'Single period stays on one line: ' + JSON.stringify(layout),
     );
   else {
     assert.ok(layout.valueTop >= layout.headingBottom, 'Provider title is above the quota row');

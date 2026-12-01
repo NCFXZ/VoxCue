@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { constants, createReadStream, type Stats } from 'node:fs';
+import { constants, createReadStream, type BigIntStats, type Stats } from 'node:fs';
 import { open, lstat, type FileHandle } from 'node:fs/promises';
 import type { ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
 import { macArchiveByteLimit } from '../../../shared/electron/backend/updates/releases';
@@ -15,6 +15,7 @@ export class CorruptArchive extends Error {
     super(message);
   }
 }
+export class UnsafeArchive extends Error {}
 
 export function sameArchiveVersion(observed: Stats, current: Stats) {
   return current.isFile() && current.nlink === 1 && current.uid === observed.uid &&
@@ -25,6 +26,11 @@ export function sameArchiveVersion(observed: Stats, current: Stats) {
 export const openArchive = (file: string) =>
   open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
+export const partialIdentity = (stat: BigIntStats) =>
+  stat.isFile() && stat.ino > 0n && stat.birthtimeNs > 0n
+    ? [stat.dev, stat.ino, stat.birthtimeNs].join('/')
+    : undefined;
+
 export async function verifyDownload(file: string, update: ArchiveIntegrity, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (update.size > macArchiveByteLimit) throw Error('Update archive too large');
@@ -32,7 +38,7 @@ export async function verifyDownload(file: string, update: ArchiveIntegrity, sig
   try {
     const stat = await input.stat();
     if (!stat.isFile() || stat.uid !== process.getuid!() || stat.nlink !== 1)
-      throw Error('Invalid update archive');
+      throw new UnsafeArchive('Invalid update archive');
     if (stat.size !== update.size) throw new CorruptArchive('Invalid update archive size', stat);
     const hash = createHash('sha512');
     for await (const chunk of createReadStream(file, { fd: input, signal, autoClose: false })) hash.update(chunk);
@@ -147,6 +153,7 @@ export async function downloadArchive(
   signal: AbortSignal,
   fetcher: ReleaseFetch,
   progress: (percent: number) => void,
+  created?: (output: FileHandle) => Promise<void>,
 ) {
   if (update.size > macArchiveByteLimit) throw Error('Update archive too large');
   signal.throwIfAborted();
@@ -158,7 +165,10 @@ export async function downloadArchive(
       bytes += chunk.length;
       progress((bytes / update.size) * 100);
     }, {
-      beforeRead: async () => { output = await open(file, 'wx', 0o600); },
+      beforeRead: async () => {
+        output = await open(file, 'wx', 0o600);
+        await created?.(output);
+      },
     });
     await output!.sync();
   } finally {

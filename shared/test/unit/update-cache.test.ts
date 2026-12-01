@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { link, mkdtemp, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { lstatSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
 import ts from 'typescript';
 import { EventEmitter } from 'node:events';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -13,7 +14,7 @@ import {
   validateSignedWindowsUpdate,
   windowsUpdatePayload,
 } from '../../electron/backend/updates/windowsManifest';
-import { AppUpdater } from 'electron-updater';
+import { AppUpdater, NsisUpdater } from 'electron-updater';
 import { DownloadedUpdateHelper } from 'electron-updater/out/DownloadedUpdateHelper';
 import { configurePlatformUpdates } from '../../../shared/electron/backend/updates/driver';
 import {
@@ -718,31 +719,69 @@ describe('Windows stock pending cache ownership', () => {
       await service.dispose();
     }
   });
-  it('retires owned pending installers across consecutive upgrades while keeping the NSIS baseline and unknown files', async () => {
+  it('retires owned installers while NSIS replaces a stale blockmap and reuses its next baseline', async () => {
     let installedVersion = '1.0.0';
     const pending = path.join(root, 'stock/pending');
     await mkdir(pending, { recursive: true });
     const baseline = path.join(root, 'stock/installer.exe');
-    const oldBlockmap = path.join(root, 'stock/current.blockmap');
+    const cachedMap = path.join(root, 'stock/current.blockmap');
     const legacy = path.join(pending, 'VoxCue-Setup-0.9.9-x64.exe');
-    for (const file of [baseline, oldBlockmap, legacy]) await writeFile(file, 'keep');
+    const original = Buffer.from('original installer');
+    const originalMap = Buffer.from('original blockmap');
+    await writeFile(baseline, original);
+    await writeFile(cachedMap, originalMap);
+    await writeFile(legacy, 'keep');
+    const config = path.join(root, 'app-update.yml');
+    await writeFile(config, 'updaterCacheDirName: stock\n');
+    const blockmap = gzipSync(JSON.stringify({ version: '2', files: [
+      { name: 'file', offset: 0, sizes: [payload.length], checksums: [digest] },
+    ] }));
+    const mapPath = (v: string) => `/NCFXZ/VoxCue/releases/download/windows-v${v}/VoxCue-Setup-${v}-x64.exe.blockmap`;
     let previous: string | undefined;
     for (const version of ['1.0.1', '1.0.2', '1.0.3']) {
-      const { driver, updater } = setup(async input => {
+      const updater = new NsisUpdater(null, {
+        version: installedVersion, name: 'VoxCue', isPackaged: true, appUpdateConfigPath: config,
+        userDataPath: root, baseCachePath: root, whenReady: async () => {}, onQuit() {}, quit() {}, relaunch() {},
+      });
+      updater.autoDownload = updater.autoInstallOnAppQuit = false;
+      const full = vi.fn(async (_url: URL, destination: string) => writeFile(destination, payload));
+      const getMap = vi.fn(async (_url: URL) => {
+        if (version === '1.0.1') throw Error('Missing new blockmap');
+        return blockmap;
+      });
+      Object.assign(updater, { httpExecutor: { download: full, downloadToBuffer: getMap } });
+      const driver = configurePlatformUpdates(updater, 'windows-x64', async input => {
+        if (String(input) === regionLookup) return new Response('loc=GB\n');
         const source = new URL(String(input)).hostname === 'api.github.com' ? release : metadata;
         return new Response(JSON.stringify(source).replaceAll('1.0.1', version));
-      });
-      updater.currentVersion = { version: installedVersion };
+      }, { cacheDirectory: cacheDirectory() });
       await driver.checkForUpdates(true);
       if (previous) await expect(readFile(previous)).rejects.toMatchObject({ code: 'ENOENT' });
-      await driver.downloadUpdate();
+      expect(await readFile(baseline)).toEqual(previous ? payload : original);
+      if (version === '1.0.2') await expect(readFile(cachedMap)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect(await readFile(cachedMap)).toEqual(previous ? blockmap : originalMap);
+      const method = vi.fn();
+      await driver.downloadUpdate(undefined, method);
+      const fallback = version === '1.0.1';
+      expect(method.mock.calls.flat()).toEqual(fallback ? ['delta', 'full_fallback'] : ['delta']);
+      expect(full).toHaveBeenCalledTimes(fallback ? 1 : 0);
+      expect(getMap.mock.calls.map(([url]) => [url.hostname, url.pathname])).toEqual(
+        (version === '1.0.2' ? [version, installedVersion] : [version]).map(v => ['github.com', mapPath(v)]),
+      );
+      if (fallback) await expect(readFile(cachedMap)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect(await readFile(cachedMap)).toEqual(blockmap);
+      expect(await readFile(baseline)).toEqual(previous ? payload : original);
       previous = updater.installerPath!;
       expect(await readFile(previous)).toEqual(payload);
       expect((await state()).ownedInstallers).toHaveLength(1);
       await driver.dispose?.();
+      // The installed NSIS executable supplies the next installer.exe. Only this
+      // installation step changes the baseline in the otherwise headless fixture.
+      await copyFile(previous, baseline);
       installedVersion = version;
     }
-    for (const file of [baseline, oldBlockmap, legacy]) expect(await readFile(file, 'utf8')).toBe('keep');
+    expect(await readFile(baseline)).toEqual(payload);
+    expect(await readFile(legacy, 'utf8')).toBe('keep');
   });
   it('remembers a published installer after a crash before stock metadata was written', async () => {
     const first = setup();

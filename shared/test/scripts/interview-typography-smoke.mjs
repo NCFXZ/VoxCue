@@ -1,5 +1,5 @@
 import { assertUiIcon } from './assert-ui-icon.mjs';
-import { connectUiAccount, waitForRestoredMainWindow } from './install-ui-account.mjs';
+import { connectUiAccount, waitForRestoredMainWindow, waitForUiEntry } from './install-ui-account.mjs';
 import { assertPlainProviderLogo } from './assert-provider-logo.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
@@ -200,7 +200,7 @@ try {
       };
     };
   });
-  const login = await app.firstWindow();
+  const login = await waitForUiEntry(app, await app.firstWindow());
   await login.reload();
   const checkBrandImage = async (target, selector) => {
     const image = target.locator(selector).first();

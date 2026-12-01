@@ -60,8 +60,19 @@ static void send(napi_threadsafe_function callback, NSString *value) {
     if (napi_call_threadsafe_function(callback, copy, napi_tsfn_nonblocking) != napi_ok)
         (void)CFBridgingRelease(copy);
 }
+@interface VoxCueInputClip : NSView
+@end
+@implementation VoxCueInputClip
+- (NSView *)hitTest:(NSPoint)point {
+    if (!NSPointInRect([self convertPoint:point fromView:self.superview], self.bounds)) return nil;
+    NSView *hit = [super hitTest:point];
+    // Chromium handles clicks on the slot's padding and forwards focus to the editor.
+    return hit == self ? nil : hit;
+}
+@end
 @interface VoxCueKeyField : NSObject <NSTextFieldDelegate>
 @property(nonatomic, weak) NSView *owner;
+@property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) NSTextField *field;
 @property(nonatomic, copy) NSString *label;
 @property(nonatomic) napi_threadsafe_function callback;
@@ -90,7 +101,8 @@ static BOOL notifyFocus(NSTextField *field, BOOL accepted) {
 - (void)install:(BOOL)visible {
     NSTextField *old = self.field;
     NSTextView *editor = (NSTextView *)old.currentEditor;
-    NSRange selection = editor ? editor.selectedRange : NSMakeRange(NSNotFound, 0);
+    BOOL hadFocus = editor && self.owner.window.firstResponder == editor;
+    NSRange selection = hadFocus ? editor.selectedRange : NSMakeRange(NSNotFound, 0);
     NSString *text = old ? self.value : @"";
     NSTextField *field = visible ? [VoxCueVisibleField new] : [VoxCueSecureField new];
     field.bezeled = NO;
@@ -108,18 +120,17 @@ static BOOL notifyFocus(NSTextField *field, BOOL accepted) {
     field.frame = old.frame;
     field.font = old.font ?: [NSFont systemFontOfSize:14];
     field.appearance = old.appearance;
-    BOOL hidden = !old || old.hidden;
     field.hidden = YES;
-    [self.owner addSubview:field positioned:NSWindowAbove relativeTo:nil];
+    [self.clip addSubview:field];
     if (editor) [old abortEditing];
     old.stringValue = @"";
     old.delegate = nil;
     [old removeFromSuperview];
     self.field = field;
     [field layoutSubtreeIfNeeded];
-    field.hidden = hidden;
-    if (!hidden) [field displayIfNeeded];
-    if (selection.location != NSNotFound && !field.hidden && self.owner.window.isKeyWindow) {
+    field.hidden = NO;
+    if (!self.clip.hidden) [field displayIfNeeded];
+    if (selection.location != NSNotFound && !self.clip.hidden && self.owner.window.isKeyWindow) {
         [self.owner.window makeFirstResponder:field];
         [(NSTextView *)field.currentEditor setSelectedRange:NSIntersectionRange(selection, NSMakeRange(0, text.length))];
     }
@@ -155,7 +166,7 @@ static void disposeField() {
     active.field.delegate = nil;
     [active.field abortEditing];
     active.field.stringValue = @"";
-    [active.field removeFromSuperview];
+    [active.clip removeFromSuperview];
     if (active.callback) napi_release_threadsafe_function(active.callback, napi_tsfn_abort);
     active = nil;
 }
@@ -170,37 +181,51 @@ static napi_value begin(napi_env env, napi_callback_info info) {
     if (!callback) return fail(env);
     active = [VoxCueKeyField new];
     active.owner = view;
+    active.clip = [VoxCueInputClip new];
+    active.clip.clipsToBounds = YES;
+    active.clip.hidden = YES;
+    [view addSubview:active.clip positioned:NSWindowAbove relativeTo:nil];
     active.label = label;
     active.callback = callback;
     [active install:NO];
     return nullptr;
 }
 static napi_value layout(napi_env env, napi_callback_info info) {
-    size_t count = 7; napi_value args[7];
-    double v[5]; bool dark;
+    size_t count = 11; napi_value args[11];
+    double x, y, width, height, left, top, right, bottom, font;
+    double *numbers[] = {&x, &y, &width, &height, &left, &top, &right, &bottom, &font};
+    bool dark;
     int32_t foreground;
     napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
-    if (count != 7 || !active.owner.window) return fail(env);
-    for (size_t i=0; i<5; ++i)
-        if (napi_get_value_double(env, args[i], &v[i]) != napi_ok || !std::isfinite(v[i]) || v[i]<0)
+    if (count != 11 || !active.owner.window) return fail(env);
+    for (size_t i = 0; i < sizeof(numbers)/sizeof(numbers[0]); ++i)
+        if (napi_get_value_double(env, args[i], numbers[i]) != napi_ok || !std::isfinite(*numbers[i]))
             return fail(env);
-    if (napi_get_value_bool(env, args[5], &dark) != napi_ok ||
-        napi_get_value_int32(env, args[6], &foreground) != napi_ok || foreground < -1 || foreground > 0xffffff)
+    if (width <= 0 || height <= 0 || font <= 0 || x < -left || y < -top ||
+        left < 0 || right < left || right > width || top < 0 || bottom < top || bottom > height ||
+        napi_get_value_bool(env, args[9], &dark) != napi_ok ||
+        napi_get_value_int32(env, args[10], &foreground) != napi_ok || foreground < -1 || foreground > 0xffffff)
         return fail(env);
     NSView *owner = active.owner;
     NSTextField *field = active.field;
-    field.font = [NSFont systemFontOfSize:v[4]];
+    field.font = [NSFont systemFontOfSize:font];
     field.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     field.textColor = foreground < 0 ? NSColor.labelColor : [NSColor
         colorWithSRGBRed:((foreground >> 16) & 255) / 255.0 green:((foreground >> 8) & 255) / 255.0
         blue:(foreground & 255) / 255.0 alpha:1];
     NSRect content = owner.bounds;
-    NSRect slot = NSMakeRect(NSMinX(content)+v[0], owner.isFlipped ? NSMinY(content)+v[1] : NSMaxY(content)-v[1]-v[3], v[2], v[3]);
-    BOOL hidden = !NSContainsRect(NSInsetRect(content, -0.5, -0.5), slot) || NSIsEmptyRect(slot);
+    NSRect slot = NSMakeRect(NSMinX(content) + x, owner.isFlipped ? NSMinY(content) + y : NSMaxY(content) - y - height, width, height);
+    NSRect visible = NSMakeRect(NSMinX(slot) + left, owner.isFlipped ? NSMinY(slot) + top : NSMaxY(slot) - bottom,
+        right - left, bottom - top);
+    BOOL hidden = NSIsEmptyRect(visible) || !NSContainsRect(NSInsetRect(content, -0.5, -0.5), visible);
+    if (hidden && field.currentEditor && owner.window.firstResponder == field.currentEditor)
+        [owner.window makeFirstResponder:nil];
+    active.clip.hidden = hidden;
+    active.clip.frame = visible;
     CGFloat lineHeight = MIN(NSHeight(slot), ceil(field.intrinsicContentSize.height));
-    field.frame = NSMakeRect(NSMinX(slot), floor(NSMidY(slot)-lineHeight/2), NSWidth(slot), lineHeight);
+    NSRect line = NSMakeRect(NSMinX(slot), floor(NSMidY(slot)-lineHeight/2), NSWidth(slot), lineHeight);
+    field.frame = [active.clip convertRect:line fromView:owner];
     [field layoutSubtreeIfNeeded];
-    field.hidden = hidden;
     if (!hidden) [field displayIfNeeded];
     return nullptr;
 }
@@ -211,7 +236,7 @@ static napi_value command(napi_env env, napi_callback_info info) {
     if ([action isEqual:@"close"]) { disposeField(); return nullptr; }
     if (!active.owner.window) return fail(env);
     if ([action isEqual:@"focus"]) {
-        if (!active.field.hidden && active.owner.window.isKeyWindow)
+        if (!active.clip.hidden && active.owner.window.isKeyWindow)
             [active.owner.window makeFirstResponder:active.field];
     } else if ([action isEqual:@"reveal"] || [action isEqual:@"mask"]) {
         [active install:[action isEqual:@"reveal"]];

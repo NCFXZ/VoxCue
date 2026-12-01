@@ -7,7 +7,7 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 
 // Published, unchanged arm64 ZIPs. These pins authenticate the old bytes before
 // staging or extracting them; a rebuilt old version is not an upgrade baseline.
-// Sources: NCFXZ/VoxCue-releases v1.1.1 and NCFXZ/VoxCue v1.2.2 through v1.3.6.
+// Sources: NCFXZ/VoxCue-releases v1.1.1 and NCFXZ/VoxCue v1.2.2 through v1.5.1.
 const baselines = {
   '1.1.1': {
     size: 608058445,
@@ -41,6 +41,10 @@ const baselines = {
   '1.3.6': {
     size: 625493117,
     sha256: '697e4019a00dc640b02a001aafa78cb28f54d75b20a889245c89df2b61d8bf28',
+  },
+  '1.5.1': {
+    size: 625188595,
+    sha256: 'd5aa8f5b8d984c2ef98906c0ed4270b28a32e98fbc8e57e34215827426779561',
   },
 };
 export const upgradeBaselineVersions = Object.freeze(Object.keys(baselines));

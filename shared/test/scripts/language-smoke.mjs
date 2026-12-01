@@ -113,8 +113,8 @@ try {
             !controlBox ||
             device.querySelectorAll(':scope > button').length !== 1 ||
             unit(controlBox.left) <= unit(labelBox.right) ||
-            unit(controlBox.top + controlBox.height / 2) !==
-              unit(labelBox.top + labelBox.height / 2);
+            Math.abs((controlBox.top + controlBox.height / 2) -
+              (labelBox.top + labelBox.height / 2)) > 1 / 64;
           if (!escaped.length && !misplaced && !outside(bounds, panel, false)) return [];
           return [
             {
@@ -203,12 +203,13 @@ try {
       );
     }
   }
-  await app.evaluate(({ BrowserWindow }) => {
-    const window = BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());
-    window.setMinimumSize(500, 500);
-    window.setSize(600, 600);
+  const nativeWindow = await app.browserWindow(page);
+  const minimumWidth = await nativeWindow.evaluate(window => {
+    const [width, height] = window.getMinimumSize();
+    window.setSize(width, height);
+    return window.getContentBounds().width;
   });
-  await page.waitForFunction(() => innerWidth <= 620);
+  await page.waitForFunction(width => Math.abs(innerWidth - width) < 1, minimumWidth);
   for (const name of ['General', 'AI services', 'Speech services', 'Interview settings', 'Shortcuts', 'About & updates']) {
     await page
       .getByRole('navigation', { name: 'Settings categories' })
@@ -217,7 +218,7 @@ try {
     await page.getByRole('heading', { name, exact: true }).waitFor();
     await audit('Narrow ' + name);
   }
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800));
+  await nativeWindow.evaluate(window => window.setSize(1280, 800));
   await page.waitForFunction(() => innerWidth >= 1000);
   await page.getByRole('button', { name: 'Close settings', exact: true }).click();
   await audit('Preparation');

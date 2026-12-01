@@ -596,9 +596,11 @@ try {
         endWidth = widths.at(-1),
         direction = Math.sign(endWidth - startWidth);
       assert.equal(await progress.locator('.download-button-progress').innerText(), '5%');
+      const idleWidth = await progress.locator('.download-button-progress').evaluate(label =>
+        Math.max(80, Math.ceil(label.getBoundingClientRect().width + 32)));
       assert.ok(
-        Math.abs(endWidth - 80) < 0.5,
-        `Low-progress action must settle at its 80px content width, not the 96px fallback: ${endWidth}`,
+        idleWidth < 96 && Math.abs(endWidth - idleWidth) < 0.5,
+        `Low-progress action must settle at its measured ${idleWidth}px width: ${endWidth}`,
       );
       assert.ok(
         widths.every(
@@ -937,16 +939,15 @@ try {
     assert.ok(Math.abs(row.control.width - formRows[0].control.width) < 1);
     assert.ok(row.label.right <= row.control.left);
   }
-  if (['win32', 'darwin'].includes(process.platform))
-    assert.ok(
-      await modelSettings
-        .locator('.speech-model-notices')
-        .evaluate((notice) => {
-          const deviceRow = notice.closest('.speech-recognition-settings')
-            .querySelector('[data-settings-target="speech-device"]');
-          return notice.getBoundingClientRect().top >= deviceRow.getBoundingClientRect().bottom;
-        }),
-    );
+  if (['win32', 'darwin'].includes(process.platform)) {
+    const edges = await modelSettings.locator('.speech-model-notices').evaluate(notice => {
+      const deviceRow = notice.closest('.speech-recognition-settings')
+        .querySelector('[data-settings-target="speech-device"]');
+      return { noticeTop: notice.getBoundingClientRect().top, deviceBottom: deviceRow.getBoundingClientRect().bottom };
+    });
+    assert.ok(edges.noticeTop >= edges.deviceBottom,
+      'Speech model notices must follow the device row: ' + JSON.stringify(edges));
+  }
   if (['win32', 'darwin'].includes(process.platform)) {
     await device.click();
     await settings

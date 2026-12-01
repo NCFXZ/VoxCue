@@ -1,9 +1,9 @@
 {
   "name": "voxcue-workspace",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "private": true,
   "description": "Command dispatcher; dependencies are installed separately inside windows/ and macos/.",
-  "packageManager": "pnpm@11.25.0",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "build": "node shared/scripts/run.mjs build",
     "build:app-inputs": "node shared/scripts/run.mjs build:app-inputs",

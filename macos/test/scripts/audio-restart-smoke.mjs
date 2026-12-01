@@ -23,6 +23,7 @@ for (const file of [
   'shared/electron/backend/speech/recordingChannel.ts',
   'shared/electron/backend/speech/recordingVoiceFilter.ts',
   'shared/electron/backend/cancellable.ts',
+  'shared/electron/contracts/speechApi.ts',
   'shared/electron/contracts/speechSettings.ts',
   'shared/electron/contracts/components.ts',
 ]) {

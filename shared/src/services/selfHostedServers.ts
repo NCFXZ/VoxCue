@@ -10,7 +10,7 @@ function servers() {
 }
 
 export const selfHostedServers = {
-  list: () => servers().list(),
+  list: async () => servers().list(),
   configure: (kind: SelfHostedServerKind, requestId: string, field: ApiKeyField) =>
     servers().configure(kind, requestId, field),
   draft: (requestId: string, input: SelfHostedServerInput) => servers().draft(requestId, input),

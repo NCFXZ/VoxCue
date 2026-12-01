@@ -27,6 +27,7 @@ export interface DesktopPlatform {
   ) => Promise<'signed-in' | 'empty'>;
   readonly iconFile: string;
   readonly prepareMainWindowCursor?: (window: BrowserWindow) => void;
+  readonly styleUpdateSaveSheet?: (window: BrowserWindow) => void;
   readonly mainWindowOptions: Pick<
     BrowserWindowConstructorOptions,
     'backgroundMaterial' | 'vibrancy' | 'visualEffectState'

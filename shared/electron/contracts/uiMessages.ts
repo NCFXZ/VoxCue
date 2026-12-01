@@ -710,6 +710,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '语音识别进程异常，请检查模型后重新开始。':
     'Speech recognition process error. Check the model and restart.',
   '语音识别进程异常，请重新开始。': 'Speech recognition process error. Restart the interview.',
+  '语音识别进程异常，尾段无法处理，请重新开始。':
+    'Speech recognition stopped before it could process the final audio. Restart the interview.',
   '语音识别进程在初始化完成前已退出，请重新开始。':
     'Speech recognition exited before initialization finished. Restart the interview.',
   '语音识别进程在尾段处理完成前退出，请重新开始。':
@@ -1403,6 +1405,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '此账号尚未在本机设置离线迁移。请联网并使用密码登录来源账号一次。':
     'Offline migration is not set up for this account. Connect to the service and sign in to the source account once with its password.',
   '来源账号的离线迁移密码不正确。': 'Incorrect offline migration password for the source account.',
+  '该账号资料正在等待清理。': 'Data for this account is pending removal.',
+  '本机迁移清理记录无效。': 'The migration cleanup record on this device is invalid.',
   '密码尝试过于频繁，请稍后重试。': 'Too many password attempts. Try again later.',
   '已登录，但本机未能保存离线迁移验证。请检查系统凭据存储后重新登录。':
     'Signed in, but offline migration could not be set up on this device. Check system credential storage and sign in again.',
@@ -1869,6 +1873,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   索引完成: 'Indexed',
   索引失败: 'Indexing failed',
   '正在写入索引…': 'Writing index…',
+  '等待写入索引…': 'Waiting to write the index…',
   已取消: 'Canceled',
   '索引中 {0}%': 'Indexing {0}%',
   '索引总进度 {0}%': 'Overall indexing progress {0}%',
@@ -2518,6 +2523,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
     'Could not read local sign-in information. Check app data and try again.',
   '取消登录失败，请稍后重试。': 'Could not cancel sign-in. Please try again later.',
   '请在桌面应用中连接模型服务。': 'Connect to an AI service in the desktop app.',
+  '请在桌面应用中连接自建服务器。': 'Connect to a self-hosted server in the desktop app.',
+  '请在桌面应用中添加语音服务密钥。': 'Add speech service API keys in the desktop app.',
   '模型加载失败，请重试。': 'Could not load models. Please try again.',
   '用量暂不可用。': 'Usage is unavailable.',
   '请在桌面应用中切换使用模式。': 'Switch modes in the desktop app.',

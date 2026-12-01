@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { captureRequested } from './capture-requested.mjs';
 
 // Install the observer before the real commit button is pressed. A reduced-
 // motion update may insert or remove the entire row between two driver calls.
@@ -90,6 +91,7 @@ async function checkSpeechDialogSelection(page, settings, panel) {
   await address.fill(url);
   await warning.waitFor({state:'detached'});
   await dialog.getByRole('radio', {name:'按句上传', exact:true}).click();
+  assert.equal(await address.getAttribute('placeholder'), 'https://主机:端口/v1');
   await address.fill('http://speech.invalid/v1');
   await warning.waitFor();
   assert.equal(await warning.innerText(), '未使用 HTTPS，同一网络中的他人可能看到内容。');
@@ -151,7 +153,71 @@ async function checkStandaloneDialogSelection(page, settings) {
   console.log('PASS standalone knowledge dialog preserves dragged text and draft; a fresh backdrop click dismisses it');
 }
 
-export async function checkServerListMotion(page, openSettings) {
+const sampleName = kind => kind === 'model'
+  ? 'Asia Pacific · 多模态研发中心推理评测与企业知识检索预生产服务器'
+  : 'Asia Pacific · 企业会议中英文同声转写与语音质量评测预生产服务器';
+
+async function checkRemovalLayout(app, page, row, capture = false) {
+  const win = await app.browserWindow(page);
+  const { original, minimum } = await win.evaluate(w => ({ original: w.getBounds(), minimum: w.getMinimumSize() }));
+  const requestedScale = process.env.VOXCUE_TEST_SCALE_FACTOR;
+  const dialog = page.locator('.settings-dialog[open]');
+  const remove = row.locator('.ai-service-actions .confirm-delete');
+  try {
+    for (const size of ['default', 'minimum']) {
+      if (size === 'minimum') await win.evaluate((w, minimum) => w.setSize(...minimum), minimum);
+      const native = await win.evaluate(w => ({ size: w.getSize(), content: w.getContentSize(), zoom: w.webContents.getZoomFactor() }));
+      assert.equal(native.zoom, 1, 'Check the production page zoom');
+      const expected = size === 'minimum' ? minimum : [original.width, original.height];
+      assert.ok(native.size.every((value, i) => Math.abs(value - expected[i]) <= 1), JSON.stringify({ native, expected }));
+      await page.waitForFunction(([width, height]) => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1, native.content);
+      const dpr = await page.evaluate(() => devicePixelRatio);
+      if (requestedScale) assert.equal(dpr, Number(requestedScale));
+      await remove.scrollIntoViewIfNeeded();
+      const settle = () => remove.evaluate(async n => {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        await Promise.allSettled(n.getAnimations({subtree:true}).map(animation => animation.finished));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      await settle();
+      const measure = () => row.evaluate(n => {
+        const bounds = e => e.getBoundingClientRect();
+        const header = n.querySelector('.ai-service-row'), panel = n.closest('.settings-content-body');
+        const [enable, remove] = header.querySelectorAll('.ai-service-actions button');
+        const r = bounds(remove), name = bounds(header.querySelector('.api-service-disclosure'));
+        const actions = bounds(enable), row = bounds(header), view = bounds(panel);
+        const label = bounds(remove.querySelector(remove.classList.contains('is-confirming') ? '.confirm-delete-confirm' : '.confirm-delete-idle'));
+        const range = n.ownerDocument.createRange();
+        range.selectNodeContents(header.querySelector('.api-service-disclosure strong'));
+        const textLines = [...range.getClientRects()];
+        return { x: r.left, width: r.width, lines: textLines.length, actionsWrapped: name.bottom <= actions.top + 1,
+          fits: row.left >= view.left - 1 && row.right <= view.right + 1 && Math.abs(row.right - r.right) <= 1
+            && label.left >= r.left && label.right <= r.right
+            && textLines.every(line => line.left >= name.left - 1 && line.right <= name.right + 1)
+            && (actions.bottom <= r.top + 1 || actions.right <= r.left + 1)
+            && (name.bottom <= actions.top + 1 || name.right <= actions.left + 1)
+        };
+      });
+      const idle = await measure();
+      const context = { window: size, dpr, ...native, idle };
+      assert.ok(idle.fits, 'Removal must fit inside the settings column with actions aligned to its end: ' + JSON.stringify(context));
+      if (size === 'minimum') assert.ok(idle.lines > 1 || idle.actionsWrapped, 'Long server names or their actions must wrap at minimum width: ' + JSON.stringify(context));
+      if (capture) await captureRequested(dialog, size === 'minimum' ? 'server-en' : 'server-en-default');
+      await remove.click();
+      await settle();
+      const armed = await measure();
+      assert.ok(armed.fits && Math.abs(armed.x - idle.x) <= 1 && Math.abs(armed.width - idle.width) <= 1,
+        'Arming removal must retain the button position and visible text: ' + JSON.stringify({ ...context, armed }));
+      await remove.press('Escape');
+      console.log('PASS removal layout', JSON.stringify(context));
+    }
+  } finally {
+    await win.evaluate((w, bounds) => w.setBounds(bounds), original);
+    await win.dispose();
+  }
+}
+
+export async function checkServerListMotion(page, openSettings, app) {
   await openSettings();
   const settings = page.locator('.settings-dialog[open]');
   for (const [kind, category] of [['model','AI 服务'], ['speech','语音服务']]) {
@@ -166,11 +232,14 @@ export async function checkServerListMotion(page, openSettings) {
       await page.emulateMedia({reducedMotion:reduced ? 'reduce' : 'no-preference'});
       const ids = await rows.evaluateAll(items => items.map(item => item.dataset.collectionItem));
       const previous = rows.last(), previousId = ids.at(-1), previousName = await previous.getAttribute('aria-label');
-      const name = '合成列表 ' + kind + (reduced ? ' 减少动画' : ' 常规动画');
+      const name = reduced ? sampleName(kind) : '合成列表 ' + kind + ' 常规动画';
       await panel.getByRole('button', {name:'添加', exact:true}).click();
       const dialog = page.getByRole('dialog', {name:kind === 'model' ? '添加自建服务器' : '添加语音服务器', exact:true});
       await dialog.getByLabel('名称', {exact:true}).fill(name);
-      await dialog.getByLabel('服务地址', {exact:true}).fill(kind === 'model' ? 'http://127.0.0.1:1/v1' : 'ws://127.0.0.1:1');
+      const address = dialog.getByLabel('服务地址', {exact:true});
+      assert.equal(await address.inputValue(), '');
+      assert.equal(await address.getAttribute('placeholder'), kind === 'model' ? 'https://主机:端口/v1' : 'wss://主机:10095');
+      await address.fill(kind === 'model' ? 'http://127.0.0.1:1/v1' : 'ws://127.0.0.1:1');
       await observeUpdate(list, ids.length + 1, name);
       await dialog.getByRole('button', {name:'验证并保存', exact:true}).click();
       await dialog.waitFor({state:'detached'});
@@ -180,6 +249,7 @@ export async function checkServerListMotion(page, openSettings) {
       const id = await newRow.getAttribute('data-collection-item');
       assert.match(id, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
       assert.deepEqual(added.frames.at(-1).ids, [...ids, id]);
+      if (reduced) await checkRemovalLayout(app, page, newRow);
       if (reduced) assert.ok(added.frames.every(frame => !frame.running), 'Reduced-motion additions commit immediately');
       else {
         verifyMovement(added, 'footer', true);
@@ -215,4 +285,39 @@ export async function checkServerListMotion(page, openSettings) {
   }
   await page.emulateMedia({reducedMotion:null});
   await checkStandaloneDialogSelection(page, settings);
+  await openSettings();
+  await settings.getByRole('button', {name:'语言', exact:true}).click();
+  await page.getByRole('menuitemradio', {name:'English', exact:true}).click();
+  for (const [kind, category] of [['model', 'AI services'], ['speech', 'Speech services']]) {
+    const speech = kind === 'speech';
+    await settings.getByRole('navigation', {name:'Settings categories'}).getByRole('button', {name:category, exact:true}).click();
+    await settings.getByRole('radio', {name:'Self-hosted', exact:true}).click();
+    const panel = settings.getByRole('region', {name:'Self-hosted', exact:true});
+    await panel.getByRole('button', {name:'Add', exact:true}).click();
+    const dialog = page.locator('.server-dialog[open]');
+    const address = dialog.getByLabel('Server URL', {exact:true});
+    assert.equal(await address.inputValue(), '');
+    if (speech) {
+      assert.equal(await address.getAttribute('placeholder'), 'wss://host:10095');
+      await address.fill('ws://speech.invalid:10095');
+      await dialog.getByText('This WebSocket connection is unencrypted. Audio will be sent in plaintext.').waitFor();
+      for (const name of ['Per sentence', 'Streaming', 'Per sentence'])
+        await dialog.getByRole('radio', {name, exact:true}).click();
+      await address.fill('http://speech.invalid/v1');
+      await dialog.getByText('Not using HTTPS. Others on the same network may see the content.').waitFor();
+      await address.fill('https://speech.invalid/v1');
+      await dialog.locator('.server-dialog-note[role="alert"]').waitFor({state:'detached'});
+    }
+    assert.equal(await address.getAttribute('placeholder'), 'https://host:port/v1');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    const saved = panel.getByRole('group', {name:sampleName(kind), exact:true});
+    const disclosure = saved.locator('.api-service-disclosure');
+    if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
+    await checkRemovalLayout(app, page, saved, !speech);
+    await saved.getByRole('button', {name:'Edit server', exact:true}).click();
+    assert.equal(await address.inputValue(), speech ? 'ws://127.0.0.1:1' : 'http://127.0.0.1:1/v1');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+  }
 }

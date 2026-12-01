@@ -32,7 +32,7 @@ export function installPreviewTranscript(frame: HTMLElement, button: HTMLButtonE
     if (moving || disposed || frame.inert || document.hidden) return;
     moving = true;
     button.setAttribute('aria-disabled', 'true');
-    const showing = transcript.hidden;
+    const showing = Boolean(transcript.hidden);
     try {
       // As in the native window, grow the layout before entering and remove
       // the transcript only after both outgoing animations have finished.

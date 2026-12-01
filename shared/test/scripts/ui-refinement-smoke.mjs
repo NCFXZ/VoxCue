@@ -55,6 +55,18 @@ async function fixedZoom(page) {
   }
 }
 try {
+  const rendererExits = [];
+  app.on('console', (message) => {
+    if (message.text().startsWith('ui-refinement renderer exit:')) {
+      rendererExits.push(message.text());
+      console.error(message.text());
+    }
+  });
+  await app.evaluate(({ app }) => {
+    app.on('render-process-gone', (_event, _contents, { reason, exitCode }) => {
+      console.error(`ui-refinement renderer exit: ${reason} (${exitCode})`);
+    });
+  });
   await installUiAccount(app, { speech: true, components: true });
   await app.evaluate(({ app }) => {
     const require = process
@@ -469,6 +481,7 @@ try {
   });
   await base.getByRole('button', { name: '关闭对话框', exact: true }).click();
   assert.deepEqual(errors, []);
+  assert.deepEqual(rendererExits, []);
   console.log(
     'PASS: 100% zoom; five animated disclosures, reversal and reduced motion; modal save/cancel/Escape/focus/storage failure; divider drag/reset/bounds/keyboard/cancel/narrow layout; clipped and scrollable dialog corners; upload/index state and thinking font. Synthetic offline input only.',
   );

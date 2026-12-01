@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
-import { createReadStream } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { SignedMacUpdate } from './manifest';
+import { openArchive, sameArchiveVersion, verifyDownload } from './download';
 
 const xml = (value: string) =>
   value.replace(
@@ -10,10 +11,11 @@ const xml = (value: string) =>
       ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[character]!,
   );
 /** Only the already authenticated archive is offered to Sparkle, over an ephemeral loopback feed. */
-export async function installFeed(file: string, update: SignedMacUpdate) {
+export async function installFeed(file: string, update: SignedMacUpdate, verified?: Stats) {
+  const expected = verified ?? await verifyDownload(file, update);
   const token = '/' + randomBytes(32).toString('hex');
   let origin = '';
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     if (request.method !== 'GET' || request.headers.host !== new URL(origin).host) {
       response.writeHead(404).end();
@@ -28,14 +30,27 @@ export async function installFeed(file: string, update: SignedMacUpdate) {
         })
         .end(feed);
     } else if (request.url === token + '/update.zip') {
-      response.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': update.size,
-      });
-      const stream = createReadStream(file);
-      stream.on('error', () => response.destroy());
-      response.on('close', () => stream.destroy());
-      stream.pipe(response);
+      try {
+        const input = await openArchive(file);
+        try {
+          if (!sameArchiveVersion(expected, await input.stat()) || response.destroyed)
+            throw Error('Mac update archive changed before handoff');
+          response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': update.size,
+          });
+          const stream = input.createReadStream();
+          stream.on('error', () => response.destroy());
+          response.on('close', () => stream.destroy());
+          stream.pipe(response);
+        } catch (error) {
+          await input.close();
+          throw error;
+        }
+      } catch {
+        if (response.headersSent) response.destroy();
+        else if (!response.destroyed) response.writeHead(409).end();
+      }
     } else response.writeHead(404).end();
   });
   server.requestTimeout = 120000;

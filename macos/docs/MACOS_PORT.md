@@ -17,9 +17,14 @@ Mac 已撤除原生展示适配，直接使用与 Windows 相同的 shared按钮
 cd macos
 export COREPACK_HOME="$PWD/.tools/corepack"
 export ELECTRON_CACHE="$PWD/.cache/electron"
+mkdir -p .tools/bin
+corepack enable --install-directory "$PWD/.tools/bin" pnpm
+export PATH="$PWD/.tools/bin:$PATH"
 corepack pnpm install --frozen-lockfile
 cd ..
 ```
+
+打包时会从 `macos/.pnpm-store` 和 `macos/.cache/pnpm` 离线安装锁定的生产依赖。如果缓存已清理，先在 `macos` 目录联网执行 `corepack pnpm fetch --frozen-lockfile`，让 pnpm 按当前锁文件、包摘要和供应链策略重新验证并填充缓存。
 
 之后在仓库根执行：
 

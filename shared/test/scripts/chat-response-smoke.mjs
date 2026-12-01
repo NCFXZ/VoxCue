@@ -484,6 +484,9 @@ try {
     }),
     ['https://docs.example.org/guide'],
   );
+  // Park the pointer inside the window when checking document cursors. The
+  // native resize corner deliberately overrides every content cursor on macOS.
+  const composer = page.getByRole('textbox', { name: '聊天消息', exact: true });
   for (const dark of [false, true]) {
     await page.evaluate((dark) => document.documentElement.classList.toggle('dark', dark), dark);
     const badges = await page.locator('.chat-source-link:visible').evaluateAll((nodes) =>
@@ -517,7 +520,7 @@ try {
       ],
     ]) {
       await page.evaluate(() => document.activeElement?.blur());
-      await page.mouse.move(0, 0);
+      await composer.hover();
       const theme = dark ? 'dark' : 'light';
       const normal = await stableLinkAppearance(link, { theme, kind, hovered: false });
       if (kind === 'ordinary')
@@ -546,7 +549,7 @@ try {
       assert.equal(await link.getAttribute('title'), null);
       if (link === ordinaryLink)
         await captureRequested(link, 'chat-link-hover-' + (dark ? 'dark' : 'light'));
-      await page.mouse.move(0, 0);
+      await composer.hover();
       await link.focus();
       await page.keyboard.press('Tab');
       await page.keyboard.press('Shift+Tab');

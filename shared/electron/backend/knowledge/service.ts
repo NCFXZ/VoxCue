@@ -342,6 +342,13 @@ export class KnowledgeService implements KnowledgePort {
       throw new KnowledgeError('invalid_request', '知识库导入批次尚未完整。');
     if (stage.table) {
       signal.throwIfAborted();
+      if (stage.id) {
+        for (const { document } of stage.entries.values()) {
+          this.progress({
+            documentId: document.documentId, phase: 'indexing', completed: 0, total: document.chunkCount,
+          });
+        }
+      }
       await indexText(stage.table);
       const version = await stage.table.version();
       await stage.table.checkout(version);
@@ -429,6 +436,11 @@ export class KnowledgeService implements KnowledgePort {
         const document = await this.stageDocument(input, stage, signal);
         if (!input.batchId) {
           await this.publishStage(stage, signal);
+        } else if (stage.entries.size < stage.members.size && !signal.aborted) {
+          this.progress({
+            documentId: document.documentId, phase: 'waiting-to-write',
+            completed: document.chunkCount, total: document.chunkCount,
+          });
         }
         return document;
       } catch (error) {
@@ -517,7 +529,7 @@ export class KnowledgeService implements KnowledgePort {
       publish('embedding', Math.min(offset + 4, units.length), units.length);
     }
     signal.throwIfAborted();
-    publish('indexing', 0, rows.length);
+    if (!input.batchId) publish('indexing', 0, rows.length);
     const revision = stage.reservation ? reservedRevision(stage.reservation, input.documentId) : `rev-${randomUUID()}.json`;
     const handle = await open(path.join(this.directory, 'revisions', revision), 'wx');
     stage.revisions.add(revision);

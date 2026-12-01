@@ -11,6 +11,7 @@ export default {
   root: platformRoot,
   test: {
     cache: false,
+    fsModuleCachePath: path.join(platformRoot, 'node_modules/.vitest-cache'),
     include: [
       'test/{unit,renderer}/**/*.test.{ts,tsx}',
       '../shared/test/{unit,renderer}/**/*.test.{ts,tsx}',
