@@ -49,9 +49,13 @@ const child = spawn(command, commandArgs, {
   env: {
     ...process.env,
     ...(runtimeDirectory ? { ELECTRON_OVERRIDE_DIST_PATH: runtimeDirectory } : {}),
-    COREPACK_HOME: path.join(directory, '.tools/corepack'),
-    ELECTRON_CACHE: path.join(directory, '.cache/electron'),
-    npm_config_cache: path.join(directory, '.cache/npm'),
+    ...(platform === 'windows'
+      ? {
+          COREPACK_HOME: path.join(directory, '.tools/corepack'),
+          ELECTRON_CACHE: path.join(directory, '.cache/electron'),
+          npm_config_cache: path.join(directory, '.cache/npm'),
+        }
+      : {}),
   },
 });
 child.on('error', (error) => {

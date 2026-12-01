@@ -54,7 +54,7 @@ Mac 元数据保留 `edSignature` 与 `voxcueSignature`，每次缓存读取重�
 
 代码签名必须复用`macos/.tools/development-signing/`内的固定私密身份，并匹配`macos/local-signing-public.json`公开指纹；该目录不进入Git、安装包或上传。请自行安全备份，缺失时恢复，禁止重新生成证书代替旧身份。开发和正式构建共用证书，各自bundle ID、应用名、登录密文与Safe Storage项保持；仅保护已发行 `credential-helper-v1` 的旧正式恢复副本与现用 `credential-helper-v11` 规范副本，不保留候选构建／测试入口。生产只认证复制 v11，缺失或错配不得重建、重签或轮换；首次迁移旧授权可能需要一次系统确认。凭据规范见 [CREDENTIALS.md](CREDENTIALS.md)。
 
-所有依赖、工具、缓存均在 `macos/`，禁止全局安装。先在当前平台按仓库入口同步配置和安装依赖；安装包不嵌入模型，独立模型资源保持原发行。执行：
+通用 Node/npm/Corepack/pnpm 工具、包管理及 Electron 下载缓存按 [Mac 构建准备](MACOS_PORT.md) 由当前用户共用；应用依赖、其他辅助缓存、编译输出、专用运行时与签名身份仍在 `macos/`。先在当前平台按仓库入口同步配置和安装冻结依赖；安装包不嵌入模型，独立模型资源保持原发行。执行：
 
 ```sh
 # 在 macos/ 内，使用本工作区的 corepack/pnpm 环境

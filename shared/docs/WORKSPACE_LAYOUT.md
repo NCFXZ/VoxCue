@@ -31,9 +31,9 @@ VoxCue/
     scripts/ / test/ / docs/    Mac 构建、回归及原生说明
     public/                    品牌 PNG/ICNS 衍生物
     VoxCue.app/                本地开发启动入口（生成）
-    .tools/                    受保护签名材料、已发行 v1/v11 规范助手和开发工具
+    .tools/                    受保护签名材料、已发行 v1/v11 规范助手和应用专用工具
     recovery/ / release/       恢复与发行基线，不能当作临时文件
-    node_modules/ / .pnpm-store/ / .cache/ / dist/ / dist-electron/
+    node_modules/ / .cache/ / dist/ / dist-electron/
     package.platform.json      Mac 命令及依赖差异
     package.json / pnpm-lock.yaml / pnpm-workspace.yaml / tsconfig*.json / vite.config.mjs
   windows/
@@ -50,14 +50,14 @@ VoxCue/
 
 ## 安装与命令
 
-使用项目固定的 pnpm 11.25.0 和现有 Node.js 24 工具链。在本机平台目录安装依赖：
+使用项目固定的 pnpm 12.25.1 和 Node.js 24.23.0 工具链。在本机平台目录安装依赖：
 
 ```sh
 cd macos # Windows 本机使用 windows
 corepack pnpm install --frozen-lockfile
 ```
 
-不在根或 shared 安装依赖，不共享两平台 node_modules。平台工具与下载缓存也保留在本平台，不手动拆删厂商包内部文件。
+不在根或 shared 安装依赖，不共享项目或平台的 node_modules，不手动拆删厂商包内部文件。Mac 使用 nvm 的用户级 Node/npm/Corepack 工具，仓库根 `.nvmrc` 固定 Node；pnpm store/cache 和 Electron 下载缓存由本机用户共用，路径和准备入口见 [Mac 构建准备](../../macos/docs/MACOS_PORT.md)。其他辅助缓存、公开测试模型/音频、编译输出、私有运行时、专用宿主和签名身份仍属本平台。Windows 保持当前工具及缓存布局。
 
 安装后可在根目录运行以下命令，它们会转发到本机平台：
 

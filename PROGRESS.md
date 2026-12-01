@@ -9,6 +9,8 @@
 
 ## 本轮实现与验证入口
 
+- Mac 的已有 Node/npm、Corepack/pnpm 现由用户级 nvm 管理；根 `.nvmrc` 固定 Node 24.23.0，npm 11.21.3、Corepack 0.36.0、pnpm 12.25.1 及平台内冻结依赖保持原版本。包管理和 Electron 下载缓存采用官方用户目录，生产依赖在临时目录离线装配。旧项目工具入口、无消费者的旧 SDK/归档及清单外编号副本已清理。公开测试模型/音频、现用打包辅助缓存、原生构建输出、私有运行时与签名身份保留原位；Windows 工具和缓存布局保持。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [原生绑定回归](macos/test/scripts/native-build-smoke.mjs) · [安装包静态核对](macos/test/scripts/package-smoke.mjs)
+
 - 知识库批量追加文件时，先暂存好的文件显示「等待写入索引…」，整批开始提交后显示「正在写入索引…」，提交成功后显示「索引完成」。单文件直接进入写入阶段。用既有库与当次新建的合成资料检查阶段顺序、取消、重试及旧引用。模型和检索参数沿用原值。[阶段回归](shared/test/unit/knowledge-selection.test.ts) · [真实索引与检索](shared/test/scripts/rag-core-smoke.mjs)
 - 设置弹窗覆盖侧栏标题时接收自身的原生鼠标点击。自建 AI／语音服务行按可用宽度换行。英文面试记录在最小窗口确认删除时须可在原处二次点击。原生令牌框随字段可见范围裁剪并保留草稿。按五档实际设备倍率、默认与最小窗口、同一语言和操作状态复核。[Windows 原生命中](windows/test/scripts/settings-close-native-smoke.mjs) · [Mac 原生命中](macos/test/scripts/settings-close-native-smoke.mjs) · [服务列表](shared/test/scripts/check-server-list-motion.mjs) · [录音工具栏](shared/test/scripts/recording-smoke.mjs) · [Windows 令牌弹窗](windows/test/scripts/api-key-dialog-native.mjs)
 - 确认重启更新后，两端锁定主窗口输入，保存失败或超时后恢复编辑并保留草稿。Mac 将系统 sheet 的不透明度调至 5%，Windows 沿用原生窗口禁用状态。Windows 认证安装包并记下文件归属后才通知下载完成；本地缺少差分基线时记全量下载，差分请求开始后转全量才记回退。[保存握手](shared/test/scripts/updates-smoke.mjs) · [Windows 更新回归](shared/test/unit/update-cache.test.ts) · [Mac 更新路径](macos/docs/UPDATES.md)

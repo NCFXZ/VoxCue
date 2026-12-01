@@ -48,7 +48,6 @@ export async function buildMacApp(output, publicKey) {
     platform: 'darwin',
     arch: 'arm64',
     electronVersion: require('electron/package.json').version,
-    download: { cacheRoot: path.join(root, '.cache/electron') },
     appBundleId: 'com.voxcue.app',
     appVersion: version,
     buildVersion: version,
