@@ -125,7 +125,6 @@ export const CloudOffline = icon((props) => (
 ));
 export const CloudError = icon(CloudError24Regular);
 
-export const ChevronsUpDown = icon(ChevronDown24Regular);
 export const Settings = icon(Settings24Regular);
 const accountIcon = (enter: boolean) => icon((props) => (
   <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor"

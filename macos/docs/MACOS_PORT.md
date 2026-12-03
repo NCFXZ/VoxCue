@@ -24,6 +24,15 @@ pnpm --dir macos install --frozen-lockfile
 
 Node 工具链位于 `~/.nvm/versions/node/`，Corepack 缓存默认位于 `~/.cache/node/corepack/`。pnpm 使用用户级 store/cache（以 `pnpm --dir macos store path` 为准，默认分别为 `~/Library/pnpm/store`、`~/Library/Caches/pnpm`），Electron 下载缓存使用 `~/Library/Caches/electron`。不把项目的 `node_modules` 放到全局，根和 `shared` 也不安装依赖。
 
+Rust/Cargo 同样由当前用户共用，使用 [Rust 官方 rustup](https://rust-lang.org/tools/install/) 管理，沿用 Rust 1.94.0：
+
+```sh
+rustup toolchain install 1.94.0-aarch64-apple-darwin --profile minimal
+rustup default 1.94.0-aarch64-apple-darwin
+```
+
+命令入口为 `~/.cargo/bin`，工具链位于 `~/.rustup/toolchains/`，Cargo 下载缓存使用 `~/.cargo/`。在 `~/.zshenv` 和 `~/.profile` 中加入 `[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"`，让新开的登录 shell 及非交互 zsh 都能找到工具；现有终端执行 `. "$HOME/.cargo/env"` 即可生效。不再安装项目内或测试临时目录内的 Rust 副本；构建输出和测试资料仍按原入口隔离。
+
 打包在临时目录中，从同一用户级 store/cache 离线安装冻结的生产依赖。如果缓存已清理，先执行 `corepack pnpm --dir macos fetch --frozen-lockfile`，按当前锁文件、包摘要和供应链策略重新填充缓存。Sparkle、DMG 公开辅助包、固定公开测试模型/音频缓存保持本平台原位置；编译缓存、图标修订记录、原生二进制、私有 CPython/MLX、签名开发宿主及签名身份也保留原位。
 
 之后在仓库根执行：
@@ -39,7 +48,7 @@ corepack pnpm test:window:native
 corepack pnpm test:launcher
 ```
 
-Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared 编译共用 Electron、桌面和移动界面；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/Corepack/pnpm 工具及下载缓存由当前用户共用；依赖、编译缓存、开发宿主及构建留在macos，shared/local-models仍是下载脚本的可移植权重目标。CMake、Rust/Cargo 和开发 Python 由原生重建入口显式指定，不以系统 Python 替换应用私有运行时。
+Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共用Electron/Renderer及VoxCue.app。build:shared 编译共用 Electron、桌面和移动界面；不生成平台内容控件、Liquid Glass或局部系统背景绑定。除主窗侧边栏保留sidebar vibrancy外，内部玻璃使用shared聊天输入框的网页材质；Windows无局部原生模糊接续任务。最低14.2保持。需要已安装的Command Line Tools，不需要完整Xcode或虚拟声卡。Node/Corepack/pnpm、Rust/Cargo 工具及下载缓存由当前用户共用；依赖、编译缓存、开发宿主及构建留在macos，shared/local-models仍是下载脚本的可移植权重目标。原生重建可通过 `VOXCUE_CARGO` 显式选择固定用户级工具链，CMake 和开发 Python 仍由调用者指定，不以系统 Python 替换应用私有运行时。
 
 ## 界面图标
 

@@ -9,9 +9,15 @@
 
 ## 本轮实现与验证入口
 
+- 清理共享层无消费者的旧模型标签函数、统计传输类型及重复图标导出，移除失效的 `macos/VoxCue 2.app` 链接和无消费者的 Finder 元数据。现用缓存、开发工具、签名材料与恢复基线保留；Mac 依赖按现有冻结锁离线补齐缺失包，不变更版本或清单。接续核对使用 `pnpm --dir macos typecheck`、`check:architecture`、`check:workspace` 和 `build:shared`。
+
+- UI 规范完整迁至 [shared/docs/UI_GUIDELINES.md](shared/docs/UI_GUIDELINES.md)，`AGENTS.md` 原节保留必读入口；后续 UI 规则集中维护该文件。
+
 - pnpm store/元数据与 Electron 下载归档使用官方当前用户缓存，跨项目复用。公开模型缓存位于 Windows `%LOCALAPPDATA%/VoxCue/Cache/public-models`、Mac `~/Library/Caches/VoxCue/public-models`；组件目录沿用版本与整包 SHA256，原始模型文件按固定文件 SHA256 存储，复用前校验。Windows 原公共缓存已校验导入，冻结依赖切换到用户级 store；已核对路径、共享副本、消费者和占用并移除停用的 `windows/.pnpm-store`、`windows/.cache/pnpm`、`windows/.cache/electron` 和 `windows/.cache/test-components`。`node_modules`、原生输出、开发模型与测试执行副本保持独立；electron-builder、VC 运行库辅助缓存及公开音频保持原位。验证入口为 `pnpm install --offline --frozen-lockfile --yes`、[跨项目文件复用](shared/test/unit/public-model-cache.test.ts)、[模型隔离与校验](shared/test/unit/verify-model-cache.test.ts)及 [Silero 离线准备](windows/test/unit/silero-startup.test.ts)。Mac 待办：调整其专属旧模型缓存入口并校验导入旧模型缓存。
 
 - Mac 的已有 Node/npm、Corepack/pnpm 现由用户级 nvm 管理；根 `.nvmrc` 固定 Node 24.23.0，npm 11.21.3、Corepack 0.36.0、pnpm 12.25.1 及平台内冻结依赖保持原版本。包管理和 Electron 下载缓存采用官方用户目录，生产依赖在临时目录离线装配。旧项目工具入口、无消费者的旧 SDK/归档及清单外编号副本已清理。本轮复核根、shared 和 Mac 的旧项目 store、pnpm/Electron 下载缓存及旧工具下载目录均已不存在；同步 `macos/.npmrc`，移除残留 `store-dir`，沿用用户级 store。`macos/.cache/test-components` 尚未迁移，仍由组件就绪和显式指定缓存的语音专项消费；连同公开音频、Clang、Node-API 头文件、DMG 辅助包、Sparkle 和图标修订缓存保留，模型迁移另行接续。原生构建输出、私有运行时与签名身份保持。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [原生绑定回归](macos/test/scripts/native-build-smoke.mjs) · [安装包静态核对](macos/test/scripts/package-smoke.mjs)
+
+- Mac Rust/Cargo 沿用 1.94.0，由当前用户 rustup 管理，命令入口为 `~/.cargo/bin`，工具链为 `~/.rustup/toolchains/1.94.0-aarch64-apple-darwin`。`~/.zshenv` 和 `~/.profile` 加载 Cargo 环境，覆盖新开的登录 shell 和非交互 zsh。旧项目 Rust 与 Cargo 缓存目录已不存在；移除文档中的旧局部路径，比较夹具改用固定用户级工具链，不再下载或安装临时 Rust 副本，构建输出与合成资料仍隔离在临时目录。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [比较准备入口](macos/test/scripts/qwen-prepare-comparison.py)
 
 - 知识库批量追加文件时，先暂存好的文件显示「等待写入索引…」，整批开始提交后显示「正在写入索引…」，提交成功后显示「索引完成」。单文件直接进入写入阶段。用既有库与当次新建的合成资料检查阶段顺序、取消、重试及旧引用。模型和检索参数沿用原值。[阶段回归](shared/test/unit/knowledge-selection.test.ts) · [真实索引与检索](shared/test/scripts/rag-core-smoke.mjs)
 - 设置弹窗覆盖侧栏标题时接收自身的原生鼠标点击。自建 AI／语音服务行按可用宽度换行。英文面试记录在最小窗口确认删除时须可在原处二次点击。原生令牌框随字段可见范围裁剪并保留草稿。按五档实际设备倍率、默认与最小窗口、同一语言和操作状态复核。[Windows 原生命中](windows/test/scripts/settings-close-native-smoke.mjs) · [Mac 原生命中](macos/test/scripts/settings-close-native-smoke.mjs) · [服务列表](shared/test/scripts/check-server-list-motion.mjs) · [录音工具栏](shared/test/scripts/recording-smoke.mjs) · [Windows 令牌弹窗](windows/test/scripts/api-key-dialog-native.mjs)

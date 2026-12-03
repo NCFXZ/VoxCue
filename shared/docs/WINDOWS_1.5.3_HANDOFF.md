@@ -5,7 +5,7 @@
 ## 版本和测试环境
 
 1. 在 Windows 的 `main` 合入本版源码，运行 `pnpm run sync:workspace`，对照 `shared/package.json`、根和 Windows 生成清单。进入 `windows/`，运行 `pnpm run check:workspace`、`pnpm run check:architecture`、`pnpm run typecheck`。商店脚本将应用版本 1.5.3 映射到 AppxManifest 的 2.5.3.0。分别检查「关于与更新」、独立安装包、商店清单中实际使用的版本。[清单生成](../scripts/sync-platform-manifests.mjs) · [商店版本](../../windows/scripts/package-store.mjs)
-2. 桌面验收固定五档设备显示倍率，分别为 100%、125%、150%、175%、200%。每档独立启动合成测试进程，传相应的 `VOXCUE_TEST_SCALE_FACTOR`，读取实际 `devicePixelRatio`。网页缩放保持 1，在相同窗口逻辑尺寸、语言、主题和操作状态下对比。现有正常尺寸以修改前的实际界面为基线。原生密码框另外保留其已有的页面缩放专项。[UI 规范](../../AGENTS.md)
+2. 桌面验收固定五档设备显示倍率，分别为 100%、125%、150%、175%、200%。每档独立启动合成测试进程，传相应的 `VOXCUE_TEST_SCALE_FACTOR`，读取实际 `devicePixelRatio`。网页缩放保持 1，在相同窗口逻辑尺寸、语言、主题和操作状态下对比。现有正常尺寸以修改前的实际界面为基线。原生密码框另外保留其已有的页面缩放专项。[UI 规范](UI_GUIDELINES.md)
 
 ## 共享界面与原生交互
 

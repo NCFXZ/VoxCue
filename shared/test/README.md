@@ -10,7 +10,7 @@ Mac 正式包动态测试必须使用 `macos/test/scripts/package-guest-smoke.mj
 
 **1.5.3 知识库演示。** 在临时合成账号中创建一个库，先导入一份新建的 Markdown 并等到「索引完成」。再一次选择两份新建文件，当一份完成向量计算而另一份仍在处理时，前者显示「等待写入索引…」，后者显示自己的索引进度。批次开始提交时，两份均显示「正在写入索引…」，提交成功后才显示「索引完成」。原先那份应始终保持完成。英文对应 `Waiting to write the index…`、`Writing index…`、`Indexed`。小文件的等待阶段可能很短；确定性回归通过后台阻塞点停在每个阶段，覆盖同批取消和单文件直接提交。[批量追加回归](unit/knowledge-selection.test.ts)
 
-**1.5.3 桌面五档与像素检查。** 从 `macos/` 运行 `node test/scripts/ui-refinement-matrix.mjs --list` 查看分组。去掉 `--list` 后，各组选用 100%、125%、150%、175%、200% 五档独立进程。固定场景的窗口逻辑尺寸与网页缩放 1，核对实测 DPR；对照图同时标注语言、状态和尺寸。设置 X 和记录删除均在默认 1280 × 800、最小 960 × 680 比较，等有限动画结束再测位置及第二次点击命中。材质专项在侧栏和设置菜单内取同一行像素，反转 45° 斜纹，比较实际磨砂与关掉滤镜后的反差。清晰对照须大于 24，磨砂反差须小于清晰对照的 15%。入口为 `recording-smoke.mjs`、`account-transfer-smoke.mjs`。[显示倍率规则](../../AGENTS.md) · [像素探针](scripts/assert-menu-backdrop.mjs)
+**1.5.3 桌面五档与像素检查。** 从 `macos/` 运行 `node test/scripts/ui-refinement-matrix.mjs --list` 查看分组。去掉 `--list` 后，各组选用 100%、125%、150%、175%、200% 五档独立进程。固定场景的窗口逻辑尺寸与网页缩放 1，核对实测 DPR；对照图同时标注语言、状态和尺寸。设置 X 和记录删除均在默认 1280 × 800、最小 960 × 680 比较，等有限动画结束再测位置及第二次点击命中。材质专项在侧栏和设置菜单内取同一行像素，反转 45° 斜纹，比较实际磨砂与关掉滤镜后的反差。清晰对照须大于 24，磨砂反差须小于清晰对照的 15%。入口为 `recording-smoke.mjs`、`account-transfer-smoke.mjs`。[显示倍率规则](../docs/UI_GUIDELINES.md) · [像素探针](scripts/assert-menu-backdrop.mjs)
 
 截图流程使用合成屏幕源，并在开始面试前为该测试进程准备屏幕授权回执。`ui-refinement-smoke.mjs` 同时检查渲染进程异常退出。聊天链接与排版检查将指针移回内容输入区，原生窗角光标由窗口专项检查。侧栏单周期用量在 `free-service-smoke.mjs` 中分别比较标题与额度的行框顶边和文字顶边，两组偏差均须在 1 CSS px 内，并检查文案未折行或截断。历史页切换先核对实际快照动画的原始时长、延时和曲线，再放慢四个快照动画采集绘制帧。至少两帧的旧页和新页必须同时处于 3%–97% 不透明度范围；另检查渐变方向及窗口标题与侧栏位置。[截图夹具](scripts/interview-screenshot-smoke.mjs) · [界面回归](scripts/ui-refinement-smoke.mjs) · [历史页切换](scripts/history-branding-smoke.mjs)
 
