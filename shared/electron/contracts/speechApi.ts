@@ -78,10 +78,6 @@ export function normalizeSpeechApiModel(provider: SpeechApiProvider, model: unkn
     return defaultSpeechApiModel(provider, region);
   return isSpeechApiModel(provider, model, region) ? model as string : undefined;
 }
-export function speechApiModelLabel(provider: SpeechApiProvider, model: string | undefined, region?: SpeechApiRegion) {
-  return speechApiModels(provider, region).find((item) => item.id === model)?.label ?? defaultSpeechApiModel(provider, region);
-}
-
 export interface SpeechApiUsage { requests: number; audioMs: number; updatedAt?: number }
 export interface SpeechApiKeys {
   /** Providers with a saved key; Ali refers only to the requested region. */

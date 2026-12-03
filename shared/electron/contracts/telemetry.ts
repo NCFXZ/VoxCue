@@ -72,8 +72,6 @@ export interface TelemetryEvent {
   platform: 'macos' | 'windows';
   data: TelemetryData;
 }
-/** HTTP representation; the opaque disk reference never crosses the network. */
-export type TelemetryWireEvent = Omit<TelemetryEvent, 'identityRef'> & { identityProof?: string };
 export const telemetryUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 const object = (v: unknown): v is Record<string, unknown> =>

@@ -32,16 +32,13 @@ Metal子进程使用固定CPython3.12.14、MLX0.30.6及`mlx-qwen3-asr`提交`418
 
 `pnpm build:qwen`先校验源码/固定身份摘要、全部输出摘要及签名；当前有效构建可直接复用。缺失或过期时需开发者显式提供`VOXCUE_CARGO`、`VOXCUE_CMAKE`、`VOXCUE_SPEECH_CPP`及开发用`VOXCUE_PYTHON`（3.12+）。speech.cpp固定`a72f1bbedd50e293d5b3f4c2bf0fb44ec003227d`，ggml固定`a655cf6910770404213bc338e622cd82b08ca277`；Silero与Windows运行时逐字节同摘要。仅系统临时目录编译，固定CMake/Rust部署目标为macOS 14.2，校验每个Mach-O不提高应用最低系统版本，清理临时动态库搜索路径后签名部署。macOS27构建只为编译时过程宏保留调试信息，避免链接器的LINKEDIT对齐问题，不改变最终推理优化。当前本机验证不代替较旧macOS实机验收。受管文件原地写入以保留身份；File Provider保留的编号旧副本不被加载或装入应用，临时应用严格按已认证文件清单复制。现有构建命令不生成正式DMG或更新ZIP。
 
-本工作区的开发工具安装在 `macos/.tools/qwen-build/`，包括 Rust 1.94.0、CMake 3.31.6、Python 3.12.14 及固定版本的 speech.cpp/ggml。Cargo 下载缓存位于 `macos/.cache/qwen-build/cargo-home`。从 `macos/` 重新构建时可将它们限定在一个子 shell 中。
+Rust/Cargo 由当前用户的 rustup 管理，固定使用 `1.94.0-aarch64-apple-darwin`，命令入口为 `~/.cargo/bin`，Cargo 下载缓存使用 `~/.cargo/`；不再安装 `macos/.tools/qwen-build/rust` 副本或设置项目内 `CARGO_HOME`。准备步骤见 [Mac 构建准备](../../macos/docs/MACOS_PORT.md)。CMake 3.31.6、Python 3.12.14 及固定版本的 speech.cpp/ggml 仍由开发者准备，并通过对应变量提供实际绝对路径。从 `macos/` 重新构建时：
 
 ```sh
 (
-  export PATH="$PWD/.tools/node-v24.22.1-darwin-arm64/bin:$PWD/.tools/qwen-build/rust/bin:$PATH"
-  export CARGO_HOME="$PWD/.cache/qwen-build/cargo-home"
-  export VOXCUE_CARGO="$PWD/.tools/qwen-build/rust/bin/cargo"
-  export VOXCUE_CMAKE="$PWD/.tools/qwen-build/cmake/bin/cmake"
-  export VOXCUE_PYTHON="$PWD/.tools/qwen-build/python3.12/bin/python3.12"
-  export VOXCUE_SPEECH_CPP="$PWD/.tools/qwen-build/speech.cpp"
+  # 先设置 VOXCUE_CMAKE、VOXCUE_PYTHON、VOXCUE_SPEECH_CPP 的实际路径。
+  export VOXCUE_CARGO="$(rustup which --toolchain 1.94.0-aarch64-apple-darwin cargo)"
+  export RUSTC="$(rustup which --toolchain 1.94.0-aarch64-apple-darwin rustc)"
   node scripts/build-qwen.mjs
 )
 ```
