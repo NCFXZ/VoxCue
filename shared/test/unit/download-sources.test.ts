@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  alternateReleaseChannel,
   downloadUrl,
   readPublicText,
   regionLookup,
@@ -52,12 +53,19 @@ describe('匿名下载源分流', () => {
     expect(cancelled).toHaveBeenCalledOnce();
   });
   it('地址只从固定仓库和合法单段文件名生成，拒绝注入', () => {
-    expect(downloadUrl('cnb', 'v1.3.3', 'VoxCue-Setup-1.3.3-x64.exe').origin).toBe(
-      'https://cnb.cool',
+    expect(downloadUrl('cnb', 'v1.3.3', 'VoxCue-Setup-1.3.3-x64.exe').href).toBe(
+      'https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/v1.3.3/VoxCue-Setup-1.3.3-x64.exe',
+    );
+    expect(downloadUrl('github', 'v1.3.3', 'VoxCue-Setup-1.3.3-x64.exe').href).toBe(
+      'https://github.com/NCPub/VoxCue-release/releases/download/v1.3.3/VoxCue-Setup-1.3.3-x64.exe',
     );
     for (const name of ['../payload.exe', 'https://evil.test/a', 'a?token=b', 'a#b', 'a\\b'])
       expect(() => downloadUrl('github', 'v1.3.3', name)).toThrow();
     expect(() => downloadUrl('evil' as any, 'v1.3.3', 'latest.yml')).toThrow();
+  });
+  it('直接切换另一个既有来源', () => {
+    expect(alternateReleaseChannel('github')).toBe('cnb');
+    expect(alternateReleaseChannel('cnb')).toBe('github');
   });
   it('超限元数据取消读取，不等待无法完成的传输清理', async () => {
     const cancel = vi.fn(() => new Promise<void>(() => {}));

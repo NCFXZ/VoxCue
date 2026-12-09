@@ -1,6 +1,6 @@
 # VoxCue 1.3.0 Windows 更新与 macOS 开发交接
 
-本文对照正式 Windows 1.2.3 与 Windows 1.3.0，记录各项功能、修复和 Mac 本机接续工作。GitHub 版本为 `v1.3.0`，Microsoft Store 的 Windows x64 包身份版本为 `2.3.0.0`。两个渠道的实际发布与认证状态见[项目进度](../../PROGRESS.md)。用户可阅读较短的 [Windows 更新日志](../../docs/1.3.0_WINDOWS_UPDATE.md)。[版本唯一来源](../package.json) · [平台接口](../electron/platform/types.ts)
+本文对照正式 Windows 1.2.3 与 Windows 1.3.0，记录各项功能、修复和 Mac 本机接续工作。GitHub 版本为 `v1.3.0`，Microsoft Store 的 Windows x64 包身份版本为 `2.3.0.0`。两个渠道的实际发布与认证状态见[项目进度](../../PROGRESS.md)。[Windows 更新日志（历史版本）](https://github.com/NCFXZ/VoxCue/blob/v1.3.0/docs/1.3.0_WINDOWS_UPDATE.md) · [版本唯一来源](../package.json) · [平台接口](../electron/platform/types.ts)
 
 ## 对照基线
 
@@ -468,7 +468,7 @@ Mac 现有包内升级专项在新旧两端都固定以版本 1 打开文档库�
 | Windows 175% 缩放下，分别取整再相减会算错滚动条占宽。 | 设置同步按钮可能偏离 24 CSS px 边距的目标设备像素。个人信息、记录回答侧栏及管理列表标题也使用该测量。 | 用 `ResizeObserver` 的边框盒、内容盒减去边框和内边距，再按设备像素取整。同步页按实际绘制边缘检查，保留两按钮间距 8 CSS px。 | [滚动条测量](../src/platform/webMaterials.ts) · [同步设置几何](../test/scripts/account-erasure-smoke.mjs) · [管理列表与侧栏](../test/scripts/management-scrollbar-checks.mjs) |
 | 手机页面直接依赖桌面面试展开组件。 | 桌面专用样式或后续依赖可能随公共动效进入手机页面。 | 将高度过渡与基础样式提取为独立组件，手机页面直接使用，桌面入口保留面试样式。 | [共享展开组件](../src/components/ui/content-reveal.tsx) · [手机页面回归](../test/unit/mobile-ui.test.tsx) · [依赖检查](../test/unit/architecture.test.ts) |
 | 知识库后端从平台层导入数据库目录准备回调类型。 | 后端依赖平台声明，平台装配和知识库宿主难以独立检查。 | 由知识库后端声明回调，平台仅引用其类型并在装配时传入实现。架构检查继续拒绝反向运行时依赖。 | [回调定义](../electron/backend/knowledge/types.ts) · [宿主回归](../test/unit/knowledge-host.test.ts) · [架构回归](../test/unit/architecture.test.ts) |
-| 公开说明仍称原始音频不保存，Windows 安装指南还把截屏写成即时发送且不留记录。 | 用户可能误判哪些资料保存在本机、何时向 AI 发送。 | 中英文说明写明自动录音默认关闭，开启后 WAV 存入当前账号本机记录、排除于云备份，并说明系统加密与本机资料的范围。安装指南写明每题最多五张截图，截取后可从草稿移除，随题提交后可在记录中查看。 | [中文说明](../../README.md) · [英文说明](../../README.en.md) · [Windows 安装指南](../../windows/docs/INSTALL.md) · [截图流程回归](../test/scripts/interview-screenshot-smoke.mjs) |
+| 公开说明仍称原始音频不保存，Windows 安装指南还把截屏写成即时发送且不留记录。 | 用户可能误判哪些资料保存在本机、何时向 AI 发送。 | 中英文说明写明自动录音默认关闭，开启后 WAV 存入当前账号本机记录、排除于云备份，并说明系统加密与本机资料的范围。安装指南写明每题最多五张截图，截取后可从草稿移除，随题提交后可在记录中查看。 | [现行 README](../../README.md) · [Windows 安装指南](../../windows/docs/INSTALL.md) · [截图流程回归](../test/scripts/interview-screenshot-smoke.mjs) |
 
 下表记录测试脚本自身的误报。这些问题仅修正夹具、取样或断言，无对应产品故障。
 

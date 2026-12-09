@@ -9,25 +9,24 @@ import { Download, Loader, Update } from './icons';
 import { DownloadButton } from './DownloadButton';
 import { ActionTransition } from './ActionTransition';
 import { storeUpdateMessage } from '../../electron/contracts/updates';
+import { releaseRepositoryUrl } from '../../electron/contracts/releaseRepository';
 import { version } from '../../package.json';
 import { releaseNotesUrl } from '../services/updates';
 
 export function UpdatesPanel() {
   const updates = useUpdates();
   const [linkError, setLinkError] = useState<string | null>(null);
-  const repositoryUrl = 'https://github.com/NCFXZ/VoxCue';
   const changelogUrl = releaseNotesUrl(uiLocale());
   const links = [
     { label: '更新日志', url: changelogUrl, error: '无法打开更新日志，请稍后重试。' },
-    { label: 'GitHub 仓库', url: repositoryUrl, error: '无法打开 GitHub 仓库，请稍后重试。' },
     {
-      label: 'AGPL-3.0-only',
-      url: `${repositoryUrl}/blob/main/LICENSE`,
-      error: '无法打开开源协议，请稍后重试。',
+      label: '问题反馈',
+      url: `${releaseRepositoryUrl}/issues`,
+      error: '无法打开问题反馈页面，请稍后重试。',
     },
     {
       label: '第三方许可',
-      url: `${repositoryUrl}/blob/main/THIRD_PARTY_NOTICES.md`,
+      url: `${releaseRepositoryUrl}/blob/main/THIRD_PARTY_NOTICES.md`,
       error: '无法打开第三方许可，请稍后重试。',
     },
   ];

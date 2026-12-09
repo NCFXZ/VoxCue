@@ -61,6 +61,8 @@ console.log(JSON.stringify({ authenticatedReleases: [from.metadata.version, to.m
 
 let mode, downloadSource, counts, injectedCorruption = false;
 const allResults = [];
+const testsFailover = () => mode === 'failover-full' || mode === 'failover-after-delta';
+const skipsBaseline = () => mode === 'missing-base' || mode === 'failover-full';
 async function proxyMirror(response, source, name, range) {
   const url = new URL(encodeURIComponent(source.candidate.tag) + '/' + encodeURIComponent(name), mirror);
   try {
@@ -126,7 +128,7 @@ const server = createServer((request, response) => {
     response.end(downloadSource === 'cnb' ? 'loc=CN\n' : 'loc=GB\n');
     return;
   }
-  if (pathname === '/repos/NCFXZ/VoxCue/releases' ||
+  if (pathname === '/repos/NCPub/VoxCue-release/releases' ||
       pathname === '/voxcue-release/voxcue-release/-/git/raw/main/releases.json') {
     assert.equal(pathname.includes('releases.json'), downloadSource === 'cnb', 'Selected country must select its own version feed');
     counts.releases++;
@@ -141,8 +143,11 @@ const server = createServer((request, response) => {
       downloadSource === 'cnb' ? { schemaVersion: 1, releases } : releases));
     return;
   }
-  const match = /^\/(?:NCFXZ\/VoxCue\/releases|voxcue-release\/voxcue-release\/-\/releases)\/download\/([^/]+)\/([^/]+)$/.exec(pathname);
-  if (match) assert.equal(pathname.startsWith('/voxcue-release/'), downloadSource === 'cnb', 'All blockmaps and installer requests must stay on the selected source');
+  const match = /^\/(?:NCPub\/VoxCue-release\/releases|voxcue-release\/voxcue-release\/-\/releases)\/download\/([^/]+)\/([^/]+)$/.exec(pathname);
+  const assetSource = pathname.startsWith('/voxcue-release/') ? 'cnb' : 'github';
+  if (match && assetSource !== downloadSource)
+    assert.ok(testsFailover() && counts.fullSources.length === 1,
+      'The alternate source must wait for the primary full transfer to fail');
   const source = [from, to].find(item => item.candidate.tag === match?.[1]);
   if (!source) { response.writeHead(404).end(); return; }
   if (match[2] === 'latest.yml') {
@@ -165,7 +170,10 @@ const server = createServer((request, response) => {
     if (range) {
       counts.rangeRequests++;
       assert.match(range, /^bytes=\d+-\d+$/, 'Production provider uses single-range requests');
-      if (mode === 'range-failure') { response.writeHead(416).end(); return; }
+      if (mode === 'range-failure' || mode === 'failover-after-delta') {
+        response.writeHead(416).end();
+        return;
+      }
       const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(range);
       const start = Number(first), end = Number(last);
       assert.ok(start <= end && end < to.size);
@@ -185,7 +193,11 @@ const server = createServer((request, response) => {
       response.on('close', () => stream.destroy());
       stream.pipe(response);
     } else {
-      counts.fullRequests++;
+      counts.fullSources.push(assetSource);
+      if (testsFailover() && assetSource === downloadSource) {
+        response.writeHead(503).end();
+        return;
+      }
       counts.fullBytes += to.size;
       if (mirror) { void proxyMirror(response, source, match[2]); return; }
       response.writeHead(200, { 'Content-Length': to.size, 'Accept-Ranges': 'bytes' });
@@ -220,8 +232,8 @@ try {
     const fetch = session.fetch.bind(session);
     function localUrl(input) {
       const url = new URL(String(input));
-      if (!((url.origin === 'https://api.github.com' && url.pathname === '/repos/NCFXZ/VoxCue/releases') ||
-        (url.origin === 'https://github.com' && url.pathname.startsWith('/NCFXZ/VoxCue/releases/download/')) ||
+      if (!((url.origin === 'https://api.github.com' && url.pathname === '/repos/NCPub/VoxCue-release/releases') ||
+        (url.origin === 'https://github.com' && url.pathname.startsWith('/NCPub/VoxCue-release/releases/download/')) ||
         (url.origin === 'https://cnb.cool' && (url.pathname.startsWith('/voxcue-release/voxcue-release/-/releases/download/') ||
           url.pathname === '/voxcue-release/voxcue-release/-/git/raw/main/releases.json')) ||
         url.href === 'https://www.cloudflare-cn.com/cdn-cgi/trace'))
@@ -283,15 +295,15 @@ try {
   }, { root, port, version: from.metadata.version, publicKey, deadline: mirror ? 600000 : 60000 });
 
   const cases = mirror ? (mirrorCase ? [mirrorCase] : ['incremental', 'range-failure']).map(mode => [mirrorSource, mode]) : [
-    ['github', 'incremental'], ['github', 'missing-old-blockmap'],
-    ...['incremental', 'missing-base', 'missing-blockmap', 'missing-old-blockmap', 'range-failure', 'corrupt-range'].map(mode => ['cnb', mode])];
+    ['github', 'incremental'], ['github', 'missing-old-blockmap'], ['github', 'failover-full'],
+    ...['incremental', 'missing-base', 'missing-blockmap', 'missing-old-blockmap', 'range-failure', 'corrupt-range', 'failover-after-delta'].map(mode => ['cnb', mode])];
   for ([downloadSource, mode] of cases) {
     counts = { region: 0, releases: 0, manifests: 0, blockmaps: 0, blockmapBytes: 0,
-      rangeRequests: 0, rangeBytes: 0, fullRequests: 0, fullBytes: 0 };
+      rangeRequests: 0, rangeBytes: 0, fullSources: [], fullBytes: 0 };
     injectedCorruption = false;
     const directory = path.join(testRoot, '更新 cache e\u0301', downloadSource + '-' + mode);
     await mkdir(path.join(directory, 'cache'), { recursive: true });
-    if (mode !== 'missing-base') await copyFile(from.binary, path.join(directory, 'cache/installer.exe'));
+    if (!skipsBaseline()) await copyFile(from.binary, path.join(directory, 'cache/installer.exe'));
     const preserved = !mirror && downloadSource === 'cnb' && mode === 'incremental'
       ? path.join(directory, 'cache/pending', 'temp-' + to.name) : undefined;
     if (preserved) {
@@ -308,30 +320,32 @@ try {
     assert.equal(result.differentialDisabled, false);
     assert.deepEqual(result.delivery.filter(event => event.stage === 'download'), [{
       type: 'update_delivery', stage: 'download', result: 'success',
-      method: mode === 'incremental' ? 'delta' : mode === 'missing-base' ? 'full' : 'full_fallback',
+      method: mode === 'incremental' ? 'delta' : skipsBaseline() ? 'full' : 'full_fallback',
       targetVersion: to.metadata.version,
     }]);
     assert.equal(counts.region, 1);
     assert.equal(counts.releases, 1);
     assert.equal(counts.manifests, 1);
-    if (mode === 'missing-base') assert.equal(counts.blockmaps, 0, 'No blockmaps without a usable installer baseline');
+    if (skipsBaseline()) assert.equal(counts.blockmaps, 0, 'No blockmaps without a usable installer baseline');
     else assert.ok(counts.blockmaps > 0, 'A usable baseline starts a differential transfer');
     if (mode === 'incremental') {
       assert.equal(counts.rangeRequests, changed.length);
       assert.equal(counts.rangeBytes, changedBytes);
-      assert.equal(counts.fullRequests, 0, 'Successful differential download must never request the full installer');
+      assert.deepEqual(counts.fullSources, [], 'Successful differential download needs no full installer');
       assert.ok(counts.rangeBytes + counts.blockmapBytes < to.size);
       assert.equal(result.messages.some(message => message.includes('fallback to full download')), false);
     } else {
-      assert.equal(counts.fullRequests, 1, 'Differential failure must retain exactly one full-download fallback');
+      const alternate = downloadSource === 'cnb' ? 'github' : 'cnb';
+      assert.deepEqual(counts.fullSources, testsFailover() ? [downloadSource, alternate] : [downloadSource],
+        'Each full transfer must use the selected source order exactly once');
       assert.equal(counts.fullBytes, to.size);
       if (mode === 'missing-old-blockmap' || mode === 'missing-blockmap') {
         assert.equal(counts.missingBlockmapVersion, mode === 'missing-old-blockmap' ? from.metadata.version : to.metadata.version);
         if (mirror) assert.equal(counts.upstreamOldBlockmapStatus, 404, 'The public old blockmap must actually return HTTP 404');
         assert.equal(counts.rangeRequests, 0, 'Missing blockmap must fall back before requesting binary ranges');
       }
-      assert.equal(result.messages.some(message => message.includes('fallback to full download')), mode !== 'missing-base', JSON.stringify(result.messages));
-      if (mode === 'range-failure') assert.ok(counts.rangeRequests > 0);
+      assert.equal(result.messages.some(message => message.includes('fallback to full download')), !skipsBaseline(), JSON.stringify(result.messages));
+      if (mode === 'range-failure' || mode === 'failover-after-delta') assert.ok(counts.rangeRequests > 0);
       if (mode === 'corrupt-range') {
         assert.equal(injectedCorruption, true);
         assert.ok(result.messages.some(message => /sha512 checksum mismatch/i.test(message)), JSON.stringify(result.messages));

@@ -4,7 +4,7 @@
 
 ```text
 VoxCue/
-  AGENTS.md / PROGRESS.md / README.md / README.en.md
+  AGENTS.md / PROGRESS.md / README.md
   package.json                 无依赖的本机平台命令转发
   pnpm-workspace.yaml          根命令配置，不在根安装依赖
   shared/

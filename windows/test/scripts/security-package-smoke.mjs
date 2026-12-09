@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -16,31 +16,35 @@ import { checkPackagedRenderer } from './packaged-renderer-check.mjs';
 import { sileroModel, sileroLicense, validSileroAsset } from '../../../shared/scripts/silero-assets.mjs';
 
 const require = createRequire(import.meta.url);
-assert.ok(process.argv.slice(2).every((argument) => argument === '--with-screenshot-worker'));
+const options = process.argv.slice(2);
+assert.ok(options.every((argument) => ['--with-screenshot-worker', '--installer-stage'].includes(argument)));
+const installerStage = options.includes('--installer-stage');
+assert.ok(!installerStage || !options.includes('--with-screenshot-worker'));
 const output = path.join(testRoot, 'platform-layout-security');
-const child = spawnTestProcess(
-  process.execPath,
-  ['scripts/package-portable.mjs', '--test-output=' + output],
-  {
-    cwd: process.cwd(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  },
-);
-let failure = '';
-child.stdout.on('data', () => {});
-child.stderr.on('data', (chunk) => {
-  if (failure.length < 16000) failure += chunk;
-});
-const deadline = setTimeout(() => child.kill('SIGTERM'), 240000);
-try {
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 0, failure);
-} finally {
-  clearTimeout(deadline);
+const root = installerStage
+  ? path.resolve('release/installer-stage/VoxCue-win32-x64')
+  : path.join(output, 'VoxCue-win32-x64');
+if (installerStage) {
+  assert.equal(await realpath(root), root, 'Use the actual owned installer staging directory');
+} else {
+  const child = spawnTestProcess(
+    process.execPath,
+    ['scripts/package-portable.mjs', '--test-output=' + output],
+    { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  );
+  let failure = '';
+  child.stdout.resume();
+  child.stderr.on('data', (chunk) => {
+    if (failure.length < 16000) failure += chunk;
+  });
+  const deadline = setTimeout(() => child.kill('SIGTERM'), 240000);
+  try {
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 0, failure);
+  } finally {
+    clearTimeout(deadline);
+  }
 }
-
-const root = path.join(output, 'VoxCue-win32-x64');
 const executable = path.join(root, 'VoxCue.exe');
 const wire = await getCurrentFuseWire(executable);
 for (const [option, enabled] of [
@@ -88,7 +92,7 @@ assert.deepEqual(
   ),
   {
     ...key,
-    repository: 'NCFXZ/VoxCue',
+    repository: 'NCPub/VoxCue-release',
   },
 );
 await assert.rejects(readFile(path.join(root, 'resources/voxcue-update.json')), { code: 'ENOENT' });
@@ -127,7 +131,7 @@ assert.ok(
 );
 assert.ok(
   !entries.some((entry) =>
-    /node_modules\/(?:@github\/copilot-sdk-|@openai\/codex-)(?!win32-x64\/)[^/]+\//.test(entry),
+    /node_modules\/(?:@microsoft\/copilot-sdk-|@openai\/codex-)(?!win32-x64\/)[^/]+\//.test(entry),
   ),
 );
 for (const dependency of [
@@ -136,8 +140,8 @@ for (const dependency of [
   'onnxruntime-node',
   'sherpa-onnx-win-x64',
   '@lancedb/lancedb',
-  '@github/copilot-sdk',
-  '@github/copilot-sdk-win32-x64',
+  '@microsoft/copilot-sdk',
+  '@microsoft/copilot-sdk-win32-x64',
   '@openai/codex',
   '@openai/codex-win32-x64',
   'word-extractor',
@@ -150,10 +154,10 @@ for (const dependency of [
     dependency,
   );
 for (const [name, version] of [
-  ['@github/copilot-sdk', '1.0.28'],
-  ['@github/copilot-sdk-win32-x64', '1.0.28'],
-  ['@openai/codex', '0.172.0'],
-  ['@openai/codex-win32-x64', '0.172.0-win32-x64'],
+  ['@microsoft/copilot-sdk', '2.0.11'],
+  ['@microsoft/copilot-sdk-win32-x64', '2.0.11'],
+  ['@openai/codex', '0.175.0'],
+  ['@openai/codex-win32-x64', '0.175.0-win32-x64'],
   ['zod', '4.6.7'],
   ['word-extractor', '1.0.4'],
   ['chardet', '2.2.0'],
@@ -175,15 +179,13 @@ for (const [name, version] of [
 for (const file of [
   'dist-electron/shared/electron/backend/copilot/runtime.js',
   'dist-electron/shared/electron/backend/chat/codexUsage.js',
-  'node_modules/@github/copilot-sdk/dist/cjs/index.js',
+  'node_modules/@microsoft/copilot-sdk/dist/cjs/index.js',
   ...[
     'copilot-runtime.exe',
+    'copilot-launcher.exe',
     'runtime.node',
-    'dpapi.node',
-    'msal-node-runtime.node',
-    'msalruntime.dll',
-    'OneAuthInterop.dll',
-  ].map((file) => 'node_modules/@github/copilot-sdk-win32-x64/prebuilds/win32-x64/' + file),
+    'MicrosoftAuthClientCore.dll',
+  ].map((file) => 'node_modules/@microsoft/copilot-sdk-win32-x64/prebuilds/win32-x64/' + file),
   'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
   ...['dist/webrtcaec3-0.3.0.js', 'dist/webrtcaec3-0.3.0.wasm', 'license.js'].map(
     (file) => 'node_modules/@ennuicastr/webrtcaec3.js/' + file,
@@ -191,7 +193,7 @@ for (const file of [
 ])
   assert.ok(entries.includes(file), file);
 const nativeFiles = entries.filter((entry) =>
-  /^node_modules\/(?:@github\/copilot-sdk-win32-x64|@openai\/codex-win32-x64|@img\/sharp-win32-x64|sherpa-onnx-win-x64|onnxruntime-node|@lancedb\/lancedb-win32-x64-msvc)\/.*\.(?:exe|node|dll)$/.test(
+  /^node_modules\/(?:@microsoft\/copilot-sdk-win32-x64|@openai\/codex-win32-x64|@img\/sharp-win32-x64|sherpa-onnx-win-x64|onnxruntime-node|@lancedb\/lancedb-win32-x64-msvc)\/.*\.(?:exe|node|dll)$/.test(
     entry,
   ),
 );

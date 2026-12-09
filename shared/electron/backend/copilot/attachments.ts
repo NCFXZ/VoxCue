@@ -1,5 +1,10 @@
-import type { MessageOptions } from '@github/copilot-sdk';
-import type { Message } from 'vscode-jsonrpc/node';
+import type { MessageOptions } from '@microsoft/copilot-sdk';
+import type {
+  ContentTypeEncoder,
+  Message,
+  MessageWriterOptions,
+  RequestMessage,
+} from 'vscode-jsonrpc/node';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
@@ -112,37 +117,66 @@ async function encodeFrame(message: Message, frame: Frame) {
 }
 
 let installed = false;
-export function installCopilotAttachmentEncoder() {
-  if (installed) return;
-  // Resolve the public JSON-RPC API from the installed SDK, including in ASAR.
-  // Writers capture their RAL encoder at construction, before session.send.
-  const sdk = createRequire(createRequire(__filename).resolve('@github/copilot-sdk'));
-  const { RAL } = sdk('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
-  const previous = RAL();
-  const encoder = previous.applicationJson.encoder;
-  RAL.install({ ...previous, applicationJson: { ...previous.applicationJson, encoder: {
+type AttachmentMessage = Message & {
+  id?: number;
+  method?: string;
+  params?: { attachments?: Attachments; sessionId?: string };
+};
+
+function attachmentFrame(message: AttachmentMessage) {
+  return message.method === 'session.send' && message.params?.attachments
+    ? frames.get(message.params.attachments)
+    : undefined;
+}
+
+export function copilotAttachmentEncoder(encoder: ContentTypeEncoder): ContentTypeEncoder {
+  return {
     ...encoder,
-    encode(message, options) {
-      const request = message as Message & {
-        id?: number;
-        method?: string;
-        params?: { attachments?: Attachments; sessionId?: string };
-      };
-      const frame = request.method === 'session.send' && request.params?.attachments &&
-        frames.get(request.params.attachments);
-      if (!frame || options.charset !== 'utf-8') return encoder.encode(message, options);
-      return encodeFrame(message, frame).catch(error => {
-        if (!frame.signal.aborted || error !== frame.signal.reason ||
-          typeof request.id !== 'number' || typeof request.params?.sessionId !== 'string') throw error;
-        // The pinned JSON-RPC writer rethrows a rejected encode outside sendRequest's
-        // promise. Complete the reserved frame with the SDK's session-local abort RPC.
-        const cancel = {
-          jsonrpc: '2.0', id: request.id, method: 'session.abort',
+    encode(value, encoding) {
+      const request = value as AttachmentMessage;
+      const frame = attachmentFrame(request);
+      if (!frame || encoding.charset !== 'utf-8') return encoder.encode(value, encoding);
+      return encodeFrame(value, frame).catch(error => {
+        if (
+          !frame.signal.aborted ||
+          error !== frame.signal.reason ||
+          typeof request.id !== 'number' ||
+          typeof request.params?.sessionId !== 'string'
+        )
+          throw error;
+        // Complete the reserved frame with the SDK's session-local abort RPC.
+        const abort: RequestMessage = {
+          jsonrpc: '2.0',
+          id: request.id,
+          method: 'session.abort',
           params: { sessionId: request.params.sessionId },
         };
-        return encoder.encode(cancel, options);
+        return encoder.encode(abort, encoding);
       });
     },
-  } } });
+  };
+}
+
+export function installCopilotAttachmentEncoder() {
+  if (installed) return;
+  // SDK v2 supplies a per-transport JSON encoder, including on its stdio writer.
+  // Decorate only writers sending VoxCue's own attachment batches. Preserve the
+  // SDK's encoder for ordinary requests and keep the writer's own queue.
+  const sdk = createRequire(createRequire(__filename).resolve('@microsoft/copilot-sdk'));
+  const { StreamMessageWriter } = sdk('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
+  const write = StreamMessageWriter.prototype.write;
+  const configured = new WeakSet();
+  StreamMessageWriter.prototype.write = function (message) {
+    if (attachmentFrame(message) && !configured.has(this)) {
+      // The pinned vscode-jsonrpc writer provides no setter for its resolved options.
+      const options = (this as unknown as { options?: MessageWriterOptions }).options;
+      const encoder = options?.contentTypeEncoder;
+      if (!options || encoder?.name !== 'application/json')
+        return Promise.reject(new CopilotError('附件请求无效。'));
+      options.contentTypeEncoder = copilotAttachmentEncoder(encoder);
+      configured.add(this);
+    }
+    return write.call(this, message);
+  };
   installed = true;
 }

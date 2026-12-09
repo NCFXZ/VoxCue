@@ -11,8 +11,10 @@ import {
 import type { ComponentPackage, ComponentArchive } from './catalog';
 import { unpackComponentFile } from './archive';
 import { componentLeaseAbsent, holdComponentLease, validComponentLease } from './lease';
-import { downloadUrl, type DownloadSource } from '../downloads';
+import { alternateReleaseChannel, downloadUrl, type DownloadSource } from '../downloads';
 import type { CaptureOperations } from '../../contracts/telemetryOperations';
+
+class ComponentDownloadError extends Error {}
 
 export function componentLocation(root: string, pkg: ComponentPackage) {
   return path.join(root, `${pkg.id}-${pkg.version}-${pkg.sha256}`);
@@ -219,7 +221,7 @@ export class ComponentService {
         signal.throwIfAborted();
         current = pkg.id;
         source ??= await this.options.source?.(signal) ?? 'github';
-        await this.install(pkg, signal, source);
+        source = await this.install(pkg, signal, source);
         scope?.record({ type: 'component_operation', component: current, action: 'download', outcome: 'success' });
         current = undefined;
       }
@@ -336,10 +338,22 @@ export class ComponentService {
       for (const [index, part] of (pkg.parts ?? [pkg]).entries()) {
         const archive = path.join(stage, `download-${index}.zip`);
         item.phase = 'downloading';
-        await this.downloadArchive(part, archive, source, signal, (received) => {
+        const progress = (received: number) => {
           item.received = completed + received;
           this.publish('downloading');
-        });
+        };
+        try {
+          await this.downloadArchive(part, archive, source, signal, progress);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!(error instanceof ComponentDownloadError)) throw error;
+          // Keep authenticated parts. Restart only the failed archive on the other source.
+          await rm(archive, { force: true });
+          signal.throwIfAborted();
+          source = alternateReleaseChannel(source);
+          progress(0);
+          await this.downloadArchive(part, archive, source, signal, progress);
+        }
         item.phase = 'verifying';
         this.publish('verifying');
         await unpackComponentFile(archive, part, path.join(next, 'files'), signal);
@@ -381,6 +395,7 @@ export class ComponentService {
       item.phase = 'ready';
       item.received = pkg.bytes;
       this.publish('downloading');
+      return source;
     } finally {
       try {
         if (!restorePrevious) await rm(stage, { recursive: true, force: true });
@@ -429,6 +444,7 @@ export class ComponentService {
     signal: AbortSignal,
     progress: (bytes: number) => void,
   ) {
+    signal.throwIfAborted();
     const timeout = new AbortController();
     const combined = AbortSignal.any([
       signal,
@@ -445,32 +461,42 @@ export class ComponentService {
     const abort = () => {
       void reader?.cancel().catch(() => {});
     };
+    const checkTransfer = () => {
+      signal.throwIfAborted();
+      if (combined.aborted)
+        throw new ComponentDownloadError('Component download timed out', { cause: combined.reason });
+    };
+    const transferError = (cause: unknown): never => {
+      throw new ComponentDownloadError('Component transfer failed', { cause });
+    };
     combined.addEventListener('abort', abort, { once: true });
     try {
       const url = downloadUrl(source, pkg.tag, pkg.asset);
-      const response = await this.options.fetch(url.href, {
-        signal: combined,
-        credentials: 'omit',
-        redirect: 'follow',
-      });
-      if (!response.ok || !response.body) throw Error('Download unavailable');
+      const response = await this.options
+        .fetch(url.href, { signal: combined, credentials: 'omit', redirect: 'follow' })
+        .catch(transferError);
+      if (!response.ok || !response.body) {
+        void response.body?.cancel().catch(() => {});
+        throw new ComponentDownloadError('Download unavailable');
+      }
       const length = response.headers.get('content-length');
       if (length !== null && Number(length) !== pkg.bytes) {
         void response.body.cancel().catch(() => {});
-        throw Error('Invalid download size');
+        throw new ComponentDownloadError('Invalid download size');
       }
-      handle = await open(file, 'wx', 0o600);
       reader = response.body.getReader();
+      checkTransfer();
+      handle = await open(file, 'wx', 0o600);
       const hash = createHash('sha256');
       let bytes = 0,
         lastProgress = 0;
       for (;;) {
-        combined.throwIfAborted();
-        const chunk = await reader.read();
+        checkTransfer();
+        const chunk = await reader.read().catch(transferError);
         if (chunk.done) break;
         refresh();
         bytes += chunk.value.length;
-        if (bytes > pkg.bytes) throw Error('Oversized download');
+        if (bytes > pkg.bytes) throw new ComponentDownloadError('Oversized download');
         hash.update(chunk.value);
         let offset = 0;
         while (offset < chunk.value.length) {
@@ -483,10 +509,11 @@ export class ComponentService {
           lastProgress = Date.now();
         }
       }
-      combined.throwIfAborted();
+      checkTransfer();
       if (bytes !== pkg.bytes || hash.digest('hex') !== pkg.sha256)
-        throw Error('Download checksum mismatch');
+        throw new ComponentDownloadError('Download checksum mismatch');
       await handle.sync();
+      signal.throwIfAborted();
       progress(bytes);
     } finally {
       clearTimeout(idle);

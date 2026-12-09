@@ -3,8 +3,8 @@ import type {
   CopilotSession,
   SessionEvent,
   MessageOptions,
-  SessionConfig,
-} from '@github/copilot-sdk';
+  CreateSessionOptions,
+} from '@microsoft/copilot-sdk';
 import {
   copilotProvider,
   type ChatEvent,
@@ -305,17 +305,16 @@ export class CopilotChatService implements AIChatService {
             .map((tool) => tool.name)
             .filter((name) => webTools.has(name))
         : [];
-      const config: SessionConfig = {
+      const config: CreateSessionOptions = {
         ...isolatedSession,
         model: model.id,
         // Auto is a virtual selection; the provider owns its concrete routing.
-        ...(auto ? {} : { allowedModels: [model.id] }),
+        ...(auto ? {} : { policy: { allowedModels: [model.id] } }),
         ...(request.effort
-          ? { reasoningEffort: request.effort as SessionConfig['reasoningEffort'] }
+          ? { inference: { reasoningEffort: request.effort as NonNullable<CreateSessionOptions['inference']>['reasoningEffort'] } }
           : {}),
-        streaming: true,
-        availableTools: allowed,
-        tools: [],
+        events: { streaming: true },
+        tools: { ...isolatedSession.tools, availableTools: allowed, definitions: [] },
         systemMessage: {
           mode: 'replace',
           content:
@@ -330,7 +329,7 @@ export class CopilotChatService implements AIChatService {
               : '') +
             '\n仅使用本次允许的工具。不能访问或修改本机文件、执行命令或替用户保存资料。',
         },
-        onPermissionRequest: webPermission(allowed.length > 0, deadline),
+        permissions: { onRequest: webPermission(allowed.length > 0, deadline) },
       };
       if ((await this.verifiedAccount(deadline)) !== account)
         throw new CopilotError('账户已变更，请重新刷新模型列表。');

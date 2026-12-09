@@ -2,11 +2,11 @@
 
 VoxCue 是本地 Windows 桌面面试准备应用，支持 ChatGPT 浏览器登录、准备聊天、个人信息与简历、本地知识库、语音转写和面试记录。
 
-VoxCue 使用 AGPL-3.0-only 许可证。源码和 Windows 安装包均可从 [GitHub 项目](https://github.com/NCFXZ/VoxCue) 获取。
+VoxCue 使用 AGPL-3.0-only 许可证。[GitHub 源码](https://github.com/NCFXZ/VoxCue) · [Windows 安装包](https://github.com/NCPub/VoxCue-release/releases)
 
 ## 下载与安装
 
-1. 打开 [GitHub 发行页](https://github.com/NCFXZ/VoxCue/releases)，选择含 Windows x64 安装包的最新正式版本。
+1. 打开 [GitHub 发行页](https://github.com/NCPub/VoxCue-release/releases)，选择含 Windows x64 安装包的最新正式版本。
 2. 下载 `VoxCue-Setup-<版本>-x64.exe` 并运行，按安装向导完成安装。
 3. 从桌面或开始菜单打开 **VoxCue**。
 

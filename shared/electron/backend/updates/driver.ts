@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { storeUpdateMessage } from '../../contracts/updates';
 import type { UpdateDriver } from './service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../contracts/telemetryOperations';
+import { alternateReleaseChannel, type DownloadSource } from '../downloads';
 import { compareVersions, releaseTarget } from './releases';
 import type { AppUpdater } from 'electron-updater';
 import type { DownloadExecutorTask, DownloadExecutorResult } from 'electron-updater/out/AppUpdater';
@@ -92,13 +93,17 @@ export function configurePlatformUpdates(
   let recovering: Promise<void> | undefined;
   let installation: Promise<void> | undefined;
   let disposing: Promise<void> | undefined;
+  let transferSource: DownloadSource | undefined;
+  const redirectNativeError = (...args: unknown[]) => {
+    if (!downloading && cacheEvents.listenerCount('error')) cacheEvents.emit('error', ...args);
+  };
   updater.setFeedURL({
     provider: 'custom',
     updateProvider: platformReleaseProvider(target, lifetime.signal, fetcher, async () => {
       const remote = async () => {
         checkSource = 'network';
-        const { candidate, metadata } = await fetchPlatformUpdate(target, lifetime.signal, fetcher);
-        const info = validate(mapInfo(candidate, metadata), target);
+        const info = await fetchPlatformUpdate(target, lifetime.signal, fetcher, ({ candidate, metadata }) =>
+          validate(mapInfo(candidate, metadata), target));
         checkedAt = Date.now();
         return info;
       };
@@ -107,9 +112,10 @@ export function configurePlatformUpdates(
       if (checkSource === 'unknown') checkSource = 'cache';
       lifetime.signal.throwIfAborted();
       return selected;
-    }),
+    }, () => transferSource),
   });
   updater.logger = null;
+  if (target === 'windows-x64') updater.on('error', redirectNativeError);
 
   async function pendingDirectory() {
     const helper = await native.getOrCreateDownloadHelper();
@@ -245,8 +251,9 @@ export function configurePlatformUpdates(
     signal: AbortSignal,
     offline: VerifiedInstaller | false,
     reportMethod?: (method: UpdateDownloadMethod) => void,
+    onTransferFailure?: () => void,
   ) {
-    const run = () => stockDownload(signal, Boolean(offline), reportMethod);
+    const run = () => stockDownload(signal, Boolean(offline), reportMethod, onTransferFailure);
     if (target !== 'windows-x64' || !cache) return run();
     const helper = await native.getOrCreateDownloadHelper();
     const pending = await pendingDirectory();
@@ -376,6 +383,7 @@ export function configurePlatformUpdates(
     signal: AbortSignal,
     offline = false,
     reportMethod?: (method: UpdateDownloadMethod) => void,
+    onTransferFailure?: () => void,
   ) {
     signal.throwIfAborted();
     const { CancellationToken, CURRENT_APP_INSTALLER_FILE_NAME } = createRequire(require.resolve('electron-updater/package.json'))(
@@ -416,9 +424,19 @@ export function configurePlatformUpdates(
         attemptedDelta = true;
         return buffer!.apply(this, args);
       };
-      executor.download = function (...args) {
+    }
+    if (executor && windowsTransfer) {
+      executor.download = async function (...args) {
         reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
-        return download!.apply(this, args);
+        try {
+          return await download!.apply(this, args);
+        } catch (error) {
+          const failure = error as NodeJS.ErrnoException | null;
+          if (!signal.aborted && !failure?.path &&
+              !['EACCES', 'EBUSY', 'EDQUOT', 'EIO', 'ENOSPC', 'EPERM', 'EROFS'].includes(failure?.code ?? ''))
+            onTransferFailure?.();
+          throw error;
+        }
       };
     }
     try {
@@ -463,11 +481,13 @@ export function configurePlatformUpdates(
       updater.allowPrerelease = value;
     },
     on(event, listener) {
-      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded')) cacheEvents.on(event, listener);
+      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded') ||
+          (target === 'windows-x64' && event === 'error')) cacheEvents.on(event, listener);
       else updater.on(event, listener);
     },
     removeListener(event, listener) {
-      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded')) cacheEvents.removeListener(event, listener);
+      if (event === 'download-invalidated' || (guardedWindows && event === 'update-downloaded') ||
+          (target === 'windows-x64' && event === 'error')) cacheEvents.removeListener(event, listener);
       else updater.removeListener(event, listener);
     },
     checkForUpdates(force = false) {
@@ -513,19 +533,45 @@ export function configurePlatformUpdates(
         combined.throwIfAborted();
         const info = selected ?? cache?.info();
         if (cache && !info) throw Error('Check updates before downloading');
-        if (cache) await cache.beginDownload(info!);
+        let retry = false;
+        const attempt = async (source?: DownloadSource) => {
+          let failedTransfer = false;
+          if (cache) await cache.beginDownload(info!);
+          transferSource = source;
+          try {
+            const result = await guardedDownload(info!, combined, false, reportMethod, () => { failedTransfer = true; });
+            if (cache) await cache.clearJournal(true);
+            return result;
+          } catch (error) {
+            if (cache) {
+              if (await complete(info!)) await cache.clearJournal(true);
+              else await clearIncomplete(info!, disposed);
+            }
+            combined.throwIfAborted();
+            retry = failedTransfer;
+            throw error;
+          } finally {
+            transferSource = undefined;
+          }
+        };
         try {
-          const result = await guardedDownload(info!, combined, false, reportMethod);
-          if (cache) await cache.clearJournal(true);
+          let result: unknown;
+          try {
+            result = await attempt();
+          } catch (error) {
+            if (!retry || target !== 'windows-x64' || !info) throw error;
+            combined.throwIfAborted();
+            updater.emit('download-progress', {
+              percent: 0, total: info.selectedRelease.binary.size, transferred: 0, delta: 0, bytesPerSecond: 0,
+            });
+            result = await attempt(alternateReleaseChannel(info.selectedRelease.source ?? 'github'));
+          }
           combined.throwIfAborted();
           if (guardedWindows) cacheEvents.emit('update-downloaded', info);
           return result;
         } catch (error) {
-          if (cache) {
-            if (await complete(info!)) await cache.clearJournal(true);
-            else await clearIncomplete(info!, disposed);
-          }
-          combined.throwIfAborted();
+          if (!combined.aborted && target === 'windows-x64' && cacheEvents.listenerCount('error'))
+            cacheEvents.emit('error', error);
           throw error;
         }
       })().finally(() => {
@@ -609,7 +655,9 @@ export function configurePlatformUpdates(
         for (const result of results)
           if (result.status === 'rejected' && result.reason?.name !== 'AbortError')
             throw result.reason;
-      })();
+      })().finally(() => {
+        if (target === 'windows-x64') updater.removeListener('error', redirectNativeError);
+      });
       return disposing;
     },
   };

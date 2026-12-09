@@ -41,7 +41,7 @@ function partialKeyringError(text: string) {
   return partial;
 }
 const requirePackage = createRequire(__filename);
-export const codexRuntimeVersion = '0.172.0';
+export const codexRuntimeVersion = '0.175.0';
 export function codexUsageExecutable() {
   const target =
     process.platform === 'darwin' && process.arch === 'arm64'

@@ -36,11 +36,10 @@ function authentication(
 ) {
   let saved: AuthSession | null = null;
   const accounts = {
-    get: vi.fn(async () => ({
-      kind: 'activeAccount',
-      authInfo: { type: 'user', host: 'https://github.com', login: 'Example' },
+    getStatus: vi.fn(async () => ({
+      isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Example',
     })),
-    set: vi.fn(async () => ({ ok: true })),
+    logout: vi.fn(async () => ({ ok: true })),
     login: {
       begin: vi.fn(async () => ({
         flowId: 'private-flow',
@@ -57,7 +56,7 @@ function authentication(
   const read = vi.fn(async () => saved);
   const service = new CopilotAuthService({
     storage: { read, write },
-    control: async () => ({ rpc: { accounts } }) as any,
+    control: async () => ({ rpc: { accounts, gitHubAuth: { getStatus: accounts.getStatus } } }) as any,
     openBrowser,
     credentialAccess,
     retire,
@@ -68,15 +67,14 @@ describe('Copilot 浏览器授权边界', () => {
   it('恢复须匹配官方活动账户，空记录不启动 SDK，暂时失败不等于退出', async () => {
     const { service, accounts } = authentication();
     expect(await service.verifiedSession()).toBeNull();
-    expect(accounts.get).not.toHaveBeenCalled();
+    expect(accounts.getStatus).not.toHaveBeenCalled();
     const session = await service.signIn();
     expect(await service.verifiedSession()).toEqual(session);
-    expect(accounts.get).toHaveBeenCalledExactlyOnceWith({ query: { kind: 'activeAccount' } });
-    accounts.get.mockRejectedValueOnce(Error('offline'));
+    expect(accounts.getStatus).toHaveBeenCalledExactlyOnceWith();
+    accounts.getStatus.mockRejectedValueOnce(Error('offline'));
     await expect(service.verifiedSession()).rejects.toThrow('无法检查');
-    accounts.get.mockResolvedValueOnce({
-      kind: 'activeAccount',
-      authInfo: { type: 'user', host: 'https://github.com', login: 'Changed' },
+    accounts.getStatus.mockResolvedValueOnce({
+      isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Changed',
     });
     expect(await service.verifiedSession()).toBeNull();
   });
@@ -98,28 +96,25 @@ describe('Copilot 浏览器授权边界', () => {
     expect(openBrowser).toHaveBeenCalledWith(authorize);
     expect(JSON.stringify(write.mock.calls)).not.toMatch(/token|private-flow|challenge/);
     expect(await service.access()).toEqual({ account: 'copilot:github.com:Example' });
-    accounts.get.mockResolvedValueOnce({
-      kind: 'activeAccount',
-      authInfo: { type: 'gh-cli', host: 'https://github.com', login: 'Example' },
+    accounts.getStatus.mockResolvedValueOnce({
+      isAuthenticated: true, authType: 'gh-cli', host: 'https://github.com', login: 'Example',
     });
     await expect(service.access()).rejects.toThrow('已失效');
-    accounts.get.mockResolvedValueOnce({
-      kind: 'activeAccount',
-      authInfo: { type: 'user', host: 'https://github.com', login: 'Other' },
+    accounts.getStatus.mockResolvedValueOnce({
+      isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Other',
     });
     await expect(service.access()).rejects.toThrow('已变更');
     const cliAccount = {
-      kind: 'activeAccount',
-      authInfo: { type: 'user', host: 'https://github.com', login: 'Example' },
+      isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Example',
     };
     const previous = structuredClone(cliAccount);
-    accounts.get.mockResolvedValue(cliAccount);
-    accounts.set.mockImplementationOnce(async () => {
-      cliAccount.authInfo.login = '';
+    accounts.getStatus.mockResolvedValue(cliAccount);
+    accounts.logout.mockImplementationOnce(async () => {
+      cliAccount.login = '';
       return { ok: true };
     });
     expect(await service.signOut()).toEqual({ warning: null });
-    expect(accounts.set).not.toHaveBeenCalled();
+    expect(accounts.logout).not.toHaveBeenCalled();
     expect(cliAccount).toEqual(previous);
     expect(await service.session()).toBeNull();
     await expect(service.access()).rejects.toThrow('请重新登录');
@@ -128,21 +123,20 @@ describe('Copilot 浏览器授权边界', () => {
     const { service, accounts } = authentication();
     await service.signIn();
     let finish!: (value: any) => void;
-    accounts.get.mockImplementationOnce(
+    accounts.getStatus.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finish = resolve;
         }),
     );
     const pending = service.access();
-    await vi.waitFor(() => expect(accounts.get).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(accounts.getStatus).toHaveBeenCalledOnce());
     await service.signOut();
     finish({
-      kind: 'activeAccount',
-      authInfo: { type: 'user', host: 'https://github.com', login: 'Example' },
+      isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Example',
     });
     await expect(pending).rejects.toThrow('账户正在变更');
-    expect(accounts.set).not.toHaveBeenCalled();
+    expect(accounts.logout).not.toHaveBeenCalled();
     expect(await service.session()).toBeNull();
   });
   it('退出期间及退出后的迟到本地身份读取不恢复会话', async () => {
@@ -167,7 +161,7 @@ describe('Copilot 浏览器授权边界', () => {
     });
     const logout = service.signOut();
     expect(write).toHaveBeenCalledExactlyOnceWith(null);
-    expect(accounts.set).not.toHaveBeenCalled();
+    expect(accounts.logout).not.toHaveBeenCalled();
     expect(await service.session()).toBeNull();
     await expect(service.access()).rejects.toThrow('账户正在变更');
     await expect(service.signIn()).rejects.toThrow('正在进行');
@@ -178,7 +172,7 @@ describe('Copilot 浏览器授权边界', () => {
     expect(await pending).toBeNull();
     expect(await service.session()).toBeNull();
     await expect(service.access()).rejects.toThrow('请重新登录');
-    expect(accounts.set).not.toHaveBeenCalled();
+    expect(accounts.logout).not.toHaveBeenCalled();
   });
   it('系统加密不可用时拒绝明文回退，不创建会话', async () => {
     const { service, write, accounts } = authentication([
@@ -201,25 +195,25 @@ describe('Copilot 浏览器授权边界', () => {
     expect(accounts.login.begin).toHaveBeenCalledTimes(1);
     expect(accounts.login.cancel).not.toHaveBeenCalled();
     expect(openBrowser).toHaveBeenCalledTimes(1);
-    expect(accounts.get).not.toHaveBeenCalled();
+    expect(accounts.getStatus).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
     expect(stop).toHaveBeenCalledTimes(1);
     await service.signOut();
-    expect(accounts.set).not.toHaveBeenCalled();
+    expect(accounts.logout).not.toHaveBeenCalled();
     await expect(service.signIn()).rejects.toBeInstanceOf(ProviderCredentialUnavailable);
   });
   it('并发账号核对收到钥匙串拒绝后不会发出第二个 RPC', async () => {
     const gate = new ProviderCredentialAccess('copilot');
     const { service, accounts } = authentication(undefined, gate);
     await service.signIn();
-    accounts.get.mockRejectedValueOnce(Error('Keychain: errSecAuthFailed (-25293)'));
+    accounts.getStatus.mockRejectedValueOnce(Error('Keychain: errSecAuthFailed (-25293)'));
     const attempts = await Promise.allSettled([service.access(), service.access()]);
     for (const result of attempts) {
       expect(result.status).toBe('rejected');
       if (result.status === 'rejected')
         expect(result.reason).toBeInstanceOf(ProviderCredentialUnavailable);
     }
-    expect(accounts.get).toHaveBeenCalledTimes(1);
+    expect(accounts.getStatus).toHaveBeenCalledTimes(1);
     await expect(service.session()).rejects.toBeInstanceOf(ProviderCredentialUnavailable);
   });
   it('普通浏览器取消及 HTTP 权限错误允许再次主动连接', async () => {
@@ -267,7 +261,7 @@ describe('Copilot 浏览器授权边界', () => {
     );
     await expect(fixture.service.signIn()).rejects.toThrow('无法完成 GitHub Copilot 登录');
     await fixture.service.signIn();
-    fixture.accounts.get.mockRejectedValueOnce(Error('远端错误 credential=synthetic-secret'));
+    fixture.accounts.getStatus.mockRejectedValueOnce(Error('远端错误 credential=synthetic-secret'));
     await expect(fixture.service.access()).rejects.toThrow('无法检查 GitHub Copilot 授权');
     const catalog = chat(() => {});
     catalog.client.rpc.models.list.mockRejectedValueOnce(
@@ -560,7 +554,7 @@ describe('Copilot 服务适配与本机资料边界', () => {
     const pending = fixture.service.stream({ ...request, webSearch: true }, () => {}, controller.signal);
     try {
       await vi.waitFor(() => expect(fixture.session.send).toHaveBeenCalledOnce());
-      const permit = fixture.client.createSession.mock.calls[0][0].onPermissionRequest;
+      const permit = fixture.client.createSession.mock.calls[0][0].permissions.onRequest;
       const check = async (url: string, extra = {}) => (await permit({ kind: 'url', url, ...extra })).kind;
       for (const url of ['https://127.0.0.1', 'http://[::1]', 'http://[::ffff:192.168.0.1]',
         'https://localhost.', 'https://printer.local', 'https://printer', 'https://user:pass@site.example',
@@ -718,8 +712,8 @@ describe('Copilot 服务适配与本机资料边界', () => {
       const config = fixture.client.createSession.mock.calls[0][0];
       expect(config.systemMessage.content).toContain('根据任务判断是否需要使用');
       expect(config.systemMessage.content).not.toContain('否则不要新增或改写技能');
-      expect(config.availableTools).toEqual(toolsAvailable ? ['web_search', 'web_fetch'] : []);
-      expect(config.onPermissionRequest({ kind: 'read', path: 'C:/private' })).toEqual({
+      expect(config.tools.availableTools).toEqual(toolsAvailable ? ['web_search', 'web_fetch'] : []);
+      expect(config.permissions.onRequest({ kind: 'read', path: 'C:/private' })).toEqual({
         kind: 'reject',
       });
     },
@@ -753,13 +747,13 @@ describe('Copilot 服务适配与本机资料边界', () => {
     expect(client.rpc.tools.list).not.toHaveBeenCalled();
     const config = client.createSession.mock.calls[0][0];
     expect(config).toMatchObject({
-      availableTools: [],
-      enableSkills: false,
-      enableHostGitOperations: false,
+      tools: { availableTools: [] },
+      skills: { enabled: false },
+      git: { enableHostGitOperations: false },
     });
     expect(config).not.toHaveProperty('cloud');
     expect(config).not.toHaveProperty('reasoningSummary');
-    expect(config.onPermissionRequest({ kind: 'read', path: 'C:/private' })).toEqual({
+    expect(config.permissions.onRequest({ kind: 'read', path: 'C:/private' })).toEqual({
       kind: 'reject',
     });
     expect(ledger.add).toHaveBeenCalledTimes(1);
@@ -838,7 +832,7 @@ describe('Copilot 服务适配与本机资料边界', () => {
     expect(result.profileChanges?.skills?.[0].sources).toEqual([
       { url: 'https://example.com/docs?utm_source=search', title: '真实工具标题' },
     ]);
-    expect(client.createSession.mock.calls[0][0].availableTools).toEqual([
+    expect(client.createSession.mock.calls[0][0].tools.availableTools).toEqual([
       'web_search',
       'web_fetch',
     ]);

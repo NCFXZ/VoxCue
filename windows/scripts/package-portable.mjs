@@ -197,8 +197,8 @@ const paths = await packager({
         }
       }
       for (const name of [
-        '@github/copilot-sdk',
-        '@github/copilot-sdk-win32-x64',
+        '@microsoft/copilot-sdk',
+        '@microsoft/copilot-sdk-win32-x64',
         '@openai/codex',
         '@openai/codex-win32-x64',
         '@ennuicastr/webrtcaec3.js',

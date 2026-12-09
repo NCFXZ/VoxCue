@@ -30,14 +30,16 @@ for(const name of ['account','access','limits','login']){
   CodexUsageRuntime.prototype[name]=function(...args){state.chatgptCalls++;return offline.apply(this,args);};
 }
 CodexUsageRuntime.prototype.logout=async()=>{state.chatgptCalls++;};
-const accounts={
-  get:async()=>{
+const gitHubAuth={
+  getStatus:async()=>{
     state.identityReads++;
     if(process.env.VOXCUE_TEST_COPILOT_DENIED === '1')
       throw Object.assign(Error('Synthetic keychain: errSecUserCanceled'),{code:'errSecUserCanceled'});
-    return {kind:'activeAccount',authInfo:{type:'user',host:'https://github.com',login:'Synthetic'}};
-  },
-  set:async()=>{state.logout++;return {ok:true};},
+    return {isAuthenticated:true,authType:'user',host:'https://github.com',login:'Synthetic'};
+  }
+};
+const accounts={
+  logout:async()=>{state.logout++;return true;},
   login:{
     begin:async()=>{state.complete=null;state.begun++;return {flowId:'synthetic-flow',step:{kind:'open-url',url:'https://github.com/login/oauth/authorize?client_id=synthetic&state=synthetic&code_challenge=synthetic&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A12345%2Fcallback'}};},
     advance:()=>new Promise(resolve=>{state.complete=()=>resolve({kind:'completed',result:{status:'completed',host:'https://github.com',login:'Synthetic'}});if(state.approveSwitch)state.complete();}),
@@ -56,7 +58,7 @@ const quota={refresh:async()=>{
       unlimited:false,resetAtEpochMs:Date.now()+7*86400000,usageAllowedWhenExhausted:false,overageAllowedWhenExhausted:false}
   }]};
 }};
-CopilotRuntime.prototype.control=async()=>{state.controlCalls++;return {rpc:{accounts,quota}};};
+CopilotRuntime.prototype.control=async()=>{state.controlCalls++;return {rpc:{accounts,gitHubAuth,quota}};};
 CopilotRuntime.prototype.client=async()=>({
   rpc:{
     models:{list:async()=>({models:[

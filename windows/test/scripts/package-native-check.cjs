@@ -199,26 +199,23 @@ async function checkSdk(load, unpacked, work) {
     ALL_PROXY: 'http://127.0.0.1:1',
     NO_PROXY: '',
   });
-  const { CopilotClient } = load('@github/copilot-sdk');
+  const { CopilotClient } = load('@microsoft/copilot-sdk');
   const { copilotRuntimeConnection } = load(
     './dist-electron/shared/electron/backend/copilot/runtime.js',
   );
   phase = 'copilot-selector';
-  const connection = copilotRuntimeConnection();
-  assert.equal(connection.kind, 'stdio');
-  assert.ok(within(unpacked, path.resolve(connection.path)));
-  ordinary(connection.path);
   const baseDirectory = path.join(work, 'copilot');
   await fsp.mkdir(baseDirectory);
+  const runtime = copilotRuntimeConnection({ baseDirectory, workingDirectory: work, env });
+  assert.equal(runtime.kind, 'spawned-stdio');
+  assert.ok(within(unpacked, path.resolve(runtime.path)));
+  ordinary(runtime.path);
   phase = 'copilot-client-create';
   const client = new CopilotClient({
-    connection,
+    runtime,
     mode: 'empty',
-    baseDirectory,
-    workingDirectory: work,
-    env,
-    useLoggedInUser: false,
-    logLevel: 'none',
+    github: { useLoggedInUser: false },
+    observability: { logLevel: 'none' },
   });
   let failure;
   try {
@@ -263,7 +260,7 @@ async function checkSdk(load, unpacked, work) {
     env: { ...env, CODEX_HOME: keyringHome }, encoding: 'utf8', windowsHide: true, timeout: 10000,
   });
   assert.equal(cliVersion.status, 0);
-  assert.equal(cliVersion.stdout.trim(), 'codex-cli 0.172.0');
+  assert.equal(cliVersion.stdout.trim(), 'codex-cli 0.175.0');
   const keyring = new CodexUsageRuntime(keyringHome, (binary, args, options) => {
     assert.equal(binary, codexUsageExecutable());
     assert.equal(options.env.CODEX_HOME, keyringHome);

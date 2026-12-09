@@ -22,6 +22,7 @@ for (const file of [
   'backend/updates/cache.js',
   'backend/atomicFile.js',
   'backend/downloads.js',
+  'contracts/releaseRepository.js',
   'contracts/versions.js',
 ]) {
   const staged = path.join(root, compiled, file);

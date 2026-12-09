@@ -356,10 +356,10 @@ it('maps future Copilot models, refreshes policy through RPC, and creates sessio
   expect(createSession).toHaveBeenCalledWith(
     expect.objectContaining({
       model: 'gemini-future-test',
-      allowedModels: ['gemini-future-test'],
+      policy: { allowedModels: ['gemini-future-test'] },
     }),
   );
-  expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty('reasoningEffort');
+  expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty('inference.reasoningEffort');
   expect(deleteSession).toHaveBeenCalledWith('session');
   expect(models).toHaveBeenCalledTimes(1);
   disabled = true;

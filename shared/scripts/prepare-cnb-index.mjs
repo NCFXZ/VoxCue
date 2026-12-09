@@ -13,7 +13,7 @@ const backend = path.join(workspace.platformRoot, 'dist-electron/shared/electron
 const { releaseCandidates, compareVersions, manifestFile, macDeltaFile } = require(
   path.join(backend, 'updates/releases.js'),
 );
-const { cnbReleaseIndex, downloadUrl, readPublicText } = require(
+const { cnbReleaseIndex, downloadUrl, readPublicText, releaseRepository } = require(
   path.join(backend, 'downloads.js'),
 );
 const yaml = createRequire(require.resolve('electron-updater/package.json'))('js-yaml');
@@ -39,7 +39,7 @@ for (const page of Array.from(
     releaseCandidates(index.releases.slice(page * 100, page * 100 + 100), target);
 const release = JSON.parse(
   await text(
-    `https://api.github.com/repos/NCFXZ/VoxCue/releases/tags/${encodeURIComponent(tag)}`,
+    `https://api.github.com/repos/${releaseRepository}/releases/tags/${encodeURIComponent(tag)}`,
     8 * 1024 * 1024,
   ),
 );

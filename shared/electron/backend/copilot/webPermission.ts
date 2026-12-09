@@ -1,7 +1,7 @@
 import dns from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import os from 'node:os';
-import type { PermissionHandler } from '@github/copilot-sdk';
+import type { PermissionHandler } from '@microsoft/copilot-sdk';
 import { abortable } from '../cancellable';
 
 // Exclude special-use IPv4 ranges and exceptions within IPv6 global unicast.

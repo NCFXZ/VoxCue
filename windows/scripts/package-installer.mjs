@@ -28,12 +28,7 @@ const actual = await realpath(stage);
 if (path.relative(root, actual).startsWith('..') || path.isAbsolute(path.relative(root, actual)))
   throw Error('Installer staging escapes workspace');
 const [source] = config.publish;
-if (
-  source.provider !== 'github' ||
-  source.owner !== 'NCFXZ' ||
-  source.repo !== 'VoxCue' ||
-  source.private !== false
-)
+if (source.provider !== 'github' || !source.owner || !source.repo || source.private !== false)
   throw Error('Unexpected release source');
 // prepackaged builds skip electron-builder's application packaging hook.
 // JSON is valid YAML; electron-updater reads this fixed public feed without credentials.

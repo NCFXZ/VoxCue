@@ -1,3 +1,6 @@
+const { releaseRepository } = require('./dist-electron/shared/electron/contracts/releaseRepository.js');
+const [owner, repo] = releaseRepository.split('/');
+
 module.exports = {
   appId: 'com.voxcue.desktop',
   productName: 'VoxCue',
@@ -6,8 +9,8 @@ module.exports = {
   publish: [
     {
       provider: 'github',
-      owner: 'NCFXZ',
-      repo: 'VoxCue',
+      owner,
+      repo,
       private: false,
       releaseType: 'release',
     },

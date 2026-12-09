@@ -132,7 +132,6 @@ if (process.argv.includes('--check')) {
     'AGENTS.md',
     'PROGRESS.md',
     'README.md',
-    'README.en.md',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'package.json',

@@ -27,22 +27,14 @@ export async function offlineElectronEntry(
     (!fixture && (loopbackPort !== undefined || componentDownloads))
   )
     throw Error('Network fixtures require an owned entry and an explicit transport');
-  const packages = componentDownloads
-    ? workspace
-        .platformRequire(
-          path.join(
-            workspace.platformRoot,
-            'dist-electron/shared/electron/backend/components/catalog.js',
-          ),
-        )
-        .packagesFor(process.platform, process.arch)
-    : [];
-  const modelUrls = packages
-    .flatMap((pkg) => pkg.parts ?? [pkg])
-    .map(
-      (pkg) =>
-        'https://github.com/NCFXZ/VoxCue/releases/download/' + pkg.tag + '/' + pkg.asset,
-    );
+  const modelUrls = [];
+  if (componentDownloads) {
+    const backend = path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend');
+    const { packagesFor } = workspace.platformRequire(path.join(backend, 'components/catalog.js'));
+    const { downloadUrl } = workspace.platformRequire(path.join(backend, 'downloads.js'));
+    const parts = packagesFor(process.platform, process.arch).flatMap((pkg) => pkg.parts ?? [pkg]);
+    modelUrls.push(...parts.map((pkg) => downloadUrl('github', pkg.tag, pkg.asset).href));
+  }
   const entry = path.join(testRoot, 'offline-electron-entry.cjs');
   const body = [
     "const { app, net } = require('electron');",

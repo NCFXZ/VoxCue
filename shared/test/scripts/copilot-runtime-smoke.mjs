@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
-const { CopilotClient } = workspace.platformRequire('@github/copilot-sdk');
+const { CopilotClient } = workspace.platformRequire('@microsoft/copilot-sdk');
 const { copilotRuntimeConnection } = workspace.platformRequire(
   path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/copilot/runtime.js'),
 );
@@ -27,13 +27,10 @@ Object.assign(env, {
 // Handshake only: empty mode disables the OS vault, ambient login and telemetry.
 // No session, account query, OAuth flow, model query or inference is created.
 const client = new CopilotClient({
-  connection: copilotRuntimeConnection(),
+  runtime: copilotRuntimeConnection({ baseDirectory: directory, workingDirectory: directory, env }),
   mode: 'empty',
-  baseDirectory: directory,
-  workingDirectory: directory,
-  env,
-  useLoggedInUser: false,
-  logLevel: 'none',
+  github: { useLoggedInUser: false },
+  observability: { logLevel: 'none' },
 });
 let timer;
 try {

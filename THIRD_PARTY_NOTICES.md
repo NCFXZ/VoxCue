@@ -17,7 +17,8 @@ JavaScript dependencies and Rust crates retain their own licenses. Exact version
 
 | Dependency | Upstream license |
 | --- | --- |
-| React, Radix UI, GitHub Copilot SDK, KaTeX, ONNX Runtime | MIT |
+| React, Radix UI, KaTeX, ONNX Runtime | MIT |
+| [Microsoft Copilot SDK for GitHub Copilot](https://github.com/microsoft/copilot-sdk) and its platform packages | MIT. Keep the native platform bundles' corresponding notice files, including the OneAuth interop and Unicode notices bundled on Windows. |
 | OpenAI Codex, Transformers.js, LanceDB, sherpa-onnx, sharp | Apache-2.0 |
 | Mammoth | BSD-2-Clause |
 | WebRTC AEC3 JavaScript port | BSD-3-Clause |

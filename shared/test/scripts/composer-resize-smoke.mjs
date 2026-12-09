@@ -3,6 +3,7 @@ import path from 'node:path';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { closeUiApp, connectUiAccount, focusUiWindow, installUiAccount } from './install-ui-account.mjs';
+import { waitForAsync } from './wait-for-async.mjs';
 
 const app = await electron.launch({
   args: [await offlineElectronEntry()],
@@ -122,6 +123,8 @@ try {
   await click(main.getByRole('button', { name: '确认开始', exact: true }));
   const interview = await opening;
   await interview.locator('.floating-composer').waitFor();
+  await waitForAsync(interview, async () =>
+    (await window.desktop.interviewState()).visible && document.visibilityState === 'visible');
   await click(interview.getByRole('button', { name: '静音后自动提交完整问题', exact: true }));
   await interview.locator('.transcript-item p').filter({ hasText: /^Synthetic interviewer question$/ }).waitFor();
   await focusUiWindow(app, interview);

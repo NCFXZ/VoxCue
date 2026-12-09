@@ -4,7 +4,7 @@ import workspace from '../../scripts/workspace.mjs';
 
 // Resolve exactly the validator used by the fixed SDK, rather than testing an
 // unrelated top-level installation. No account or subprocess is started here.
-const sdk = createRequire(workspace.platformRequire.resolve('@github/copilot-sdk'));
+const sdk = createRequire(workspace.platformRequire.resolve('@microsoft/copilot-sdk'));
 const { z } = sdk('zod');
 describe('SDK validation resource bounds', () => {
   for (const kind of ['array', 'set', 'map'] as const) {

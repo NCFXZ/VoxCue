@@ -2,8 +2,8 @@ import {
   CopilotClient,
   RuntimeConnection,
   type CopilotSession,
-  type SessionConfig,
-} from '@github/copilot-sdk';
+  type CreateSessionOptions,
+} from '@microsoft/copilot-sdk';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -15,7 +15,11 @@ import type { ProviderCredentialAccess } from '../auth/providerCredentialAccess'
 const requirePackage = createRequire(__filename);
 // The official subprocess must run from the package's physical unpacked tree.
 // SDK auto-discovery can stat/chmod an ASAR virtual path, which cannot execute.
-export function copilotRuntimeConnection() {
+export function copilotRuntimeConnection(options: {
+  baseDirectory: string;
+  workingDirectory: string;
+  env: NodeJS.ProcessEnv;
+}) {
   const target =
     process.platform === 'darwin' && process.arch === 'arm64'
       ? 'darwin-arm64'
@@ -23,8 +27,8 @@ export function copilotRuntimeConnection() {
         ? 'win32-x64'
         : null;
   if (!target) throw Error('当前平台无法启动固定 Copilot 运行时。');
-  const manifest = requirePackage.resolve(`@github/copilot-sdk-${target}/package.json`);
-  if (requirePackage(manifest).version !== '1.0.28')
+  const manifest = requirePackage.resolve(`@microsoft/copilot-sdk-${target}/package.json`);
+  if (requirePackage(manifest).version !== '2.0.11')
     throw Error('固定 Copilot 运行时不可用，请重新安装软件。');
   const binary = path.join(
     path.dirname(manifest),
@@ -32,35 +36,33 @@ export function copilotRuntimeConnection() {
     target,
     process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime',
   );
-  return RuntimeConnection.forStdio({
+  return RuntimeConnection.forSpawnedStdio({
+    ...options,
     path: unpackedExecutablePath(binary),
   });
 }
 
 // A session stays local unless the SDK receives an explicit cloud request.
-export const isolatedSession: SessionConfig = {
-  availableTools: [],
+export const isolatedSession: CreateSessionOptions = {
+  tools: { availableTools: [], manageScheduleEnabled: false },
   systemMessage: { mode: 'replace', content: 'You are an assistant inside VoxCue.' },
-  onPermissionRequest: () => ({ kind: 'reject' }),
+  permissions: { onRequest: () => ({ kind: 'reject' }) },
   enableConfigDiscovery: false,
-  enableOnDemandInstructionDiscovery: false,
-  enableFileHooks: false,
-  enableHostGitOperations: false,
-  enableSessionStore: false,
-  enableSkills: false,
-  // Preserve empty-mode isolation explicitly while allowing OS-backed login.
-  enableSessionTelemetry: false,
-  mcpOAuthTokenStorage: 'in-memory',
-  skipEmbeddingRetrieval: true,
-  embeddingCacheStorage: 'in-memory',
-  memory: { enabled: false },
-  customAgentsLocalOnly: true,
-  skipCustomInstructions: true,
-  coauthorEnabled: false,
-  manageScheduleEnabled: false,
-  includedBuiltinSkills: [],
-  pluginDirectories: [],
-  enableExperimentalMode: false,
+  instructions: { onDemandDiscovery: false, skipCustomInstructions: true },
+  hooks: { enableRepositoryHooks: false, enableHostHooks: false },
+  git: { enableHostGitOperations: false, coauthorEnabled: false },
+  skills: { enabled: false, includedBuiltinSkills: [] },
+  github: { telemetryEnabled: false },
+  mcp: { oauthTokenStorage: 'in-memory' },
+  state: {
+    enableCrossSessionStore: false,
+    skipEmbeddingRetrieval: true,
+    embeddingCacheStorage: 'in-memory',
+    memory: { enabled: false },
+  },
+  agents: { localDiscoveryOnly: true },
+  plugins: { directories: [] },
+  experiments: { enableExperimentalMode: false },
 };
 
 /** Only the official subprocess handles OAuth credentials. Nothing secret crosses IPC. */
@@ -93,16 +95,13 @@ export class CopilotRuntime {
         env.GH_CONFIG_DIR = path.join(this.directory, 'gh-unused');
         installCopilotAttachmentEncoder();
         const client = new CopilotClient({
-          connection: copilotRuntimeConnection(),
+          runtime: copilotRuntimeConnection({ baseDirectory: this.directory, workingDirectory, env }),
           // The SDK sets COPILOT_DISABLE_KEYTAR=1 in empty mode,
           // which makes browser OAuth finish with needs-plaintext-consent.
           // This single-user desktop needs the OS vault; sessions stay isolated above.
-          mode: 'copilot-cli',
-          baseDirectory: this.directory,
-          workingDirectory,
-          env,
-          logLevel: 'none',
-          useLoggedInUser: true,
+          mode: 'coding-agent',
+          observability: { logLevel: 'none' },
+          github: { useLoggedInUser: true },
           clientInfo: { applicationName: 'VoxCue', integrationName: 'VoxCue Copilot' },
         });
         this.clientValue = client;

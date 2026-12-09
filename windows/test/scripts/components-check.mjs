@@ -277,7 +277,7 @@ export async function checkComponents(application, stageComponent) {
     assert.equal(
       requests.filter(
         (url) =>
-          url.startsWith('https://github.com/NCFXZ/VoxCue/releases/download/') &&
+          url.startsWith('https://github.com/NCPub/VoxCue-release/releases/download/') &&
           url.endsWith('/' + name),
       ).length,
       name.includes('RAG') ? 3 : 1,

@@ -40,6 +40,7 @@ const appxBaselines = new Map([
   ['--appx-upgrade-1.3.6', ['1.3.6', '5a9681fd6f64ead50b05fd361959f51c9b270e7785f0c0e2d3b06b4ca6a1e7a6', 'store']],
   ['--appx-upgrade-1.5.0', ['1.5.0', 'feb86ded6b6e0bac12ffa585f041bfdf5832e954669d93cffca16208affff0e4', 'store']],
   ['--appx-upgrade-1.5.2', ['1.5.2', 'bbba01135ca7e7dffcf82b79753bc444dfbb0de1de17917817c288dfe7aa5eac', 'store']],
+  ['--appx-upgrade-1.5.3', ['1.5.3', '33eed22e63f199713d1d3f3bf1b691399fb2f571150738ac707789b6cb61fae5', 'store']],
 ]);
 const appxUpgrade = appxBaselines.has(argument);
 // Published, immutable originals used before installing the current package.
@@ -55,6 +56,7 @@ const previousVersions = new Map([
   ['--nsis-upgrade-1.3.6', ['1.3.6', '8fd7af3aa69998257221247d68cab73e5f4eee8779e53ac95bf6ee69215661b3', 'installer']],
   ['--nsis-upgrade-1.5.0', ['1.5.0', 'ba2146a07a5f6671f0177ca99823e1408ff3f4f9855eded8b3d7033a40694136', 'installer']],
   ['--nsis-upgrade-1.5.2', ['1.5.2', '530f39812fb2e9a14f81ed040227d44959f22771337ee645a36d07025667e184', 'installer']],
+  ['--nsis-upgrade-1.5.3', ['1.5.3', 'd9bd672b8f4d162539807958234e88fb84e4b4e26bae2c37ca57201c8cd2bf64', 'installer']],
 ]);
 const nsisTask =
   argument === '--nsis-current' ? 'nsis-current'
@@ -91,10 +93,17 @@ const artifact = copilotVault
       : path.join(platformRoot, 'release/store', `VoxCue-Store-${version}-x64.appx`);
 const [previousVersion, previousDigest, previousDirectory = previousVersion] =
   appxBaselines.get(argument) ?? previousVersions.get(argument) ?? [];
-const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2'].includes(previousVersion);
+const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2', '1.5.3'].includes(previousVersion);
 const checkRagUpgrade = checkCachedOffer || previousVersion === '1.2.0';
 let previousArtifact;
-if (previousVersion) {
+const suppliedBaseline = process.env.VOXCUE_TEST_PREVIOUS_ARTIFACT;
+if (suppliedBaseline) assert.ok(previousVersion, 'A baseline requires a registered upgrade mode');
+if (previousVersion && suppliedBaseline) {
+  const name = appxUpgrade ? `VoxCue-Store-${previousVersion}-x64.appx` : `VoxCue-Setup-${previousVersion}-x64.exe`;
+  assert.ok(path.isAbsolute(suppliedBaseline) && path.basename(suppliedBaseline) === name,
+    'The supplied previous package must match the registered filename');
+  previousArtifact = path.resolve(suppliedBaseline);
+} else if (previousVersion) {
   const name = appxUpgrade ? `VoxCue-Store-${previousVersion}-x64.appx` : `VoxCue-Setup-${previousVersion}-x64.exe`;
   const release = path.join(platformRoot, 'release');
   const archived = path.join(release, previousVersion);
@@ -336,7 +345,7 @@ async function stagePrevious() {
   return previous;
 }
 async function stageRecording(requirePlatform) {
-  if (previousVersion !== '1.5.2') return undefined;
+  if (!['1.5.2', '1.5.3'].includes(previousVersion)) return undefined;
   await copyFile(path.join(platformRoot, 'test/scripts/store-upgrade-recording.cjs'),
     path.join(input, 'store-upgrade-recording.cjs'));
   const { InterviewRecording } = requirePlatform('./dist-electron/shared/electron/backend/speech/recording.js');
@@ -430,7 +439,7 @@ function Check-ApiKeyPaste($directory) {
   $result.apiKeyPaste = $true
 }
 function Install-UpgradeRag($profileMarker) {
-  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2')) { throw 'Unexpected upgrade component' }
+  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3')) { throw 'Unexpected upgrade component' }
   $cache = Join-Path ([IO.Path]::GetDirectoryName($profileMarker)) 'component-cache'
   Assert-GuestProfilePath $cache
   if (Test-Path -LiteralPath $cache) { throw 'Upgrade fixture requires a fresh component cache' }
@@ -438,7 +447,7 @@ function Install-UpgradeRag($profileMarker) {
   Copy-Item -LiteralPath (Join-Path 'C:\VoxCueStoreInput' $config.ragDirectory) -Destination $cache -Recurse
 }
 function Check-UpgradeRecording($profileMarker, $seed) {
-  if ($config.previous.version -cne '1.5.2') { return }
+  if ($config.previous.version -notin @('1.5.2','1.5.3')) { return }
   $mode = if ($seed) { 'seed' } else { 'verify' }
   & 'C:\VoxCueStoreInput\tools\node.exe' 'C:\VoxCueStoreInput\store-upgrade-recording.cjs' $profileMarker $mode
   if ($LASTEXITCODE -ne 0) { throw ('Guest recording ' + $mode + ' failed') }
@@ -450,7 +459,7 @@ function Test-IndexRebuild($targetVersion) {
     ($sourceVersion -lt [version]'1.3.5' -and $target -ge [version]'1.3.5')
 }
 function Assert-UpgradeIndexLayout($profileMarker, $installedVersion) {
-  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2') -or [version]$config.version -lt [version]'1.3.5') { return }
+  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3') -or [version]$config.version -lt [version]'1.3.5') { return }
   $root = [IO.Path]::GetDirectoryName($profileMarker)
   $account = Join-Path (Join-Path $root 'account-profiles') '${createHash('sha256').update('local').digest('hex')}'
   $knowledge = Join-Path $account 'knowledge-v1'
@@ -1278,11 +1287,11 @@ try {
   assert.match(hostSid, /^S-\d+(?:-\d+)+$/);
   if (copilotVault) {
     for (const name of ['copilot-sdk', 'copilot-sdk-win32-x64']) {
-      const manifest = path.join(platformRoot, 'node_modules/@github', name, 'package.json');
+      const manifest = path.join(platformRoot, 'node_modules/@microsoft', name, 'package.json');
       await ordinary(manifest);
       assert.equal(
         JSON.parse(await readFile(manifest, 'utf8')).version,
-        '1.0.28',
+        '2.0.11',
         'Use the fixed Copilot SDK/runtime',
       );
     }
@@ -1290,17 +1299,16 @@ try {
     await mkdir(runtime);
     for (const name of [
       'copilot-runtime.exe',
+      'copilot-launcher.exe',
       'runtime.node',
-      'dpapi.node',
-      'msal-node-runtime.node',
-      'msalruntime.dll',
-      'OneAuthInterop.dll',
-      'OneAuthInterop.dll.stamp.json',
+      'MicrosoftAuthClientCore.dll',
+      'MicrosoftAuthClientCore.dll.stamp.json',
       'OneAuthInterop.LICENSE.txt',
+      'Unicode.LICENSE.txt',
     ]) {
       const source = path.join(
         platformRoot,
-        'node_modules/@github/copilot-sdk-win32-x64/prebuilds/win32-x64',
+        'node_modules/@microsoft/copilot-sdk-win32-x64/prebuilds/win32-x64',
         name,
       );
       await ordinary(source);
@@ -1322,8 +1330,8 @@ try {
       format: 'cjs',
       target: 'node24',
       nodePaths: [path.join(platformRoot, 'node_modules')],
-      alias: { '@github/copilot-sdk': requirePlatform.resolve('@github/copilot-sdk') },
-      external: ['@github/copilot-sdk-*', 'koffi'],
+      alias: { '@microsoft/copilot-sdk': requirePlatform.resolve('@microsoft/copilot-sdk') },
+      external: ['@microsoft/copilot-sdk-*', 'koffi'],
       legalComments: 'none',
     });
     await writeFile(

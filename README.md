@@ -2,7 +2,7 @@
 
 VoxCue is a desktop app for interview preparation and practice on Windows and macOS.
 
-**[Download VoxCue](https://github.com/NCFXZ/VoxCue/releases)**
+**[Download VoxCue](https://github.com/NCPub/VoxCue-release/releases)**
 
 - **Interview preparation.** Use your résumé and the job description to identify relevant experiences and outline your answers.
 - **Mock interview practice.** Rehearse answers to common questions for your target role and get comfortable with the pace of an interview.

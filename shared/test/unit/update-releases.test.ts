@@ -100,18 +100,40 @@ describe('按平台独立选择正式更新', () => {
     expect(requests.some(url => /api\.cnb|github/.test(url))).toBe(false);
     expect(() => validatePlatformUpdate({ ...cached, selectedRelease: { ...cached.selectedRelease, source: 'https://evil.test' } }, 'windows-x64')).toThrow('download source');
   });
-  it('大陆索引损坏、缺少平台资产或清单不匹配时拒绝，不静默降级到旧版或跨源', async () => {
-    for (const index of [null, { schemaVersion: 2, releases: [] },
-      { schemaVersion: 1, releases: [release('1.3.3', 'macos-arm64')] },
-      { schemaVersion: 1, releases: [release('1.3.3')] }]) {
-      const requests: string[] = [];
-      await expect(fetchPlatformUpdate('windows-x64', new AbortController().signal, async input => {
-        const url = String(input);
-        requests.push(url);
-        return new Response(url === regionLookup ? 'loc=CN' : JSON.stringify(url === cnbReleaseIndex ? index : manifest('1.3.2')));
-      })).rejects.toThrow();
-      expect(requests.some(url => /github/.test(url))).toBe(false);
-    }
+  it.each(['CN', 'GB'])('地区 %s 的更新索引失败后改用另一源，只检测一次地区', async country => {
+    const requests: string[] = [];
+    const remote = await fetchPlatformUpdate('windows-x64', new AbortController().signal, async input => {
+      const url = String(input);
+      requests.push(url);
+      if (url === regionLookup) return new Response(`loc=${country}`);
+      if (url === cnbReleaseIndex || new URL(url).hostname === 'api.github.com') {
+        const cnb = url === cnbReleaseIndex;
+        if (cnb === (country === 'CN')) return new Response('', { status: 503 });
+        const releases = [release('1.3.3')];
+        return Response.json(cnb ? { schemaVersion: 1, releases } : releases);
+      }
+      return Response.json(manifest('1.3.3'));
+    });
+    expect(remote.candidate.version).toBe('1.3.3');
+    expect(remote.candidate.source ?? 'github').toBe(country === 'CN' ? 'github' : 'cnb');
+    expect(requests).toHaveLength(4);
+    expect(requests.filter(url => url === regionLookup)).toHaveLength(1);
+  });
+  it('同版本的清单无法验证时从镜像重试，并沿用已选版本和文件', async () => {
+    const requests: string[] = [];
+    const remote = await fetchPlatformUpdate('windows-x64', new AbortController().signal, async input => {
+      const url = String(input);
+      requests.push(url);
+      if (url === regionLookup) return new Response('loc=CN');
+      if (url === cnbReleaseIndex) return Response.json({ schemaVersion: 1, releases: [release('1.3.3')] });
+      return Response.json(manifest(new URL(url).hostname === 'cnb.cool' ? '1.3.2' : '1.3.3'));
+    });
+    expect(remote.candidate.version).toBe('1.3.3');
+    expect(requests).toEqual([
+      regionLookup, cnbReleaseIndex,
+      'https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/windows-x64-v1.3.3/latest.yml',
+      'https://github.com/NCPub/VoxCue-release/releases/download/windows-x64-v1.3.3/latest.yml',
+    ]);
   });
   it('仅支持Windows x64与Mac原生arm64，拒绝Intel Mac/其他架构', () => {
     expect(releaseTarget('win32', 'x64')).toBe('windows-x64');
@@ -244,11 +266,11 @@ describe('按平台独立选择正式更新', () => {
       const files = instance.resolveFiles(info);
       expect(files).toHaveLength(1);
       expect(files[0].url.href).toBe(
-        `https://github.com/NCFXZ/VoxCue/releases/download/${target}-v0.1.2/${info.files[0].url}`,
+        `https://github.com/NCPub/VoxCue-release/releases/download/${target}-v0.1.2/${info.files[0].url}`,
       );
       expect(requests).toEqual([
-        'https://api.github.com/repos/NCFXZ/VoxCue/releases?per_page=100&page=1',
-        `https://github.com/NCFXZ/VoxCue/releases/download/${target}-v0.1.2/${target === 'windows-x64' ? 'latest.yml' : 'latest-mac.yml'}`,
+        'https://api.github.com/repos/NCPub/VoxCue-release/releases?per_page=100&page=1',
+        `https://github.com/NCPub/VoxCue-release/releases/download/${target}-v0.1.2/${target === 'windows-x64' ? 'latest.yml' : 'latest-mac.yml'}`,
       ]);
       expect(requests.some((url) => url.endsWith('/latest') || url.includes('.atom'))).toBe(false);
     },
@@ -272,7 +294,9 @@ describe('按平台独立选择正式更新', () => {
       manifestStarted = resolve;
     });
     const cancelled = vi.fn();
+    const requests: string[] = [];
     const fixture = provider('windows-x64', async (input) => {
+      requests.push(String(input));
       if (new URL(String(input)).hostname === 'api.github.com')
         return new Response(JSON.stringify([release('0.1.2')]));
       manifestStarted();
@@ -284,27 +308,30 @@ describe('按平台独立选择正式更新', () => {
     fixture.controller.abort();
     await expect(pending).rejects.toThrow();
     expect(cancelled).toHaveBeenCalled();
+    expect(requests).toHaveLength(2);
   });
   it.each(['http', 'size'] as const)('拒绝 %s 响应不等待永不完成的传输取消', async (failure) => {
     const cancelled = vi.fn(() => new Promise<void>(() => {}));
-    const response = new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          if (failure === 'size') controller.enqueue(new Uint8Array(128 * 1024 + 1));
-        },
-        cancel: cancelled,
-      }),
-      { status: failure === 'http' ? 403 : 200 },
-    );
+    const bodies: ReadableStream[] = [];
+    const response = () => {
+      const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (failure === 'size') controller.enqueue(new Uint8Array(128 * 1024 + 1));
+          },
+          cancel: cancelled,
+      });
+      bodies.push(body);
+      return new Response(body, { status: failure === 'http' ? 403 : 200 });
+    };
     const fixture = provider('windows-x64', async (input) =>
       new URL(String(input)).hostname === 'api.github.com'
         ? new Response(JSON.stringify([release('0.1.2')]))
-        : response,
+        : response(),
     );
     await expect(fixture.instance.getLatestVersion()).rejects.toThrow(
       failure === 'http' ? 'Release request failed' : 'exceeded size limit',
     );
-    expect(cancelled).toHaveBeenCalledOnce();
-    expect(response.body!.locked).toBe(false);
+    expect(cancelled).toHaveBeenCalledTimes(2);
+    expect(bodies.every(body => !body.locked)).toBe(true);
   });
 });

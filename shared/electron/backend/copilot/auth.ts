@@ -1,4 +1,4 @@
-import type { CopilotSession } from '@github/copilot-sdk';
+import type { CopilotSession } from '@microsoft/copilot-sdk';
 import type { AuthSession, SignOutResult } from '../../contracts/auth';
 import { abortable } from '../cancellable';
 import {
@@ -102,7 +102,7 @@ export class CopilotAuthService {
             throw new CopilotError('账户正在变更，请稍后重试。');
           const control = await this.dependencies.control();
           signal?.throwIfAborted();
-          return control.rpc.accounts.get({ query: { kind: 'activeAccount' } });
+          return control.rpc.gitHubAuth.getStatus();
         },
         signal,
         this.dependencies.retire,
@@ -111,12 +111,11 @@ export class CopilotAuthService {
       const identity = await (signal ? abortable(readIdentity, signal) : readIdentity);
       if (generation !== this.generation || this.pending || this.signingOut)
         throw new CopilotError('账户正在变更，请稍后重试。');
-      if (identity.kind !== 'activeAccount')
-        throw new CopilotError('无法检查 GitHub Copilot 授权，请重新登录。');
       if (
-        identity.authInfo?.type !== 'user' ||
-        identity.authInfo.host !== 'https://github.com' ||
-        identity.authInfo.login !== session.user.name
+        !identity.isAuthenticated ||
+        identity.authType !== 'user' ||
+        identity.host !== 'https://github.com' ||
+        identity.login !== session.user.name
       )
         return null;
       return session;
@@ -166,7 +165,7 @@ export class CopilotAuthService {
       const login = await loginRequest(() => this.dependencies.control());
       control = login;
       const flow = await loginRequest(async () => {
-        const progress = await login.rpc.accounts.login.begin({ kind: 'githubDotCom' });
+        const progress = await login.rpc.accounts.login.begin({ kind: 'gitHub', method: 'web' });
         if (controller.signal.aborted) {
           if (!this.dependencies.retire && !this.dependencies.credentialAccess?.denied)
             void login.rpc.accounts.login.cancel({ flowId: progress.flowId }).catch(() => {});

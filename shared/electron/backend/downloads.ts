@@ -1,8 +1,15 @@
+import { releaseRepositoryUrl } from '../contracts/releaseRepository';
+
+export { releaseRepository } from '../contracts/releaseRepository';
+
 export type DownloadSource = 'github' | 'cnb';
-export const releaseRepository = 'NCFXZ/VoxCue';
 export const cnbRepository = 'voxcue-release/voxcue-release';
 export const cnbReleaseIndex = `https://cnb.cool/${cnbRepository}/-/git/raw/main/releases.json`;
 export const regionLookup = 'https://www.cloudflare-cn.com/cdn-cgi/trace';
+
+export function alternateReleaseChannel(source: DownloadSource): DownloadSource {
+  return source === 'cnb' ? 'github' : 'cnb';
+}
 
 /** Fixed public destinations only; remote metadata never supplies a host or path. */
 export function downloadUrl(source: DownloadSource, tag: string, name: string) {
@@ -16,7 +23,7 @@ export function downloadUrl(source: DownloadSource, tag: string, name: string) {
   const base =
     source === 'cnb'
       ? `https://cnb.cool/${cnbRepository}/-/releases/download/`
-      : `https://github.com/${releaseRepository}/releases/download/`;
+      : `${releaseRepositoryUrl}/releases/download/`;
   return new URL(`${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, base);
 }
 

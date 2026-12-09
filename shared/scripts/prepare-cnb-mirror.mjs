@@ -12,7 +12,7 @@ const require = workspace.platformRequire;
 const compiled = path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend');
 const { packagesFor } = require(path.join(compiled, 'components/catalog.js'));
 const { releaseCandidates, compareVersions, manifestFile, macDeltaFile } = require(path.join(compiled, 'updates/releases.js'));
-const { downloadUrl, readPublicText } = require(path.join(compiled, 'downloads.js'));
+const { downloadUrl, readPublicText, releaseRepository } = require(path.join(compiled, 'downloads.js'));
 const yaml = createRequire(require.resolve('electron-updater/package.json'))('js-yaml');
 const components = process.argv.includes('--components');
 const platforms = ['windows-x64', 'macos-arm64'];
@@ -46,7 +46,7 @@ if (components) {
   const release = JSON.parse(
     await readPublicText(
       fetch,
-      new URL(`https://api.github.com/repos/NCFXZ/VoxCue/releases/tags/${encodeURIComponent(tag)}`),
+      new URL(`https://api.github.com/repos/${releaseRepository}/releases/tags/${encodeURIComponent(tag)}`),
       AbortSignal.timeout(45000),
       8 * 1024 * 1024,
     ),
@@ -119,7 +119,10 @@ import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-const assets = ${JSON.stringify([...assets.values()])};
+const assets = ${JSON.stringify([...assets.values()].map((asset) => ({
+  ...asset,
+  url: downloadUrl('github', tag, asset.name).href,
+})))};
 await mkdir('artifacts', { recursive: true });
 for (const asset of assets) {
   console.log('Fetching ' + asset.name);
@@ -128,8 +131,7 @@ for (const asset of assets) {
   const advancing = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(Error('Public artifact download stalled')), 45000); };
   advancing();
   try {
-  const url = ${JSON.stringify(`https://github.com/NCFXZ/VoxCue/releases/download/${encodeURIComponent(tag)}/`)} + encodeURIComponent(asset.name);
-  const response = await fetch(url, { credentials: 'omit', signal: controller.signal });
+  const response = await fetch(asset.url, { credentials: 'omit', signal: controller.signal });
   if (!response.ok || !response.body) throw Error('Public source unavailable: ' + asset.name);
   const hash = createHash(asset.algorithm); let bytes = 0, checkpoint = 0;
   await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, _, done) {

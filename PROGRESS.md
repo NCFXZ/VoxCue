@@ -1,5 +1,10 @@
 # VoxCue 当前进度
 
+## Windows 1.5.5 发布准备
+
+- Windows `1.5.5` 与商店 `2.5.5.0` 以 `windows-v1.5.3` 为升级基线。已更新应用内 Codex 0.175.0、Copilot SDK 2.0.11 和构建期 `tar`。RAG 仅做功能回归，保留现用模型与检索参数。验收入口为 Windows 共享／原生矩阵、签名更新专项、安装及商店验包。
+- 接续完成验包、客机安装／升级以及双源发行。Windows 源码位于 `NCFXZ/VoxCue`，安装包同步该仓与 `NCPub/VoxCue-release`，CNB 由公开发行资产镜像。商店单独提交 AppX。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
+
 ## 1.5.3 范围与基线
 
 - macOS arm64 正式版 `v1.5.3`（`71bc39f`）从 Windows 正式标签 `v1.5.2`（`5fd7b58`）对齐共享功能。Windows 手测双击 [Start-VoxCue.cmd](windows/Start-VoxCue.cmd)，它核对本机应用和 Electron 版本后打开已构建的桌面端。Mac 手测入口为 `macos/VoxCue.app`。应用版本取自 `shared/package.json`，两端发行渠道使用同一份[中英文更新说明](shared/docs/1.5.3_UPDATE.md)。
@@ -8,6 +13,9 @@
 - Windows 开发工具使用当前用户全局环境，固定 Node 24.23.0、pnpm 12.25.1 和 Rust/Cargo 1.90.0 GNU，并加入用户 PATH；对应局部工具副本已移除。原生 CPU 助手通过 rustup 选择 `1.90.0-x86_64-pc-windows-gnu`，缺件时给出安装命令；冻结依赖仍在本平台安装，公共下载缓存见下方接续。安装包客机验收复用启动该脚本的固定版本 Node，并继续核对官方签名。[原生构建入口](windows/scripts/build-audio.mjs) · [启动回归](shared/test/scripts/login-entry-smoke.mjs)
 
 ## 本轮实现与验证入口
+
+- GitHub 正式更新和本地组件使用 `NCPub/VoxCue-release`。CNB 继续使用原附件与公开索引。组件与更新检查先按出口 IP 选择来源，失败后同次操作尝试另一来源。Windows 更新下载保留原生差分与全量兜底，仍失败时换源下载同一签名资产。「关于与更新」显示更新日志、问题反馈和公开第三方许可。[渠道流程](shared/docs/DOWNLOAD_CHANNELS.md) · [更新回归](shared/test/unit/update-cache.test.ts) · [组件回归](shared/test/unit/components.test.ts) · [第三方许可](https://github.com/NCPub/VoxCue-release/blob/main/THIRD_PARTY_NOTICES.md)
+- macOS 接续在本机为 ZIP／增量下载接入换源，更新 Mac 专属文档及回环夹具中的旧 GitHub 地址，并复核 Sparkle 验签、分卷、取消及原生交付。共享选版、清单和组件换源已接入。
 
 - 清理共享层无消费者的旧模型标签函数、统计传输类型及重复图标导出，移除失效的 `macos/VoxCue 2.app` 链接和无消费者的 Finder 元数据。现用缓存、开发工具、签名材料与恢复基线保留；Mac 依赖按现有冻结锁离线补齐缺失包，不变更版本或清单。接续核对使用 `pnpm --dir macos typecheck`、`check:architecture`、`check:workspace` 和 `build:shared`。
 
@@ -32,6 +40,6 @@
 
 - Windows 1.5.3 与 Mac 共用 `v1.5.3` 发行条目。[Windows 源码标签](https://github.com/NCFXZ/VoxCue/tree/windows-v1.5.3)指向 `7bd8b4c`，[Mac 源码标签](https://github.com/NCFXZ/VoxCue/tree/v1.5.3)指向 `71bc39f`。微软商店 x64 包 `2.5.3.0` 已于 2026-12-01 送交认证（第 17 次提交）。商店与 GitHub 沿用已有 1.5.3 中英文更新说明。极短语气词可能漏识、误转并触发自动提问，固定文件对照见[Windows 语音限制](windows/docs/SPEECH_RECOGNITION.md)。
 - 两个英文语音错误提示分别说明尾段处理失败和处理完成前退出。Windows 验收使用真实窗口就绪回执，在浏览器实际可滚动范围内检查字幕跟随。CNB 索引准备时须读到现有索引并完整保留同一标签下已登记的其他平台附件。[界面文案](shared/electron/contracts/uiMessages.ts) · [面试浮窗](shared/test/scripts/interview-motion-smoke.mjs) · [渠道流程](shared/docs/DOWNLOAD_CHANNELS.md)
-- [GitHub](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.3) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.3) 均已发布 Windows x64 安装包、blockmap、签名更新清单，以及 macOS arm64 的 DMG、ZIP、差分计划与签名清单。CNB 的[公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)向两端提供 1.5.3，并保留 1.3.3、1.3.5、1.3.6。两个渠道均已撤下 1.5.0、1.5.1 和 1.5.2 发行条目，相应 Git 标签保留。
+- [GitHub](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.3) 均提供 Windows x64 安装包、blockmap、签名更新清单，以及 macOS arm64 的 DMG、ZIP、差分计划与签名清单。CNB 的[公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)向两端提供 1.5.3，并保留 1.3.3、1.3.5、1.3.6。
 - Mac 1.5.3 以签名的 1.5.1 ZIP 作为增量基线。可复用的旧版原件按[客机验收](macos/docs/TEST_GUEST.md)准备；1.3.1 原始签名 ZIP 缺失，本轮经确认排除。正式包、签名、双源匿名下载及 CNB 索引的接续顺序见[下载渠道](shared/docs/DOWNLOAD_CHANNELS.md)。
 - Windows 平台清单、冻结锁和本机依赖已同步。打包工具使用 Fuses 2.1.3、Packager 20.3.1 和 electron-builder 26.18.0。正式 NSIS 和 AppX 验收覆盖全新安装、从 1.3.6 或 1.5.2 升级、重启、资料与附件保留以及卸载。分发核对使用仍公开的 1.3.6 旧图验证增量，使用已撤下的 1.5.2 旧图验证签名全量回退。[Windows 1.5.3 交接](shared/docs/WINDOWS_1.5.3_HANDOFF.md) · [原生升级夹具](windows/test/scripts/store-sandbox-smoke.mjs)

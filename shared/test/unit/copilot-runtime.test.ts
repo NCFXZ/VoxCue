@@ -4,13 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 const sdk = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('@github/copilot-sdk', () => ({
+vi.mock('@microsoft/copilot-sdk', () => ({
   CopilotClient: class {
     constructor(options: unknown) {
       return sdk.create(options);
     }
   },
-  RuntimeConnection: { forStdio: (options: unknown) => options },
+  RuntimeConnection: { forSpawnedStdio: (options: unknown) => options },
 }));
 import { CopilotRuntime } from '../../electron/backend/copilot/runtime';
 import {

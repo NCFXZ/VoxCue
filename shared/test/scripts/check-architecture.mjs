@@ -246,7 +246,7 @@ export function boundaryViolations(graph) {
       if (file === 'electron/preload.ts' && !edge.typeOnly && target !== 'electron')
         fail('沙箱 preload 的运行时依赖只能是 electron');
       if (
-        /^@github\/copilot-sdk(?:\/|$|-)/.test(target) &&
+        /^@microsoft\/copilot-sdk(?:\/|$|-)/.test(target) &&
         !file.startsWith('electron/backend/copilot/')
       )
         fail('Copilot SDK 只能由专用后台适配器访问');

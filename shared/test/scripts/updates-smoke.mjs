@@ -222,16 +222,16 @@ const waitForHeldCheck = (before) => app.evaluate(async (_electron, before) => {
 }, before);
 let feedbackCapture = 0;
 const assertFeedbackAlignment = async (settings) => {
-  // The repository link shares one aligned row with the other about links.
+  // The feedback link shares one aligned row with the other about links.
   const metrics = await settings.locator('.updates-license-links').evaluate((links) => {
     const tops = [...links.querySelectorAll('a')].map((link) => link.getBoundingClientRect().top);
     return {
-      repository: [...links.querySelectorAll('a')].some((link) => link.textContent === 'GitHub 仓库'),
+      feedback: [...links.querySelectorAll('a')].some((link) => link.textContent === '问题反馈'),
       spread: Math.max(...tops) - Math.min(...tops),
       overflow: links.scrollWidth > links.clientWidth + 1,
     };
   });
-  assert.ok(metrics.repository && metrics.spread < 1, JSON.stringify(metrics));
+  assert.ok(metrics.feedback && metrics.spread < 1, JSON.stringify(metrics));
   assert.equal(metrics.overflow, false);
   await captureRequested(settings, 'updates-feedback-' + ++feedbackCapture);
 };

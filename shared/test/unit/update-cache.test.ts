@@ -30,7 +30,8 @@ import * as releaseModule from '../../../shared/electron/backend/updates/release
 import * as providerModule from '../../../shared/electron/backend/updates/provider';
 import * as cacheModule from '../../../shared/electron/backend/updates/cache';
 import * as updateContracts from '../../../shared/electron/contracts/updates';
-import { regionLookup } from '../../electron/backend/downloads';
+import * as downloads from '../../electron/backend/downloads';
+const { regionLookup } = downloads;
 
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
@@ -367,6 +368,7 @@ function channelDriver(windowsStore: boolean, updater: NativeFixture) {
     './releases': releaseModule,
     './provider': providerModule,
     './cache': cacheModule,
+    '../downloads': downloads,
     '../../contracts/updates': updateContracts,
   };
   const load = vi.fn((name: string) =>
@@ -468,12 +470,15 @@ describe('Windows stock pending cache ownership', () => {
       validate: (value: unknown, target: releaseModule.ReleaseTarget) =>
         validateSignedWindowsUpdate(value, target, pinned),
     };
-    const fetcher: ReleaseFetch = async (input) =>
-      new Response(
-        JSON.stringify(new URL(String(input)).hostname === 'api.github.com' ? release : signed),
-      );
+    const fetcher: ReleaseFetch = async input => {
+      const host = new URL(String(input)).hostname;
+      return Response.json(host === 'api.github.com' ? release : host === 'github.com' ? metadata : signed);
+    };
     const first = setup(fetcher, options);
     await first.driver.checkForUpdates();
+    expect(first.requests.mock.calls.map(([input]) => new URL(String(input)).hostname)).toEqual([
+      'api.github.com', 'github.com', 'cnb.cool',
+    ]);
     await writeComplete(first.updater);
     await first.driver.dispose?.();
     const restarted = setup(async () => {
@@ -514,7 +519,7 @@ describe('Windows stock pending cache ownership', () => {
     expect(restarted.driver.lastCheckedAt?.()).toBe(checkedAt);
     await expect(restarted.driver.restoreDownloadedUpdate?.()).resolves.toBe(true);
     await expect(restarted.driver.checkForUpdates(true)).rejects.toThrow('offline');
-    expect(restarted.requests).toHaveBeenCalledOnce();
+    expect(restarted.requests).toHaveBeenCalledTimes(2);
     await restarted.driver.dispose?.();
   });
   it('does not let a complete cache of the installed version prevent the next hourly remote check', async () => {
@@ -734,6 +739,67 @@ describe('Windows stock pending cache ownership', () => {
     expect(full).toHaveBeenCalledOnce();
     await driver.dispose?.();
   });
+  it.each([
+    { country: 'GB', preferred: 'github.com', mirror: 'cnb.cool', outcome: 'downloaded' },
+    { country: 'CN', preferred: 'cnb.cool', mirror: 'github.com', outcome: 'downloaded' },
+    { country: 'GB', preferred: 'github.com', mirror: 'cnb.cool', outcome: 'error' },
+    { country: 'GB', preferred: 'github.com', mirror: 'cnb.cool', outcome: 'cancelled' },
+    { country: 'GB', preferred: 'github.com', mirror: 'cnb.cool', outcome: 'disk failure' },
+  ])('keeps one update job on a failed $preferred transfer ($outcome)', async ({ country, preferred, mirror, outcome }) => {
+    const config = path.join(root, 'app-update.yml');
+    await writeFile(config, 'updaterCacheDirName: stock\n');
+    const updater = new NsisUpdater(null, {
+      version: '1.0.0', name: 'VoxCue', isPackaged: true, appUpdateConfigPath: config,
+      userDataPath: root, baseCachePath: root, whenReady: async () => {}, onQuit() {}, quit() {}, relaunch() {},
+    });
+    const fetcher = vi.fn<ReleaseFetch>(async input => {
+      const url = new URL(String(input));
+      if (url.href === regionLookup) return new Response(`loc=${country}`);
+      if (url.hostname === 'api.github.com') return Response.json(release);
+      if (url.href === downloads.cnbReleaseIndex) return Response.json({ schemaVersion: 1, releases: release });
+      return Response.json(metadata);
+    });
+    const driver = configurePlatformUpdates(updater, 'windows-x64', fetcher, { cacheDirectory: cacheDirectory() });
+    const states: updateContracts.UpdateState[] = [];
+    const service = new UpdateService({
+      currentVersion: '1.0.0', autoDownload: false, driver,
+      isInterviewActive: () => false, prepareInstall: async () => true, emit: state => states.push(state),
+    });
+    const full = vi.fn(async (url: URL, destination: string) => {
+      if (url.hostname === preferred) {
+        await writeFile(destination, 'incomplete');
+        updater.emit('download-progress', { percent: 25, total: payload.length, transferred: 5, delta: 5, bytesPerSecond: 5 });
+        if (outcome === 'cancelled') void service.cancel();
+        if (outcome === 'disk failure') throw Object.assign(Error('Disk full'), { code: 'ENOSPC' });
+        throw Error('Connection lost');
+      }
+      expect(service.state()).toMatchObject({ phase: 'downloading', progress: 0, error: null });
+      if (outcome === 'error') throw Error('Mirror offline');
+      await writeFile(destination, payload);
+    });
+    const getMap = vi.fn(async () => { throw Error('Unneeded blockmap'); });
+    Object.assign(updater, { httpExecutor: { download: full, downloadToBuffer: getMap } });
+    try {
+      await service.start();
+      await service.download();
+      const failed = outcome === 'error' || outcome === 'disk failure';
+      const switched = outcome === 'downloaded' || outcome === 'error';
+      expect(fetcher.mock.calls).toHaveLength(3);
+      expect(fetcher.mock.calls.filter(([input]) => String(input) === regionLookup)).toHaveLength(1);
+      expect(full.mock.calls.map(([url]) => url.hostname)).toEqual(switched ? [preferred, mirror] : [preferred]);
+      expect(full.mock.calls.every(([url]) => url.pathname.endsWith(`/windows-v1.0.1/${name}`))).toBe(true);
+      expect(states.filter(state => state.phase === 'error')).toHaveLength(failed ? 1 : 0);
+      expect(service.state()).toMatchObject({
+        phase: failed ? 'error' : outcome === 'cancelled' ? 'available' : 'downloaded',
+        availableVersion: '1.0.1',
+        progress: outcome === 'downloaded' ? 100 : (failed ? (switched ? 0 : 25) : null),
+      });
+      expect((await state()).download).toBeUndefined();
+      if (outcome === 'downloaded') expect(await readFile(updater.installerPath!)).toEqual(payload);
+    } finally {
+      await service.dispose();
+    }
+  });
   it.each(['missing', 'replaced'] as const)('offers a fresh download in the same session when the installer is %s', async condition => {
     const { updater, driver } = setup();
     const service = new UpdateService({
@@ -803,7 +869,7 @@ describe('Windows stock pending cache ownership', () => {
     const blockmap = gzipSync(JSON.stringify({ version: '2', files: [
       { name: 'file', offset: 0, sizes: [payload.length], checksums: [digest] },
     ] }));
-    const releasePath = channel === 'cnb' ? '/voxcue-release/voxcue-release/-/releases' : '/NCFXZ/VoxCue/releases';
+    const releasePath = channel === 'cnb' ? '/voxcue-release/voxcue-release/-/releases' : '/NCPub/VoxCue-release/releases';
     const mapPath = (v: string) => `${releasePath}/download/windows-v${v}/VoxCue-Setup-${v}-x64.exe.blockmap`;
     let previous: string | undefined;
     for (const version of ['1.0.1', '1.0.2', '1.0.3']) {

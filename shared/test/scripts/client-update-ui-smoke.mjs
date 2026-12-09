@@ -5,6 +5,8 @@ import packageInfo from '../../package.json' with { type: 'json' };
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { installUiAccount, connectUiAccount, closeUiApp } from './install-ui-account.mjs';
+const feedbackUrl = 'https://github.com/NCPub/VoxCue-release/issues';
+const feedbackError = '无法打开问题反馈页面，请稍后重试。';
 const app = await electron.launch({
   args: [await offlineElectronEntry()],
   env: {
@@ -139,11 +141,8 @@ try {
   const settings = page.locator('.settings-dialog');
   await page.getByRole('dialog', { name: '设置', exact: true }).waitFor();
   await settings.getByRole('button', { name: '关于与更新', exact: true }).click();
-  const feedback = settings.getByRole('link', { name: 'GitHub 仓库', exact: true });
-  assert.equal(
-    await feedback.getAttribute('href'),
-    'https://github.com/NCFXZ/VoxCue',
-  );
+  const feedback = settings.getByRole('link', { name: '问题反馈', exact: true });
+  assert.equal(await feedback.getAttribute('href'), feedbackUrl);
   await captureRequested(page, 'feedback-about');
   assert.match(
     await feedback.evaluate((node) => getComputedStyle(node).textDecorationLine),
@@ -162,18 +161,18 @@ try {
   await feedback.press('Enter');
   await settings
     .getByRole('alert')
-    .filter({ hasText: '无法打开 GitHub 仓库，请稍后重试。' })
+    .filter({ hasText: feedbackError })
     .waitFor();
   await app.evaluate(() => {
     globalThis.feedbackFail = false;
   });
   await feedback.press('Enter');
   await settings
-    .getByText('无法打开 GitHub 仓库，请稍后重试。', { exact: true })
+    .getByText(feedbackError, { exact: true })
     .waitFor({ state: 'hidden' });
   assert.deepEqual(
     await app.evaluate(() => globalThis.feedbackCalls),
-    Array(2).fill('https://github.com/NCFXZ/VoxCue'),
+    [feedbackUrl, feedbackUrl],
   );
   for (const language of ['zh-CN', 'en']) {
     const english = language === 'en';
@@ -186,6 +185,9 @@ try {
       .getByText(english ? 'Links' : '相关链接', { exact: true })
       .locator('..');
     await linksRow.waitFor();
+    assert.deepEqual(await linksRow.getByRole('link').allTextContents(), english
+      ? ['Release notes', 'Report an issue', 'Third-party licenses']
+      : ['更新日志', '问题反馈', '第三方许可']);
     const originalBounds = await win.evaluate(window => window.getBounds());
     try {
       for (const width of [1280, 880]) {
@@ -243,22 +245,15 @@ try {
           : '无法打开更新日志，请稍后重试。',
       ],
       [
-        english ? 'GitHub repository' : 'GitHub 仓库',
-        'https://github.com/NCFXZ/VoxCue',
+        english ? 'Report an issue' : '问题反馈',
+        feedbackUrl,
         english
-          ? 'Could not open the GitHub repository. Please try again later.'
-          : '无法打开 GitHub 仓库，请稍后重试。',
-      ],
-      [
-        'AGPL-3.0-only',
-        'https://github.com/NCFXZ/VoxCue/blob/main/LICENSE',
-        english
-          ? 'Could not open the open-source license. Please try again later.'
-          : '无法打开开源协议，请稍后重试。',
+          ? 'Could not open the issue tracker. Please try again later.'
+          : feedbackError,
       ],
       [
         english ? 'Third-party licenses' : '第三方许可',
-        'https://github.com/NCFXZ/VoxCue/blob/main/THIRD_PARTY_NOTICES.md',
+        'https://github.com/NCPub/VoxCue-release/blob/main/THIRD_PARTY_NOTICES.md',
         english
           ? 'Could not open third-party licenses. Please try again later.'
           : '无法打开第三方许可，请稍后重试。',
@@ -296,7 +291,7 @@ try {
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
   assert.deepEqual(errors, []);
   console.log(
-    'PASS sidebar/profile 240ms bidirectional animation frames, drag file card/theme/minimum/accessibility, repository, bilingual license and release-note page links with keyboard/error/retry, layout and local external port; no production traffic',
+    'PASS sidebar/profile 240ms bidirectional animation frames, drag file card/theme/minimum/accessibility, bilingual feedback, license and release-note links with keyboard/error/retry, layout and local external port; no production traffic',
   );
 } finally {
   await closeUiApp(app);

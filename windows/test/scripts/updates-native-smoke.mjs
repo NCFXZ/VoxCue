@@ -243,12 +243,12 @@ try {
         globalThis.platformRequests.push(url.href);
         if (
           url.origin === 'https://api.github.com' &&
-          url.pathname === '/repos/NCFXZ/VoxCue/releases'
+          url.pathname === '/repos/NCPub/VoxCue-release/releases'
         )
           return originalFetch('http://127.0.0.1:' + port + '/platform-releases', init);
         if (
           url.origin === 'https://github.com' &&
-          url.pathname.startsWith('/NCFXZ/VoxCue/releases/download/windows-native-v') &&
+          url.pathname.startsWith('/NCPub/VoxCue-release/releases/download/windows-native-v') &&
           url.pathname.endsWith('/latest.yml')
         )
           return originalFetch('http://127.0.0.1:' + port + '/platform-manifest', init);
@@ -258,11 +258,11 @@ try {
         downloaders.set(updater.httpExecutor, updater.httpExecutor.download.bind(updater.httpExecutor));
       const originalDownload = downloaders.get(updater.httpExecutor);
       updater.httpExecutor.download = (url, destination, options) => {
-        if (
-          url.origin !== 'https://github.com' ||
-          !url.pathname.startsWith('/NCFXZ/VoxCue/releases/download/windows-native-v')
-        )
-          throw Error('Unexpected native download URL');
+        const github = url.origin === 'https://github.com' &&
+          url.pathname.startsWith('/NCPub/VoxCue-release/releases/download/windows-native-v');
+        const cnb = url.origin === 'https://cnb.cool' &&
+          url.pathname.startsWith('/voxcue-release/voxcue-release/-/releases/download/windows-native-v');
+        if (!github && !cnb) throw Error('Unexpected native download URL');
         globalThis.platformRequests.push(url.href);
         return originalDownload(
           new URL('http://127.0.0.1:' + port + '/platform-installer'),
@@ -313,7 +313,12 @@ try {
   assert.equal(platformFailed.availableVersion, info.version);
   assert.equal(platformFailed.phase, 'error');
   assert.match(platformFailed.error, /校验失败/);
-  assert.deepEqual(transportCounts, { releases: 1, manifests: 1, installers: 1 });
+  assert.deepEqual(transportCounts, { releases: 1, manifests: 1, installers: 2 });
+  const failedDownloads = await app.evaluate(() => globalThis.platformRequests);
+  assert.deepEqual(failedDownloads.filter((url) => url.endsWith('/' + info.path)), [
+    `https://github.com/NCPub/VoxCue-release/releases/download/windows-native-v${info.version}/${info.path}`,
+    `https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/windows-native-v${info.version}/${info.path}`,
+  ]);
   const afterFailure = { ...transportCounts };
   const cachedAvailable = await app.evaluate(async () => {
     await globalThis.platformUpdates.dispose();

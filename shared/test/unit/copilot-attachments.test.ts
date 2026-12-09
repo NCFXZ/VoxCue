@@ -1,20 +1,21 @@
-import { afterAll, expect, it } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { Writable } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
-import { copilotAttachments, installCopilotAttachmentEncoder } from '../../electron/backend/copilot/attachments';
+import { copilotAttachmentEncoder, copilotAttachments, installCopilotAttachmentEncoder } from '../../electron/backend/copilot/attachments';
 import { sharedCopilotRequest } from '../../electron/backend/copilot/requests';
 import { abortable } from '../../electron/backend/cancellable';
 
 const nodeRequire = createRequire(__filename);
-const sdk = nodeRequire('@github/copilot-sdk') as typeof import('@github/copilot-sdk');
-const sdkRequire = createRequire(nodeRequire.resolve('@github/copilot-sdk'));
-const { RAL } = sdkRequire('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
+const sdk = nodeRequire('@microsoft/copilot-sdk') as typeof import('@microsoft/copilot-sdk');
+const sdkRequire = createRequire(nodeRequire.resolve('@microsoft/copilot-sdk'));
+const { RAL, StreamMessageWriter } = sdkRequire('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
 const original = RAL();
-afterAll(() => RAL.install(original));
+const originalWrite = StreamMessageWriter.prototype.write;
+afterAll(() => { StreamMessageWriter.prototype.write = originalWrite; });
 
 const live = new AbortController().signal;
 const bytes = Buffer.alloc(4 * 1024 * 1024 + 5, 123).subarray(2);
@@ -24,9 +25,8 @@ const input = [{ role: 'user' as const, content: '问题', files: [
 ] }];
 
 it('preserves the exact JSON bytes and can cancel a queued or partially encoded frame', async () => {
-  installCopilotAttachmentEncoder();
   const options = { charset: 'utf-8' as const };
-  const encoder = RAL().applicationJson.encoder;
+  const encoder = copilotAttachmentEncoder(original.applicationJson.encoder);
   const frame = (attachments: unknown[]) => ({ jsonrpc: '2.0', id: 7, method: 'session.send',
     params: { prompt: '中😀"\\\n', attachments, responseFormat: { schema: { data: '原样', text: '保留' } } } });
   const large = frame(await copilotAttachments(input, live));
@@ -49,8 +49,7 @@ it('preserves the exact JSON bytes and can cancel a queued or partially encoded 
 });
 
 it('accounts for escaped text size and preserves a surrogate pair across an encoding boundary', async () => {
-  installCopilotAttachmentEncoder();
-  const encoder = RAL().applicationJson.encoder;
+  const encoder = copilotAttachmentEncoder(original.applicationJson.encoder);
   const text = '\0'.repeat(32767) + '😀' + '\0'.repeat(163000);
   const raw = new TextEncoder().encode(text);
   const files = Array.from({ length: 4 }, (_, i) => ({ name: `doc-${i}.txt`, bytes: raw }));
@@ -67,7 +66,6 @@ it('accounts for escaped text size and preserves a surrogate pair across an enco
 
 it('retains the SDK writer semaphore and pipe backpressure for a following small message', async () => {
   installCopilotAttachmentEncoder();
-  const { StreamMessageWriter } = sdkRequire('vscode-jsonrpc/node') as typeof import('vscode-jsonrpc/node');
   const blocked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const writes: number[] = [];
   const output = new Writable({ highWaterMark: 1, write(data, _encoding, done) {
@@ -98,20 +96,17 @@ it('retains the SDK writer semaphore and pipe backpressure for a following small
 
 it('uses the real SDK stdio writer in send order, and skips a cancelled frame before the next request', async () => {
   installCopilotAttachmentEncoder();
-  const current = RAL(), encoder = current.applicationJson.encoder;
+  const write = StreamMessageWriter.prototype.write;
   let cancelEncoding: AbortController | undefined;
-  RAL.install({ ...current, applicationJson: { ...current.applicationJson, encoder: {
-    ...encoder,
-    encode(message, options) {
-      const result = encoder.encode(message, options);
-      if (cancelEncoding && 'method' in message && message.method === 'session.send') {
-        const controller = cancelEncoding;
-        cancelEncoding = undefined;
-        setImmediate(() => controller.abort());
-      }
-      return result;
-    },
-  } } });
+  const sendingProbe = vi.spyOn(StreamMessageWriter.prototype, 'write').mockImplementation(function (this: InstanceType<typeof StreamMessageWriter>, message) {
+    const result = write.call(this, message);
+    if (cancelEncoding && 'method' in message && message.method === 'session.send') {
+      const controller = cancelEncoding;
+      cancelEncoding = undefined;
+      setImmediate(() => controller.abort());
+    }
+    return result;
+  });
   const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-sdk-attachments-'));
   // Only this Node fixture receives the messages. No official CLI, login or external network is used.
   const child = `
@@ -121,7 +116,7 @@ it('uses the real SDK stdio writer in send order, and skips a cancelled frame be
     let delivered = 0;
     const aborted = [];
     link.onRequest((method, value) => {
-      if (method === 'connect') return { protocolVersion: 3 };
+      if (method === 'connect') return { protocolVersion: 4 };
       if (method === 'session.create') return { sessionId: value.sessionId };
       if (method === 'session.abort') { aborted.push(value); return {}; }
       if (method === 'session.send' && value.prompt === 'read cancelled frames')
@@ -131,13 +126,17 @@ it('uses the real SDK stdio writer in send order, and skips a cancelled frame be
     });
     link.listen();`;
   const client = new sdk.CopilotClient({
-    connection: sdk.RuntimeConnection.forStdio({ path: process.execPath, args: ['-e', child, '--'] }),
-    mode: 'empty', baseDirectory: directory, workingDirectory: directory, useLoggedInUser: false,
+    runtime: sdk.RuntimeConnection.forSpawnedStdio({
+      path: process.execPath, args: ['-e', child, '--'],
+      baseDirectory: directory, workingDirectory: directory,
+    }),
+    mode: 'empty', github: { useLoggedInUser: false },
   });
   try {
     await client.start();
-    const session = await client.createSession({ availableTools: [], onPermissionRequest: () => ({ kind: 'reject' }) });
-    const other = await client.createSession({ availableTools: [], onPermissionRequest: () => ({ kind: 'reject' }) });
+    const isolated = { tools: { availableTools: [] }, permissions: { onRequest: () => ({ kind: 'reject' as const }) } };
+    const session = await client.createSession(isolated);
+    const other = await client.createSession(isolated);
     expect(other.sessionId).not.toBe(session.sessionId);
     const large = await copilotAttachments(input, live);
     const short = [{ type: 'selection' as const, filePath: 'a.txt', displayName: 'a', text: '短' }];
@@ -163,6 +162,7 @@ it('uses the real SDK stdio writer in send order, and skips a cancelled frame be
     await expect(other.send('read cancelled frames')).resolves.toBe(JSON.stringify([{ sessionId: session.sessionId }]));
     await expect(send(short)).resolves.toBe(`5:${hash(short)}`);
   } finally {
+    sendingProbe.mockRestore();
     try { await client.forceStop(); }
     finally { await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); }
   }

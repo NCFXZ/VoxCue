@@ -65,6 +65,12 @@ it('bridges cache checking and source selection without returning the selected d
   item.phase = 'downloading'; item.received = 8_500_000; view.state!.phase = 'downloading';
   expect(ragText(render())).toContain('8.5 MB / 85.0 MB');
   expect(view.downloads[0]).toMatchObject({ progress: 10, status: undefined });
+  // Retrying an archive from the other source starts that archive at zero bytes.
+  item.received = 0;
+  const retrying = render();
+  expect(ragText(retrying)).toContain('0.0 MB / 85.0 MB');
+  expect(view.downloads[0]).toMatchObject({ progress: 0, status: undefined });
+  expect(retrying).not.toContain('role="alert"');
   item.phase = 'verifying'; view.state!.phase = 'verifying';
   expect(ragText(render())).toContain('正在校验并准备…');
   expect(view.downloads[0]).toMatchObject({ progress: null, status: '校验中' });

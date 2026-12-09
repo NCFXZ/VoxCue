@@ -40,6 +40,11 @@ const installer = path.join(output, name);
 const stage = testRelease
   ? path.join(testRelease, 'platform-layout-portable/VoxCue-win32-x64')
   : path.resolve('release/installer-stage/VoxCue-win32-x64');
+const { releaseRepository } = require('../../dist-electron/shared/electron/contracts/releaseRepository.js');
+const feed = yaml.load(await readFile(path.join(stage, 'resources/app-update.yml'), 'utf8'));
+assert.equal(feed.provider, 'github');
+assert.equal(`${feed.owner}/${feed.repo}`, releaseRepository);
+assert.equal(feed.private, false);
 const manifest = yaml.load(await readFile(path.join(output, 'latest.yml'), 'utf8'));
 await checkPackagedRenderer(path.join(stage, 'resources/app.asar'));
 assert.equal(manifest.version, version);
@@ -47,6 +52,12 @@ assert.equal(manifest.path, name);
 const binary = manifest.files.find((file) => file.url === name);
 assert.ok(binary);
 assert.equal(binary.size, (await stat(installer)).size);
+const { signedWindowsUpdate } = require('../../dist-electron/shared/electron/backend/updates/windowsManifest.js');
+const { publicKey } = JSON.parse(await readFile('update-public-key.json', 'utf8'));
+signedWindowsUpdate(manifest, {
+  version, tag: 'v' + version, publishedAt: Date.parse(manifest.releaseDate),
+  manifest: 'latest.yml', binary: { name, size: binary.size },
+}, publicKey);
 async function hashFile(file, algorithm = 'sha256', encoding = 'hex') {
   const hash = createHash(algorithm);
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -144,6 +155,7 @@ console.log(
     status: 'passed',
     version,
     installerSha256: await hashFile(installer),
+    manifestSignature: true,
     manifestSha512: true,
     blockmap: true,
     nsisPayloadIntegrity: true,

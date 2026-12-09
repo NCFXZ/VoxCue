@@ -4,7 +4,7 @@ import path from 'node:path';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { CopilotClient, RuntimeConnection } from '@github/copilot-sdk';
+import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk';
 import { isolatedSession } from '../../../shared/electron/backend/copilot/runtime.ts';
 import { CopilotAuthService } from '../../../shared/electron/backend/copilot/auth.ts';
 
@@ -79,17 +79,16 @@ async function main() {
       NO_PROXY: '127.0.0.1,localhost',
     });
     const client = new CopilotClient({
-      connection: RuntimeConnection.forStdio({
+      runtime: RuntimeConnection.forSpawnedStdio({
         path: 'C:\\VoxCueStoreInput\\runtime\\copilot-runtime.exe',
+        // The independent CLI keeps its default guest profile.
+        ...(name === 'system-cli' ? {} : { baseDirectory: directory }),
+        workingDirectory: directory,
+        env,
       }),
-      mode: 'copilot-cli',
-      // The independent CLI keeps its actual default guest profile; VoxCue has
-      // its explicit baseDirectory, exactly as in the shipped integration.
-      ...(name === 'system-cli' ? {} : { baseDirectory: directory }),
-      workingDirectory: directory,
-      env,
-      useLoggedInUser: true,
-      logLevel: 'none',
+      mode: 'coding-agent',
+      github: { useLoggedInUser: true },
+      observability: { logLevel: 'none' },
     });
     clients.add(client);
     await client.start();
@@ -152,8 +151,7 @@ async function main() {
     stage = 'logout-voxcue';
     const app = await start('voxcue');
     const control = await app.createSession({ ...isolatedSession });
-    const loggedOut = await control.rpc.accounts.set({ command: { kind: 'logout' } });
-    assert.equal(loggedOut.ok, true);
+    assert.equal(await control.rpc.accounts.logout(), true);
     await stop(app);
     stage = 'read-cli-after-other-logout';
     cli = await start('system-cli');
