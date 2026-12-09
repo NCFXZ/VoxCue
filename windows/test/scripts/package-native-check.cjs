@@ -206,13 +206,13 @@ async function checkSdk(load, unpacked, work) {
   phase = 'copilot-selector';
   const baseDirectory = path.join(work, 'copilot');
   await fsp.mkdir(baseDirectory);
-  const runtime = copilotRuntimeConnection({ baseDirectory, workingDirectory: work, env });
-  assert.equal(runtime.kind, 'spawned-stdio');
-  assert.ok(within(unpacked, path.resolve(runtime.path)));
-  ordinary(runtime.path);
+  const connection = copilotRuntimeConnection({ baseDirectory, workingDirectory: work, env });
+  assert.equal(connection.kind, 'spawned-stdio');
+  assert.ok(within(unpacked, path.resolve(connection.path)));
+  ordinary(connection.path);
   phase = 'copilot-client-create';
   const client = new CopilotClient({
-    runtime,
+    runtime: connection,
     mode: 'empty',
     github: { useLoggedInUser: false },
     observability: { logLevel: 'none' },

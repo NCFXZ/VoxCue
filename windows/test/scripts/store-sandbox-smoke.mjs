@@ -1474,10 +1474,9 @@ try {
         Buffer.from('# pkgutf16marker\n\n生产 Worker 保留中文，尾部参数为 52。', 'utf16le'),
       ]),
     );
-    await copyFile(
-      path.join(platformRoot, 'test/scripts/package-native-check.cjs'),
-      path.join(input, 'package-native-check.cjs'),
-    );
+    const nativeCheck = path.join(platformRoot, 'test/scripts/package-native-check.cjs');
+    execFileSync(process.execPath, ['--check', nativeCheck], { windowsHide: true, timeout: 15000 });
+    await copyFile(nativeCheck, path.join(input, 'package-native-check.cjs'));
     await copyFile(
       path.join(platformRoot, 'test/scripts/package-mobile-check.cjs'),
       path.join(input, 'package-mobile-check.cjs'),
