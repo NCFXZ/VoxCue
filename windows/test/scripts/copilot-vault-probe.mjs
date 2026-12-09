@@ -148,10 +148,17 @@ async function main() {
     assert.equal(afterLogin?.type, 'user');
     assert.equal(afterLogin?.login, login);
     await stop(cli);
-    stage = 'logout-voxcue';
+    stage = 'verify-active-voxcue';
     const app = await start('voxcue');
     const control = await app.createSession({ ...isolatedSession });
-    assert.equal(await control.rpc.accounts.logout(), true);
+    const identity = await control.rpc.gitHubAuth.getStatus();
+    assert.equal(identity.isAuthenticated, true);
+    assert.equal(identity.authType, 'user');
+    assert.equal(identity.host, 'https://github.com');
+    assert.equal(identity.login, login);
+    stage = 'logout-voxcue';
+    // The v2 response indicates whether another signed-in account remains.
+    assert.equal(await control.rpc.accounts.logout(), false);
     await stop(app);
     stage = 'read-cli-after-other-logout';
     cli = await start('system-cli');

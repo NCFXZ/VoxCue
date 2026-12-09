@@ -3,7 +3,7 @@
 ## Windows 1.5.5 发布准备
 
 - Windows `1.5.5` 与商店 `2.5.5.0` 以 `windows-v1.5.3` 为升级基线。已更新应用内 Codex 0.175.0、Copilot SDK 2.0.11 和构建期 `tar`。RAG 仅做功能回归，保留现用模型与检索参数。验收入口为 Windows 共享／原生矩阵、签名更新专项、安装及商店验包。
-- 接续完成验包、客机安装／升级以及双源发行。Windows 源码位于 `NCFXZ/VoxCue`，安装包同步该仓与 `NCPub/VoxCue-release`，CNB 由公开发行资产镜像。商店单独提交 AppX。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
+- Windows 已完成正式打包、签名更新验证和客机安装／升级主流程。原生设置关闭、登录操作等五档 Windows DPI 复测需要可用的解锁控制台。接续发布 `NCFXZ/VoxCue` 源码、两仓的 Windows 附件及 CNB 镜像，商店单独提交 AppX。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
 
 ## 1.5.3 范围与基线
 

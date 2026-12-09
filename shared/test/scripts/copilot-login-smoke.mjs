@@ -39,7 +39,7 @@ const gitHubAuth={
   }
 };
 const accounts={
-  logout:async()=>{state.logout++;return true;},
+  logout:async()=>{state.logout++;return false;},
   login:{
     begin:async()=>{state.complete=null;state.begun++;return {flowId:'synthetic-flow',step:{kind:'open-url',url:'https://github.com/login/oauth/authorize?client_id=synthetic&state=synthetic&code_challenge=synthetic&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A12345%2Fcallback'}};},
     advance:()=>new Promise(resolve=>{state.complete=()=>resolve({kind:'completed',result:{status:'completed',host:'https://github.com',login:'Synthetic'}});if(state.approveSwitch)state.complete();}),
