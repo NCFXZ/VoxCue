@@ -1,9 +1,11 @@
 # VoxCue 当前进度
 
-## Windows 1.5.5 发布准备
+## Windows 1.5.5
 
 - Windows `1.5.5` 与商店 `2.5.5.0` 以 `windows-v1.5.3` 为升级基线。已更新应用内 Codex 0.175.0、Copilot SDK 2.0.11 和构建期 `tar`。RAG 仅做功能回归，保留现用模型与检索参数。验收入口为 Windows 共享／原生矩阵、签名更新专项、安装及商店验包。
-- Windows 已完成正式打包、签名更新验证和客机安装／升级主流程。原生设置关闭、登录操作等五档 Windows DPI 复测需要可用的解锁控制台。接续发布 `NCFXZ/VoxCue` 源码、两仓的 Windows 附件及 CNB 镜像，商店单独提交 AppX。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
+- Windows 已完成正式打包、签名更新验证和客机安装／升级主流程。原生设置关闭、登录操作等五档 Windows DPI 复测需要可用的解锁控制台。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
+- Windows 源码标签 `windows-v1.5.5` 与发行标签 `v1.5.5` 均指向 `d22e036`。两仓发布同一组 EXE、blockmap 和 Ed25519 签名清单。[源码标签](https://github.com/NCFXZ/VoxCue/tree/windows-v1.5.5) · [源码仓发行](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.5) · [公开下载](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5)
+- Microsoft Store x64 `2.5.5.0` 已提交认证（第 18 次提交）。CNB 服务端镜像配置已准备，待有写权限的 CNB 会话创建发行并启动同步。镜像校验通过后再更新大陆公开索引。[商店提交](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/submissions/1152921505702659096) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases)
 
 ## 1.5.3 范围与基线
 
