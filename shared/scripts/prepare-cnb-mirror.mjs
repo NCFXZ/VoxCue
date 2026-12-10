@@ -77,17 +77,33 @@ if (components) {
         algorithm: 'sha512',
         digest: Buffer.from(file.sha512, 'base64').toString('hex'),
       });
-      const delta = macDeltaFile(info, candidate);
-      if (delta) assets.set(delta.url, {
-        name: delta.url,
-        bytes: delta.size,
-        algorithm: 'sha512',
-        digest: Buffer.from(delta.sha512, 'base64').toString('hex'),
-      });
+      if (target === 'macos-arm64') {
+        const name = `VoxCue-${candidate.version}-arm64.dmg`;
+        const dmg = release.assets.find((asset) => asset?.name === name && asset.state === 'uploaded');
+        assert.ok(Number.isSafeInteger(dmg?.size) && dmg.size > 0 &&
+          typeof dmg.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(dmg.digest),
+        'Missing public Mac DMG with a trusted digest');
+        assets.set(name, { name, bytes: dmg.size, algorithm: 'sha256', digest: dmg.digest.slice('sha256:'.length) });
+        let authenticated;
+        if (workspace.platformName === 'macos') {
+          const { signedMacUpdate } = require(path.join(workspace.platformRoot, 'dist-electron/macos/electron/updates/manifest.js'));
+          const { protocol, publicKey } = require(path.join(workspace.platformRoot, 'update-public-key.json'));
+          assert.equal(protocol, 1);
+          authenticated = signedMacUpdate(info, candidate, publicKey);
+        }
+        for (const field of ['delta', 'olderDelta']) {
+          const delta = macDeltaFile(info, candidate, field);
+          if (authenticated) assert.deepEqual(authenticated[field], delta, `Untrusted Mac ${field} signature`);
+          if (delta) assets.set(delta.url, {
+            name: delta.url,
+            bytes: delta.size,
+            algorithm: 'sha512',
+            digest: Buffer.from(delta.sha512, 'base64').toString('hex'),
+          });
+        }
+      }
       for (const asset of release.assets.filter((asset) =>
-        target === 'windows-x64'
-          ? asset.name === file.url + '.blockmap'
-          : asset.name === `VoxCue-${candidate.version}-arm64.dmg`,
+        target === 'windows-x64' && asset.name === file.url + '.blockmap',
       )) {
         let digest = asset.digest?.match(/^sha256:([a-f0-9]{64})$/)?.[1];
         if (!digest && asset.size < 2 * 1024 * 1024) {

@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { UpdateDriver } from '../../../shared/electron/backend/updates/service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../../shared/electron/contracts/telemetryOperations';
 import { fetchPlatformUpdate, type ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
+import { alternateReleaseChannel } from '../../../shared/electron/backend/downloads';
 import {
   UpdateCache,
   platformUpdateInfo,
@@ -19,7 +20,9 @@ import {
   releaseRepository,
 } from '../../../shared/electron/backend/updates/releases';
 import { signedMacUpdate, type SignedMacUpdate, publicUpdateKey } from './manifest';
-import { CorruptArchive, downloadArchive, partialIdentity, sameArchiveVersion, UnsafeArchive, verifyDownload } from './download';
+import {
+  ArchiveTransferError, CorruptArchive, downloadArchive, partialIdentity, sameArchiveVersion, UnsafeArchive, verifyDownload,
+} from './download';
 import { downloadDifferential } from './differential';
 import { installFeed } from './install-feed';
 import { localArchivePath, MacArchiveOwnership } from './archives';
@@ -223,14 +226,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         localInfo ??
         (await this.cache.latest(force, async () => {
           this.checkSource = 'network';
-          const result = await fetchPlatformUpdate(
+          return fetchPlatformUpdate(
             'macos-arm64',
             this.lifetime.signal,
             (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
-          );
-          return this.normalizeAuthenticatedInfo(
-            platformUpdateInfo(result.candidate, result.metadata),
-            result.metadata,
+            ({ candidate, metadata }) =>
+              this.normalizeAuthenticatedInfo(platformUpdateInfo(candidate, metadata), metadata),
           );
         }));
       if (this.checkSource === 'unknown') this.checkSource = 'cache';
@@ -326,13 +327,15 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         };
         let verified: Stats | undefined;
         let attemptedDelta = false;
-        if (update.delta?.base.version === app.getVersion()) {
+        const currentVersion = app.getVersion();
+        const delta = [update.delta, update.olderDelta].find(plan => plan?.base.version === currentVersion);
+        if (delta) {
           try {
-            const baseName = `VoxCue-${update.delta.base.version}-arm64.zip`;
-            const baseSlot = this.completedSlot(baseName, update.delta.base.sha512) ??
-              await this.ownership.slot(baseName, update.delta.base.sha512);
+            const baseName = `VoxCue-${delta.base.version}-arm64.zip`;
+            const baseSlot = this.completedSlot(baseName, delta.base.sha512) ??
+              await this.ownership.slot(baseName, delta.base.sha512);
             const baseline = localArchivePath(this.directory, baseName, baseSlot);
-            verified = await downloadDifferential(info.selectedRelease, update, update.delta,
+            verified = await downloadDifferential(info.selectedRelease, update, delta,
               baseline, partial, downloadSignal, fetcher, progress, () => {
                 attemptedDelta = true;
                 reportMethod?.('delta');
@@ -346,8 +349,9 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         }
         if (!verified) {
           reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
-          verified = await downloadArchive(
-            releaseAssetUrl(info.selectedRelease, update.url),
+          const candidate = info.selectedRelease;
+          const download = (release: typeof candidate) => downloadArchive(
+            releaseAssetUrl(release, update.url),
             partial,
             update,
             downloadSignal,
@@ -355,6 +359,21 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             progress,
             created,
           );
+          try {
+            verified = await download(candidate);
+          } catch (error) {
+            downloadSignal.throwIfAborted();
+            if (!(error instanceof ArchiveTransferError || error instanceof CorruptArchive)) throw error;
+            await this.removePartial(info);
+            downloadSignal.throwIfAborted();
+            progressStep = undefined;
+            progress(0);
+            // Change only the source of the already authenticated ZIP.
+            verified = await download({
+              ...candidate,
+              source: alternateReleaseChannel(candidate.source ?? 'github'),
+            });
+          }
         }
         downloadSignal.throwIfAborted();
         // Publish without replacing an unrelated file that arrived during the download.

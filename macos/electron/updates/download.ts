@@ -16,6 +16,7 @@ export class CorruptArchive extends Error {
   }
 }
 export class UnsafeArchive extends Error {}
+export class ArchiveTransferError extends Error {}
 
 export function sameArchiveVersion(observed: Stats, current: Stats) {
   return current.isFile() && current.nlink === 1 && current.uid === observed.uid &&
@@ -72,26 +73,35 @@ export async function transferUpdateBytes(
   const progressDeadline = (milliseconds: number) => {
     clearTimeout(timer);
     timer = setTimeout(
-      () => idle.abort(new DOMException('Update download stalled', 'TimeoutError')),
+      () => idle.abort(Object.assign(new ArchiveTransferError('Update download stalled'), {
+        name: 'TimeoutError',
+      })),
       milliseconds,
     );
+  };
+  // Only transport errors permit switching mirrors. Leave storage errors
+  // from beforeRead and consume unwrapped.
+  const receive = async <T>(request: () => Promise<T>): Promise<T> => {
+    try {
+      return await abortable(request(), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new ArchiveTransferError('Update download failed', { cause: error });
+    }
   };
   // Bound connection/first byte, then only periods without useful progress.
   // A continuously advancing download has no total-duration throughput floor.
   progressDeadline(30_000);
   try {
     const bytes = range ? `${range.offset}-${range.offset + size - 1}` : undefined;
-    const pending = fetcher(url, {
-      signal, credentials: 'omit', redirect: 'follow',
-      ...(bytes ? { headers: { Range: `bytes=${bytes}`, 'Accept-Encoding': 'identity' } } : {}),
+    const response = await receive(async () => {
+      const response = await fetcher(url, {
+        signal, credentials: 'omit', redirect: 'follow',
+        ...(bytes ? { headers: { Range: `bytes=${bytes}`, 'Accept-Encoding': 'identity' } } : {}),
+      });
+      if (signal.aborted) void response.body?.cancel().catch(() => {});
+      return response;
     });
-    void pending.then(
-      (response) => {
-        if (signal.aborted) void response.body?.cancel().catch(() => {});
-      },
-      () => {},
-    );
-    const response = await abortable(pending, signal);
     const length = response.headers.get('content-length');
     const encoding = response.headers.get('content-encoding');
     if (response.status !== (range ? 206 : 200) || !response.body ||
@@ -99,7 +109,7 @@ export async function transferUpdateBytes(
         (range && (response.headers.get('content-range') !== `bytes ${bytes}/${range.archiveSize}` ||
           (encoding !== null && encoding !== 'identity')))) {
       void response.body?.cancel().catch(() => {});
-      throw Error('Update download failed');
+      throw new ArchiveTransferError('Update download failed');
     }
     try {
       await beforeRead?.();
@@ -116,16 +126,16 @@ export async function transferUpdateBytes(
     try {
       for (;;) {
         signal.throwIfAborted();
-        const chunk = await abortable(reader.read(), signal);
+        const chunk = await receive(() => reader.read());
         if (chunk.done) break;
         signal.throwIfAborted();
         received += chunk.value.length;
-        if (received > size) throw Error('Update archive exceeded expected length');
+        if (received > size) throw new ArchiveTransferError('Update archive exceeded expected length');
         await consume(chunk.value, signal);
         if (chunk.value.length) progressDeadline(120_000);
       }
       signal.throwIfAborted();
-      if (received !== size) throw Error('Truncated update archive');
+      if (received !== size) throw new ArchiveTransferError('Truncated update archive');
     } finally {
       signal.removeEventListener('abort', abort);
       void reader.cancel().catch(() => {});

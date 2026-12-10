@@ -3,6 +3,7 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 import { cp, mkdir, readFile, writeFile, realpath, readlink, lstat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -24,6 +25,13 @@ if ((screenshotOnly && (installOnly || runtimeOnly || upgradesOnly)) || (upgrade
     args.some(arg => !arg.startsWith('--from=') &&
       !['--screenshot-only', '--install-only', '--runtime-only', '--upgrades-only', '--retain-vm'].includes(arg)))
   throw Error('Use the package guest checks documented in TEST_GUEST.md.');
+const checkRuntimes = runtimeOnly || (!screenshotOnly && !upgradesOnly && !installOnly);
+if (checkRuntimes)
+  for (const input of ['./package-runtimes-smoke.mjs', '../fixtures/package-runtimes.cjs',
+    '../fixtures/copilot-guest-vault.cjs'])
+    execFileSync(process.execPath, ['--check', fileURLToPath(new URL(input, import.meta.url))], {
+      stdio: 'inherit',
+    });
 // The VM is provisioned separately from an authenticated public image. It must
 // be disposable and stopped; this runner never attaches an existing live user VM.
 const tart = process.env.VOXCUE_TEST_TART;
@@ -321,11 +329,14 @@ console.log('Guest isolated input staging complete; no routed network, clipboard
     300000,
   );
   const installation = ['package-smoke.mjs', ['--install-archive', ...selectedUpgrades]];
+  // A retained VM can still exercise both runtimes. The synthetic account check
+  // requires teardown even if an interruption prevents its logout cleanup.
+  const runtimes = ['package-runtimes-smoke.mjs', retainVM ? [] : ['--synthetic-vault']];
   const checks = screenshotOnly ? [['package-screenshot-smoke.mjs', []]]
     : upgradesOnly ? [['package-smoke.mjs', ['--upgrades-only', ...selectedUpgrades]]]
     : runtimeOnly ? [
       ['package-dmg-install.mjs', []],
-      ['package-runtimes-smoke.mjs', []],
+      runtimes,
       ['package-screenshot-smoke.mjs', []],
       ['components-smoke.mjs', ['--missing-components']],
       ['components-smoke.mjs', []],
@@ -334,7 +345,7 @@ console.log('Guest isolated input staging complete; no routed network, clipboard
     : installOnly ? [installation] : [
       ['package-dmg-install.mjs', []],
       ['package-security-smoke.mjs', []],
-      ['package-runtimes-smoke.mjs', []],
+      runtimes,
       ['package-screenshot-smoke.mjs', []],
       installation,
       ['components-smoke.mjs', ['--missing-components']],

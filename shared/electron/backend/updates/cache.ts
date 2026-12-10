@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { UpdateInfo } from 'electron-updater';
 import { atomicFile } from '../atomicFile';
 import {
+  macDeltaName,
+  macOlderDeltaBaseline,
   manifestFile,
   releaseCandidates,
   type ReleaseCandidate,
@@ -42,6 +44,15 @@ export function validatePlatformUpdate(value: unknown, target: ReleaseTarget): P
     throw Error('Invalid cached platform release');
   if (candidate.source !== undefined && candidate.source !== 'github' && candidate.source !== 'cnb')
     throw Error('Invalid cached download source');
+  const { binary, delta, olderDelta } = candidate;
+  const supplementalAssets = target === 'windows-x64'
+    ? [{ name: binary.name + '.blockmap', size: 1, state: 'uploaded' }]
+    : [
+        ...(delta?.name === macDeltaName(binary.name) ? [{ ...delta, state: 'uploaded' }] : []),
+        ...(typeof olderDelta?.name === 'string' && macOlderDeltaBaseline(binary.name, olderDelta.name)
+          ? [{ ...olderDelta, state: 'uploaded' }]
+          : []),
+      ];
   const candidates = releaseCandidates(
     [
       {
@@ -51,10 +62,8 @@ export function validatePlatformUpdate(value: unknown, target: ReleaseTarget): P
         published_at: new Date(candidate.publishedAt).toISOString(),
         assets: [
           { name: candidate.manifest, size: 1, state: 'uploaded' },
-          { ...candidate.binary, state: 'uploaded' },
-          ...(target === 'windows-x64'
-            ? [{ name: candidate.binary.name + '.blockmap', size: 1, state: 'uploaded' }]
-            : candidate.delta ? [{ ...candidate.delta, state: 'uploaded' }] : []),
+          { ...binary, state: 'uploaded' },
+          ...supplementalAssets,
         ],
       },
     ],

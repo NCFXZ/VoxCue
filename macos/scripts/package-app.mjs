@@ -13,7 +13,11 @@ import { buildQwen } from './build-qwen.mjs';
 import { buildVaultCredentials } from './build-vault-credentials.mjs';
 import { stageRuntimeDependencies } from './runtime-dependencies.mjs';
 import { chineseAudioUsageDescriptions, localizeUsageDescriptions } from './localize-usage-descriptions.mjs';
-import { verifyWorkerModules, workerAsarOptions } from './worker-asar.mjs';
+import {
+  verifyBundledProviderRuntimes,
+  verifyWorkerModules,
+  workerAsarOptions,
+} from './worker-asar.mjs';
 import { prepareProductionRuntime } from './production-runtime.mjs';
 import { numberedBuildReplicas } from './numbered-build-replicas.mjs';
 const yaml = (await import('node:module')).createRequire(
@@ -177,8 +181,8 @@ export async function buildMacApp(output, publicKey) {
         for (const name of [
           '@openai/codex',
           '@openai/codex-darwin-arm64',
-          '@github/copilot-sdk',
-          '@github/copilot-sdk-darwin-arm64',
+          '@microsoft/copilot-sdk',
+          '@microsoft/copilot-sdk-darwin-arm64',
           'jose',
           'ws',
           'adm-zip',
@@ -204,7 +208,9 @@ export async function buildMacApp(output, publicKey) {
   const app = path.join(paths[0], 'VoxCue.app');
   const contents = path.join(app, 'Contents');
   const resources = path.join(contents, 'Resources');
-  await verifyWorkerModules(path.join(resources, 'app.asar'));
+  const archive = path.join(resources, 'app.asar');
+  await verifyWorkerModules(archive);
+  await verifyBundledProviderRuntimes(archive);
   await localizeUsageDescriptions(app);
   await cp(
     path.join(tools, 'Sparkle.framework'),

@@ -100,26 +100,23 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
         const { UpdateService } = require(
           root + '/dist-electron/shared/electron/backend/updates/service.js',
         );
+        const { cnbReleaseIndex, downloadUrl, regionLookup, releaseRepository } = require(
+          root + '/dist-electron/shared/electron/backend/downloads.js',
+        );
+        const tag = 'mac-v99.0.1';
+        const endpoints = new Map([
+          [downloadUrl('github', tag, 'latest-mac.yml').href, 'manifest'],
+          [downloadUrl('github', tag, 'VoxCue-99.0.1-arm64.zip').href, 'archive'],
+        ]);
         const originalFetch = net.fetch.bind(net);
         app.getVersion = () => '0.0.0';
         net.fetch = (input, init) => {
           const url = new URL(String(input));
-          if (
-            url.origin === 'https://api.github.com' &&
-            url.pathname === '/repos/NCFXZ/VoxCue/releases'
-          )
-            return originalFetch('http://127.0.0.1:' + port + '/releases', init);
-          if (
-            url.origin === 'https://github.com' &&
-            url.pathname === '/NCFXZ/VoxCue/releases/download/mac-v99.0.1/latest-mac.yml'
-          )
-            return originalFetch('http://127.0.0.1:' + port + '/manifest', init);
-          if (
-            url.origin === 'https://github.com' &&
-            url.pathname ===
-              '/NCFXZ/VoxCue/releases/download/mac-v99.0.1/VoxCue-99.0.1-arm64.zip'
-          )
-            return originalFetch('http://127.0.0.1:' + port + '/archive', init);
+          if (url.href === regionLookup) return Promise.resolve(new Response('loc=GB\n'));
+          if (url.href === cnbReleaseIndex) return Promise.resolve(new Response(null, { status: 503 }));
+          const endpoint = url.origin === 'https://api.github.com' && url.pathname === '/repos/' + releaseRepository + '/releases'
+            ? 'releases' : endpoints.get(url.href);
+          if (endpoint) return originalFetch('http://127.0.0.1:' + port + '/' + endpoint, init);
           throw Error('Unexpected native updater URL');
         };
         globalThis.cacheNativeCalls = [];

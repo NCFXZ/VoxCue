@@ -4,6 +4,7 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 import { requireGuestIsolation } from './guest-isolation.mjs';
 import { launchGuestAsar } from './guest-asar-host.mjs';
 import { verifyLocalApp } from '../../scripts/development-signing.mjs';
+import { verifyBundledProviderRuntimes } from '../../scripts/worker-asar.mjs';
 import {
   connectUiAccount,
   installUiAccount,
@@ -54,25 +55,19 @@ assert.equal(
   false,
   'The removed native presentation binding must not ship',
 );
-assert.equal(
-  JSON.parse(
-    execFileSync(path.join(resources, 'native/qwen/voxcue-qwen'), ['metal-check'], {
-      encoding: 'utf8',
-    }),
-  ).metal,
-  true,
+const { metal } = JSON.parse(
+  execFileSync(path.join(resources, 'native/qwen/voxcue-qwen'), ['metal-check'], {
+    encoding: 'utf8',
+  }),
 );
-const entries = asar.listPackage(path.join(resources, 'app.asar'));
+assert.equal(typeof metal, 'boolean');
+const archive = path.join(resources, 'app.asar');
+const entries = asar.listPackage(archive);
 assert.ok(entries.includes('/public/voxcue.icns'));
 assert.ok(!entries.some(name => name.startsWith('/public/sf-symbols/')));
 assert.ok(!entries.some((name) => /node_modules\/onnxruntime-web(?:\/|$)/.test(name)));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/copilot/runtime.js'));
-assert.ok(entries.includes('/node_modules/@github/copilot-sdk/dist/cjs/index.js'));
-assert.ok(
-  entries.includes(
-    '/node_modules/@github/copilot-sdk-darwin-arm64/prebuilds/darwin-arm64/copilot-runtime',
-  ),
-);
+await verifyBundledProviderRuntimes(archive);
 assert.ok(entries.some((name) => name.includes('/onnxruntime-node/')));
 assert.ok(entries.some((name) => name.includes('/adm-zip/')));
 assert.equal(await lstat(path.join(resources, 'models')).catch(() => null), null);
@@ -294,7 +289,9 @@ try {
   });
   assert.deepEqual(errors, []);
   if (process.env.VOXCUE_TEST_QWEN_MODELS) {
-    await application.evaluate(async ({ app }, directory) => {
+    const inferenceDevice = metal ? 'metal' : 'cpu';
+    if (!metal) console.log('PENDING: the guest exposes no Metal device; checking the packaged Qwen CPU Worker.');
+    await application.evaluate(async ({ app }, { directory, inferenceDevice }) => {
       if (!directory.includes('/voxcue-test-run-'))
         throw Error('Qwen package smoke requires temporary verified models');
       const path = process.getBuiltinModule('path');
@@ -314,9 +311,10 @@ try {
               clearTimeout(timer);
               reject(Error(message.error));
             } else if (message.ready) {
-              if (message.chunkMs !== 500 || message.alignmentDevice !== 'cpu') {
+              const expectedChunkMs = inferenceDevice === 'metal' ? 500 : 1000;
+              if (message.chunkMs !== expectedChunkMs || message.alignmentDevice !== 'cpu') {
                 clearTimeout(timer);
-                reject(Error('Invalid packaged Metal metadata'));
+                reject(Error(`Invalid packaged ${inferenceDevice} metadata`));
                 return;
               }
               worker.postMessage({
@@ -341,16 +339,16 @@ try {
             op: 'init',
             directory,
             speechModel: 'qwen',
-            inferenceDevice: 'metal',
+            inferenceDevice,
             runtimeFile: path.join(process.resourcesPath, 'native/qwen/voxcue-qwen'),
           });
         });
       } finally {
         await worker.terminate();
       }
-    }, process.env.VOXCUE_TEST_QWEN_MODELS);
+    }, { directory: process.env.VOXCUE_TEST_QWEN_MODELS, inferenceDevice });
     console.log(
-      'PASS: temporary signed application loads original Qwen Metal/CPU-aligner through production ASAR Worker and closes the actual native child.',
+      `PASS: temporary signed application loads Qwen ${inferenceDevice} with CPU alignment through the production ASAR Worker and closes the actual native child.`,
     );
   }
   console.log(

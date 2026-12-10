@@ -9,7 +9,11 @@ export const releasePageLimit = 10;
 export const manifestByteLimit = 128 * 1024;
 export const macArchiveByteLimit = 2 * 1024 ** 3;
 export const macDeltaCopyLimit = 64;
-export const macDeltaName = (archive: string) => archive + '.delta.json';
+const macDeltaSuffix = '.delta.json';
+const macOlderDeltaPrefix = (archive: string) => archive + '.from-';
+export const macDeltaName = (archive: string, baselineVersion?: string) =>
+  (baselineVersion === undefined ? archive : macOlderDeltaPrefix(archive) + baselineVersion) +
+  macDeltaSuffix;
 
 export function releaseTarget(platform: string, arch: string): ReleaseTarget | undefined {
   if (platform === 'win32' && arch === 'x64') return 'windows-x64';
@@ -29,6 +33,7 @@ export interface ReleaseCandidate {
   manifest: string;
   binary: ReleaseAsset;
   delta?: ReleaseAsset;
+  olderDelta?: ReleaseAsset;
 }
 export interface MacDeltaFile {
   url: string;
@@ -39,6 +44,18 @@ export interface MacDeltaFile {
 }
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
+
+export function macOlderDeltaBaseline(archive: string, asset: string) {
+  const prefix = macOlderDeltaPrefix(archive);
+  if (!asset.startsWith(prefix) || !asset.endsWith(macDeltaSuffix)) return;
+  const version = asset.slice(prefix.length, -macDeltaSuffix.length);
+  try {
+    versionParts(version);
+    return version;
+  } catch {
+    return;
+  }
+}
 
 /** Explicit artifact names distinguish platform/architecture; titles and Latest are irrelevant. */
 export function releaseCandidates(value: unknown, target: ReleaseTarget): ReleaseCandidate[] {
@@ -90,6 +107,13 @@ export function releaseCandidates(value: unknown, target: ReleaseTarget): Releas
         continue;
       }
       const delta = target === 'macos-arm64' ? assets.get(macDeltaName(binary.name)) : undefined;
+      const olderDeltas = target === 'macos-arm64'
+        ? [...assets.values()].filter((asset) => {
+            if (asset.size > manifestByteLimit) return false;
+            const baseline = macOlderDeltaBaseline(binary.name, asset.name);
+            return baseline !== undefined && compareVersions(baseline, match[1]) < 0;
+          })
+        : [];
       candidates.push({
         version: match[1],
         tag: release.tag_name,
@@ -97,6 +121,7 @@ export function releaseCandidates(value: unknown, target: ReleaseTarget): Releas
         manifest,
         binary,
         ...(delta && delta.size <= manifestByteLimit ? { delta } : {}),
+        ...(olderDeltas.length === 1 ? { olderDelta: olderDeltas[0] } : {}),
       });
     }
   }
@@ -104,26 +129,31 @@ export function releaseCandidates(value: unknown, target: ReleaseTarget): Releas
 }
 
 /** The optional Mac byte-range plan belongs to the same release as the full ZIP. */
-export function macDeltaFile(metadata: unknown, candidate: ReleaseCandidate): MacDeltaFile | undefined {
+export function macDeltaFile(
+  metadata: unknown,
+  candidate: ReleaseCandidate,
+  field: 'delta' | 'olderDelta' = 'delta',
+): MacDeltaFile | undefined {
   if (candidate.manifest !== 'latest-mac.yml') return;
   const archive = manifestFile(metadata, candidate);
   const raw = (metadata as { files: Array<Record<string, unknown>> }).files.find(file => file.url === archive.url)!;
-  const value = raw.delta;
+  const value = raw[field], asset = candidate[field];
   if (value === undefined) return;
-  if (!record(value) || !record(value.base) || !candidate.delta ||
-      value.url !== macDeltaName(archive.url) || value.url !== candidate.delta.name ||
-      value.size !== candidate.delta.size || !Number.isSafeInteger(value.size) ||
-      candidate.delta.size <= 0 || candidate.delta.size > manifestByteLimit ||
+  if (!record(value) || !record(value.base) || !asset ||
+      typeof value.base.version !== 'string' || compareVersions(value.base.version, candidate.version) >= 0 ||
+      value.url !== macDeltaName(archive.url, field === 'olderDelta' ? value.base.version : undefined) ||
+      value.url !== asset.name ||
+      value.size !== asset.size || !Number.isSafeInteger(value.size) ||
+      asset.size <= 0 || asset.size > manifestByteLimit ||
       typeof value.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(value.sha512) ||
       typeof value.signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(value.signature) ||
-      typeof value.base.version !== 'string' || compareVersions(value.base.version, candidate.version) >= 0 ||
       typeof value.base.size !== 'number' || !Number.isSafeInteger(value.base.size) ||
       value.base.size <= 0 || value.base.size > macArchiveByteLimit ||
       typeof value.base.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(value.base.sha512))
     throw Error('Invalid Mac differential metadata');
   return {
     url: value.url as string,
-    size: candidate.delta.size,
+    size: asset.size,
     sha512: value.sha512,
     base: { version: value.base.version, size: value.base.size, sha512: value.base.sha512 },
     signature: value.signature,

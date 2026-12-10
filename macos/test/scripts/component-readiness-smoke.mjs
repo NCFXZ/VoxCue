@@ -9,6 +9,7 @@ import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.
 import { offlineElectronEntry } from '../../../shared/test/scripts/offline-electron-entry.mjs';
 import { connectUiAccount, installUiAccount, closeUiApp } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { stageModelFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
+import { publicModelCache } from '../../../shared/scripts/public-model-cache.mjs';
 
 export async function checkComponentReadiness(application, page, { startMissing, stageComponent }) {
   const start = page.getByRole('button', { name: '开始面试', exact: true });
@@ -149,7 +150,7 @@ export async function checkComponentReadiness(application, page, { startMissing,
         assert.equal(
           requests.filter(
             (url) =>
-              url.startsWith('https://github.com/NCFXZ/VoxCue/releases/download/') &&
+              url.startsWith('https://github.com/NCPub/VoxCue-release/releases/download/') &&
               url.endsWith('/' + name),
           ).length,
           1,
@@ -213,7 +214,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const { packagesFor } = workspace.platformRequire(path.join(compiled, 'catalog.js'));
   const { componentLocation } = workspace.platformRequire(path.join(compiled, 'service.js'));
   const required = packagesFor(process.platform, process.arch).filter(pkg => !pkg.optional);
-  const cache = path.resolve(process.env.VOXCUE_TEST_COMPONENT_CACHE || path.join(workspace.platformRoot, '.cache/test-components'));
+  const cache = path.resolve(process.env.VOXCUE_TEST_COMPONENT_CACHE || publicModelCache('components'));
   for (const startMissing of [true, false]) {
     const root = path.join(testRoot, startMissing ? 'missing' : 'ready');
     const profile = path.join(root, 'profile');

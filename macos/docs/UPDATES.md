@@ -20,13 +20,28 @@ Mac 元数据保留 `edSignature` 与 `voxcueSignature`，每次缓存读取重�
 
 ## 网络增量与全量兜底
 
-从 1.3.3 起，Mac 下载器可复用 `userData/updates/archives` 中与运行版本对应的完整 ZIP。它先核对旧包的大小和 SHA512，再从所选发行源匿名获取 `VoxCue-<版本>-arm64.zip.delta.json`。清单的独立 Ed25519 签名将增量计划绑定至旧版版本、旧包摘要和目标 ZIP。完整 ZIP 的 v1 签名格式继续兼容旧客户端。
+Mac 1.5.5 使用公共发行仓仍列出的两个最新 Mac 正式版 [1.5.3](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3) 和 [1.3.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.3.6) 生成增量计划。`latest-mac.yml` 中的 `delta` 兼容字段及 `VoxCue-1.5.5-arm64.zip.delta.json` 对应 1.5.3。第二份计划通过 `olderDelta` 声明，文件名为 `VoxCue-1.5.5-arm64.zip.from-1.3.6.delta.json`。两份计划各自通过 Ed25519 签名绑定计划文件、旧版 ZIP 及目标 ZIP。完整 ZIP 继续使用 v1 签名。
+
+支持两份计划的更新器按当前运行版本选择计划，先核对 `userData/updates/archives` 中旧 ZIP 的大小和 SHA512，再从所选发行源获取匹配计划并直接组装目标版本。原版 1.5.3 支持兼容增量，有已认证的 1.5.3 ZIP 缓存时可使用。原版 1.3.6 仅识别兼容字段，其基线与 1.5.3 不同，直接下载签名全量 ZIP 升至 1.5.5。两个原版客户端均使用 GitHub `NCFXZ/VoxCue` 或 CNB 的发行入口。
 
 增量计划列出可从旧 ZIP 复制的相同字节区间，其余区间由同源 HTTP Range 请求取得。下载器校验每次响应的 206 状态、`Content-Range` 和长度。拼出的 ZIP 必须与目标的签名清单长度和 SHA512 完全一致，才进入原有缓存与 Sparkle 安装流程。旧包缺失或不匹配、计划未提供或认证失败、Range 失败及组装错误会改走已认证的全量下载。用户取消时停止传输并清理半成品。
 
+更新检查按出口 IP 选择首个发行源，中国大陆优先 CNB，其他地区优先 GitHub。选定版本后，清单失败时只向另一来源请求同一标签和文件名的清单。下载从通过签名认证的清单所在来源开始，保留该来源的增量和全量流程。若全量 ZIP 请求失败、传输异常或摘要不符，清理本次持有的半成品，进度归零，再从另一来源下载同一签名 ZIP，沿用已认证的文件名、大小和 SHA512。同次下载只换源一次，沿用原地区结果。本地缓存写入失败直接报错。
+
 当前运行版本的已验证 ZIP 保留作下一次更新的基线。由 DMG 首装且没有旧 ZIP 时，先用全量下载建立基线。已发布的 1.3.2 客户端仍用原有全量更新流程，增量能力随新版客户端生效。
 
-在 `macos/` 执行 `pnpm package:installer --delta-from=/绝对路径/旧版发行目录` 生成增量计划。该目录包含旧版原始 ZIP 和 `latest-mac.yml`，打包器使用已有固定公钥认证旧包。`node test/scripts/updates-differential-smoke.mjs` 验证真实 Electron 回环传输、两渠道选择、全量回退和取消。传入 `--base=/绝对路径/旧版.zip --target=/绝对路径/新版.zip` 时，两个 ZIP 的同目录各需保留正式 `latest-mac.yml`，新版目录还需原始 `.delta.json`。脚本用项目固定公钥认证清单及计划，核对签名绑定的基线和两份 ZIP 的摘要，再分别验证差量下载及 Range 失效后的整包回退。
+在 `macos/` 执行 `pnpm package:installer --delta-from=/绝对路径/上一版发行目录 --delta-from=/绝对路径/上上版发行目录`。每个目录提供该版原始签名 ZIP 和 `latest-mac.yml`。打包器使用固定公钥认证两个旧包，再按版本排序。镜像准备和索引验证会纳入清单声明的两份增量计划。
+
+`node test/scripts/updates-differential-smoke.mjs` 用两个合成签名基线验证真实 Electron 回环传输、双向换源、全量回退、两源均失败及取消。正式归档验收可以重复传入 `--base`，为两个基线分别执行同一组回环测试：
+
+```sh
+node test/scripts/updates-differential-smoke.mjs \
+  --base=/绝对路径/1.5.3/VoxCue-1.5.3-arm64.zip \
+  --base=/绝对路径/1.3.6/VoxCue-1.3.6-arm64.zip \
+  --target=/绝对路径/1.5.5/VoxCue-1.5.5-arm64.zip
+```
+
+每个 ZIP 同目录需保留正式 `latest-mac.yml`，目标目录还需相应的原始增量计划。脚本用项目固定公钥认证清单及计划并核对 ZIP 摘要，通过当前更新器验收两条增量路径。原版应用的清单兼容和资料保留在客机单独验收。
 
 ## 历史发行
 
@@ -76,14 +91,14 @@ corepack pnpm test:package
 
 - `VoxCue-<版本>-arm64.dmg`：首次安装。
 - `VoxCue-<版本>-arm64.zip`：完整应用更新包。
-- `VoxCue-<版本>-arm64.zip.delta.json` 在指定已验证旧包时生成，供新版下载器复用旧 ZIP。
+- `VoxCue-<版本>-arm64.zip.delta.json` 对应上一版并兼容旧客户端。`VoxCue-<版本>-arm64.zip.from-<旧版本>.delta.json` 对应第二个基线。
 - `latest-mac.yml` 包含版本、文件名、大小、SHA512、归档签名及可选的增量签名。
 
-当前更新与组件下载仓库为公开 NCFXZ/VoxCue。按用户当次授权向指定正式 Release 追加本平台资产，保留已发布的 Windows 和旧版本资产。先上传 DMG、ZIP 和已有的增量计划，再上传 `latest-mac.yml`。按[下载渠道](../../shared/docs/DOWNLOAD_CHANNELS.md)同步 CNB。两个平台按各自完整资产的最高正式数字版本选版。发行与源码推送按当前用户授权执行。打包脚本拒绝覆盖现有发行目录。
+当前更新与组件使用公开发行仓库 GitHub `NCPub/VoxCue-release` 和 CNB `voxcue-release/voxcue-release`。按用户当次授权向指定正式 Release 追加本平台资产，保留已发布的 Windows 和旧版本资产。先上传 DMG、ZIP 和已有的增量计划，再上传 `latest-mac.yml`。按[下载渠道](../../shared/docs/DOWNLOAD_CHANNELS.md)同步 CNB。两个平台按各自完整资产的最高正式数字版本选版。发行与源码推送按当前用户授权执行。打包脚本拒绝覆盖现有发行目录。
 
 ## 信任与隔离
 
-共享 Provider 只访问固定公开 NCFXZ/VoxCue 仓库、无令牌。打包的 voxcue-update.json 与运行时校验共用 releaseRepository，保持来源一致；模型和已有签名发行可按原字节复制到新仓，清单签名不绑定仓库地址。已安装旧包仍使用其原更新地址，旧仓保持，后续升级过渡按发行范围执行。Mac 清单签名认证 `voxcue-macos-update-v1`、版本、文件名、大小、SHA512、归档签名和最低系统版本的 JSON 数组；下载流有大小和时间限制，安装前重新核对文件。只有显式安装才创建短期随机 token 的 127.0.0.1 feed；Sparkle 再验归档签名并负责替换、重启，失败保留原应用。HTTPS/TLS 和 Gatekeeper 不做全局变更。
+共享 Provider 匿名访问固定 GitHub 和 CNB 发行源。包内 `voxcue-update.json` 与运行时校验共用 `releaseRepository`。两源镜像使用同一原始文件和签名；清单签名认证 `voxcue-macos-update-v1`、版本、文件名、大小、SHA512、归档签名和最低系统版本。下载流有大小和时间限制，安装前重新核对文件。只有显式安装才创建短期随机 token 的 127.0.0.1 feed；Sparkle 再验归档签名并负责替换、重启，失败保留原应用。
 
 共享 `test:updates` 覆盖界面、IPC、面试限制与保存握手，其外部更新器是夹具，不能单独作为原生安装证明。独立合成原生更新专项使用临时密钥和旧／新测试应用，不使用真实资料或发行私钥；`CFFIXED_USER_HOME` 不能保证 Sparkle／Launch Services／cfprefsd 的全部偏好都写入临时目录，严格隔离任务应放在可丢弃 guest 内执行。
 

@@ -26,7 +26,7 @@ import { requireGuestIsolation } from './guest-isolation.mjs';
 import { launchGuestAsar } from './guest-asar-host.mjs';
 import { productionFuses } from '../../scripts/production-runtime.mjs';
 import { numberedBuildReplicas } from '../../scripts/numbered-build-replicas.mjs';
-import { verifyWorkerModules } from '../../scripts/worker-asar.mjs';
+import { verifyBundledProviderRuntimes, verifyWorkerModules } from '../../scripts/worker-asar.mjs';
 if (!process.argv.includes('--static-only')) await requireGuestIsolation();
 const args = process.argv.slice(2);
 const upgradeVersions = upgradeBaselinesFor(args);
@@ -40,7 +40,61 @@ const version = JSON.parse(
 ).version;
 const release =
   process.env.VOXCUE_TEST_RELEASE_DIR || path.join(workspace.platformRoot, 'release', version);
-const zip = path.join(release, `VoxCue-${version}-arm64.zip`);
+const zipName = `VoxCue-${version}-arm64.zip`;
+const zip = path.join(release, zipName);
+const pinned = JSON.parse(
+  await readFile(path.join(workspace.platformRoot, 'update-public-key.json'), 'utf8'),
+);
+const { signedMacUpdate, publicUpdateKey } = require(
+  path.join(workspace.platformRoot, 'dist-electron/macos/electron/updates/manifest.js'),
+);
+const { macDeltaName, macOlderDeltaBaseline, releaseCandidates } = require(
+  path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/updates/releases.js'),
+);
+const deltaNames = (await readdir(release)).filter((name) =>
+  name === macDeltaName(zipName) || macOlderDeltaBaseline(zipName, name) !== undefined,
+);
+const assets = await Promise.all(['latest-mac.yml', zipName, ...deltaNames].map(async (name) => {
+  const info = await lstat(path.join(release, name));
+  assert.ok(info.isFile() && info.size > 0, `Invalid release asset ${name}`);
+  return { name, size: info.size, state: 'uploaded' };
+}));
+const [candidate] = releaseCandidates([{
+  tag_name: 'v' + version, published_at: new Date().toISOString(), draft: false, prerelease: false, assets,
+}], 'macos-arm64');
+assert.ok(candidate, 'Missing complete Mac update assets');
+const metadata = JSON.parse(await readFile(path.join(release, candidate.manifest), 'utf8'));
+const update = signedMacUpdate(metadata, candidate, pinned.publicKey);
+assert.equal(update.minimumSystemVersion, '14.2');
+const advertisedFile = metadata.files.find((file) => file.url === update.url);
+const unverifiedPlans = new Set(deltaNames);
+for (const field of ['delta', 'olderDelta']) {
+  if (advertisedFile[field] === undefined) continue;
+  const plan = update[field];
+  assert.ok(plan, `Missing or unauthenticated Mac update plan ${field}`);
+  const bytes = await readFile(path.join(release, plan.url));
+  assert.equal(bytes.length, plan.size, `Incorrect Mac update plan size for ${plan.url}`);
+  assert.equal(createHash('sha512').update(bytes).digest('base64'), plan.sha512,
+    `Incorrect Mac update plan checksum for ${plan.url}`);
+  unverifiedPlans.delete(plan.url);
+}
+assert.equal(unverifiedPlans.size, 0, `Unverified Mac update plans: ${[...unverifiedPlans].join(', ')}`);
+assert.equal(
+  verify(
+    null,
+    await readFile(zip),
+    publicUpdateKey(pinned.publicKey),
+    Buffer.from(update.edSignature, 'base64'),
+  ),
+  true,
+  'The final update archive must authenticate with the existing pinned public key',
+);
+const hash = createHash('sha512');
+for await (const chunk of createReadStream(zip)) hash.update(chunk);
+assert.equal(hash.digest('base64'), update.sha512);
+console.log(
+  `PASS: final ZIP and ${deltaNames.length} differential plan(s) match the pinned update signatures and SHA512.`,
+);
 const root = path.join(testRoot, 'installed');
 await mkdir(root);
 const run = (command, args) => {
@@ -84,42 +138,7 @@ assert.deepEqual(
   'Packaging must preserve the fixed credential helper bytes and Keychain identity',
 );
 const config = JSON.parse(await readFile(path.join(resources, 'voxcue-update.json'), 'utf8'));
-const pinned = JSON.parse(
-  await readFile(path.join(workspace.platformRoot, 'update-public-key.json'), 'utf8'),
-);
 assert.equal(config.publicKey, pinned.publicKey);
-const { signedMacUpdate, publicUpdateKey } = require(
-  path.join(workspace.platformRoot, 'dist-electron/macos/electron/updates/manifest.js'),
-);
-const metadata = JSON.parse(await readFile(path.join(release, 'latest-mac.yml'), 'utf8'));
-const update = signedMacUpdate(
-  metadata,
-  {
-    version,
-    manifest: 'latest-mac.yml',
-    tag: 'v' + version,
-    publishedAt: Date.now(),
-    binary: { name: path.basename(zip), size: metadata.files[0].size },
-  },
-  config.publicKey,
-);
-assert.equal(update.minimumSystemVersion, '14.2');
-assert.equal(
-  verify(
-    null,
-    await readFile(zip),
-    publicUpdateKey(pinned.publicKey),
-    Buffer.from(update.edSignature, 'base64'),
-  ),
-  true,
-  'The final update archive must authenticate with the existing pinned public key',
-);
-const hash = createHash('sha512');
-for await (const chunk of createReadStream(zip)) hash.update(chunk);
-assert.equal(hash.digest('base64'), update.sha512);
-console.log(
-  'PASS: final ZIP Ed25519 signature, signed update metadata and SHA512 match the pinned public key.',
-);
 assert.equal(
   run('/usr/libexec/PlistBuddy', [
     '-c',
@@ -240,18 +259,7 @@ assert.ok(entries.includes('/dist-electron/macos/electron/credentials.js'));
 assert.ok(!entries.some((file) => /node_modules\/onnxruntime-web(?:\/|$)/.test(file)));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/copilot/runtime.js'));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/chat/codexUsage.js'));
-assert.ok(entries.includes('/node_modules/@openai/codex/package.json'));
-assert.ok(
-  entries.includes(
-    '/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
-  ),
-);
-assert.ok(entries.includes('/node_modules/@github/copilot-sdk/dist/cjs/index.js'));
-assert.ok(
-  entries.includes(
-    '/node_modules/@github/copilot-sdk-darwin-arm64/prebuilds/darwin-arm64/copilot-runtime',
-  ),
-);
+await verifyBundledProviderRuntimes(archive);
 assert.ok(entries.some((file) => file.includes('/onnxruntime-node/')));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/knowledge/legacyDocWorker.js'));
 for (const name of ['word-extractor', 'chardet'])

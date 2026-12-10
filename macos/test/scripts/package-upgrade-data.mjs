@@ -25,7 +25,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 
 const targetVersion = workspace.platformRequire('./package.json').version;
-const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', targetVersion].includes(version);
+const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', '1.5.3', targetVersion].includes(version);
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
   if (result.error || result.status !== 0)
@@ -220,6 +220,37 @@ async function exerciseUpgradedShortcuts(app, main) {
 }
 const owner = email => email === 'synthetic@example.test' ? 'a0000000-0000-4000-8000-000000000001' : 'b0000000-0000-4000-8000-000000000002';
 const ownerHash = email => createHash('sha256').update('account:' + owner(email)).digest('hex');
+
+async function seedUpgradeRecording(profile, recordId) {
+  const backend = path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend');
+  const { RecordingLibrary } = workspace.platformRequire(path.join(backend, 'interview/recordings.js'));
+  const { InterviewRecording } = workspace.platformRequire(path.join(backend, 'speech/recording.js'));
+  const library = new RecordingLibrary(path.join(profile, 'interview-recordings-v1'));
+  const account = 'account:' + owner('synthetic@example.test');
+  const writer = new InterviewRecording(library.prepare(account, recordId, false), 1700000000000);
+  writer.append('system', new Float32Array(8000).fill(0.02), 16000, writer.startedAt);
+  await writer.close(writer.startedAt + 500);
+  const clips = await library.list(account, recordId);
+  assert.equal(clips.length, 1);
+  const { id, file, startedAt, durationMs } = clips[0];
+  assert.equal(file, writer.file);
+  assert.equal(durationMs, 500);
+  return { recordId, id, startedAt, durationMs, file, bytes: await readFile(file) };
+}
+
+async function checkUpgradeRecording(page, recording) {
+  if (!recording) return;
+  const { recordId, id, startedAt, durationMs, file, bytes } = recording;
+  const clips = await page.evaluate(async recordId => {
+    const recordings = await window.desktop.recordings({ op: 'list', recordId });
+    return recordings.map(({ id, startedAt, durationMs, url }) => ({
+      id, startedAt, durationMs, playable: url?.startsWith('voxcue-recording://local/') ?? false,
+    }));
+  }, recordId);
+  assert.deepEqual(clips, [{ id, startedAt, durationMs, playable: true }]);
+  assert.deepEqual(await readFile(file), bytes);
+}
+
 async function switchAccount(app, current, email) {
   const login = await returnToUiLogin(app, current, '退出登录');
   await accountPartition(app, login, 'persist:voxcue-login');
@@ -267,8 +298,8 @@ export async function verifyPreviousVersionData({
 }) {
   await requireGuestIsolation();
   const currentProfile = usesCurrentProfile(fromVersion);
-  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1'].includes(fromVersion);
-  const hasPendingAttachments = ['1.3.6', '1.5.1'].includes(fromVersion);
+  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1', '1.5.3'].includes(fromVersion);
+  const hasPendingAttachments = ['1.3.6', '1.5.1', '1.5.3'].includes(fromVersion);
   const previousZip = await verifiedUpgradeArchive(fromVersion);
   const original = `upgrademacoriginal ${fromVersion} original: 中文与 English remain byte-for-byte intact.\n`;
   const baseName = `${fromVersion} 覆盖升级资料`;
@@ -323,6 +354,7 @@ export async function verifyPreviousVersionData({
   };
   let app;
   let offerCheckedAt;
+  let recording;
   async function checkCachedOffer(page, version) {
     if (offerCheckedAt === undefined) return;
     // The renderer can mount before the native window is shown and starts its update check.
@@ -376,6 +408,7 @@ export async function verifyPreviousVersionData({
     const reopened = await launch(version);
     await checkCachedOffer(reopened, version);
     assert.deepEqual(await snapshot(reopened, version), before);
+    await checkUpgradeRecording(reopened, recording);
     for (const doc of before.documents) assert.equal(await checkIndex(reopened, doc, version), revisions[doc.id]);
     if (fromVersion === '1.2.3' && version === targetVersion) await exerciseUpgradedShortcuts(app, reopened);
     await closeUiApp(app);
@@ -491,8 +524,14 @@ export async function verifyPreviousVersionData({
     await settings.getByRole('button', { name: '语言', exact: true }).click();
     await settings.getByRole('menuitemradio', { name: '简体中文', exact: true }).click();
     await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-    const record = { id: 'upgrade-interview-a', title: 'Synthetic owner A interview', startedAt: 1,
+    const record = { id: fromVersion === '1.5.3' ? 'e0000000-0000-4000-8000-000000000001' : 'upgrade-interview-a',
+      title: 'Synthetic owner A interview', startedAt: 1,
       endedAt: 2, status: 'ended', transcripts: [], answers: [], mock: false };
+    if (fromVersion === '1.5.3') {
+      recording = await seedUpgradeRecording(profile, record.id);
+      record.startedAt = recording.startedAt;
+      record.endedAt = recording.startedAt + recording.durationMs;
+    }
     if (currentProfile) {
       await evaluateHistory(old, record => fixtureHistory.replace([record]), record);
     } else {
@@ -515,6 +554,7 @@ export async function verifyPreviousVersionData({
     assert.equal(before.documents.length, 1);
     assert.equal(Buffer.from(before.documents[0].bytes).toString(), original);
     assert.deepEqual(before.records, [record]);
+    await checkUpgradeRecording(old, recording);
     assert.equal(before.bindings['toggle-window'], 'Control+Alt+K');
     assert.equal(before.bindings['toggle-shortcut-help'], currentProfile ? 'Control+Alt+J' : undefined);
     assert.equal(Object.keys(before.bindings).length, currentProfile ? 10 : 9);
@@ -531,7 +571,12 @@ export async function verifyPreviousVersionData({
       assert.equal(await realpath(manifestFile), manifestFile);
       const metadata = JSON.parse(await readFile(manifestFile, 'utf8'));
       assert.equal(metadata.version, targetVersion);
-      offerCheckedAt = await app.evaluate(async ({ app }, { metadata, binary }) => {
+      const plans = {};
+      for (const field of ['delta', 'olderDelta']) {
+        const plan = update[field];
+        if (plan) plans[field] = { name: plan.url, size: plan.size };
+      }
+      const offer = await app.evaluate(async ({ app }, { metadata, binary, plans }) => {
         const path = process.getBuiltinModule('path');
         const load = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json');
         const { UpdateCache, platformUpdateInfo, validatePlatformUpdate } =
@@ -545,14 +590,32 @@ export async function verifyPreviousVersionData({
           return { ...info, files: [{ ...selected, voxcueSignature: raw.voxcueSignature }] };
         };
         const candidate = { version: metadata.version, manifest: 'latest-mac.yml',
-          tag: 'v' + metadata.version, publishedAt: Date.now(), binary };
+          tag: 'v' + metadata.version, publishedAt: Date.now(), binary, ...plans };
         const info = platformUpdateInfo(candidate, metadata);
         const selected = normalize({ ...info, files: metadata.files }, 'macos-arm64');
         const cache = new UpdateCache(path.join(app.getPath('userData'), 'updates'), 'macos-arm64', normalize);
         await cache.latest(true, async () => selected);
-        return cache.lastCheckedAt();
-      }, { metadata, binary: { name: path.basename(zip), size: update.size } });
+        const file = selected.files[0];
+        return {
+          checkedAt: cache.lastCheckedAt(), archiveSha512: file.sha512,
+          deltaBase: file.delta?.base.version ?? null, olderDeltaBase: file.olderDelta?.base.version ?? null,
+          matchesInstalledDelta: file.delta?.base.version === app.getVersion(),
+        };
+      }, { metadata, binary: { name: path.basename(zip), size: update.size }, plans });
+      offerCheckedAt = offer.checkedAt;
       assert.ok(Number.isSafeInteger(offerCheckedAt));
+      assert.equal(offer.archiveSha512, update.sha512);
+      if (targetVersion === '1.5.5' && ['1.5.3', '1.3.6'].includes(fromVersion)) {
+        assert.equal(update.delta?.base.version, '1.5.3', 'The compatibility plan must target 1.5.3');
+        assert.equal(update.olderDelta?.base.version, '1.3.6', 'The second plan must target 1.3.6');
+        assert.equal(offer.deltaBase, '1.5.3', 'The original client must authenticate the compatibility plan');
+        assert.equal(offer.olderDeltaBase, null, 'The original client should only recognize the legacy plan');
+        assert.equal(offer.matchesInstalledDelta, fromVersion === '1.5.3',
+          'The original client may use a plan only for its own installed version');
+        console.log(`PASS: archived ${fromVersion} updater authenticated the full ZIP and ${
+          offer.matchesInstalledDelta ? 'matched its legacy differential plan' : 'had no matching legacy differential plan'
+        }.`);
+      }
     }
     await closeUiApp(app);
     app = undefined;
@@ -582,6 +645,7 @@ export async function verifyPreviousVersionData({
     await current.getByRole('button', { name: '面试记录', exact: true }).click();
     await current.getByText(record.title, { exact: true }).waitFor();
     assert.deepEqual(await snapshot(current), migrated);
+    await checkUpgradeRecording(current, recording);
     await accountPartition(app, current, 'persist:voxcue-user-' + ownerHash('synthetic@example.test'));
     assert.deepEqual(JSON.parse(await readFile(assignmentFile, 'utf8')), expectedAssignment);
     assert.equal(await current.evaluate(() => document.documentElement.classList.contains('dark')), true);
@@ -624,6 +688,8 @@ export async function verifyPreviousVersionData({
     await closeUiApp(app);
     app = undefined;
     await verifyNormalStart(targetVersion, after, revisions);
+    if (recording)
+      console.log('PASS: the original recording stayed playable and its WAV bytes survived archive replacement and restart.');
     console.log(`PASS: signed ${fromVersion} → ${targetVersion} archive replacement, profile ownership, original bytes, history, custom shortcuts, retained or rebuilt indexes and new imports across restart. The ordinary product startup and archived application inspection run separately in the guest.`);
 
   } finally {

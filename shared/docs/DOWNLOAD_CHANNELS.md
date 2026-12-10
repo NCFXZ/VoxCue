@@ -1,18 +1,33 @@
-# 下载分流与 CNB 发行
+# 下载仓库、分流与镜像发行
 
-客户端更新和本地组件共用 `shared/electron/backend/downloads.ts`。每次远程检查／实际组件下载前，使用匿名 HTTPS 查询网络出口的国家代码：`loc=CN` 选择 CNB，其余地区选择 GitHub。使用 Cloudflare 中国站的公开 trace，仅提取国家代码；不使用 `colo` 节点位置，不记录、持久化或向 Renderer 传递 IP。三秒内无法确定地区时沿用 GitHub，用户取消仍立即终止。组件已在本机就绪时不查询地区。
+## 公开下载仓库
 
-- GitHub：`https://github.com/NCPub/VoxCue-release/releases/download/<tag>/<filename>`。
-- CNB：`https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/<tag>/<filename>`。
-- 大陆公开版本索引：`https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json`。
+Windows 与 macOS 的本地组件和客户端更新包共用以下两个仓库。组件附件使用 `models-v1.0.0` 标签，客户端更新附件使用正式发行标签，如 `v1.5.5`。
 
-CNB 文件直链和 raw 索引允许匿名读取，客户端不使用要求登录的 CNB 版本列表 API。索引只提供选版元数据，不能替换客户端内的固定仓库、平台文件名、摘要和签名校验。大陆优先使用 CNB 索引、清单和附件，其他地区优先使用 GitHub API 分页和对应附件。首次请求失败后直接尝试另一来源，同次操作不重新检测 IP。已选版本的清单只从另一来源查找同一标签，持久更新缓存记录成功取得清单的来源。
+| 渠道 | 仓库 | 发行附件地址 |
+| --- | --- | --- |
+| GitHub | `NCPub/VoxCue-release` | `https://github.com/NCPub/VoxCue-release/releases/download/<tag>/<filename>` |
+| CNB | `voxcue-release/voxcue-release` | `https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/<tag>/<filename>` |
 
-Windows 继续运行原有 NsisUpdater。缺少旧安装包、缺少新旧 blockmap、Range 请求失败或差分组装摘要不符时，由原生更新器改为从当前来源下载全量安装包。当前来源仍无法下载时，换源重试同一版本、文件名和签名摘要。完整包仍核验 SHA512、固定 Ed25519 清单签名及安装包签名，安装前重新认证。Microsoft Store 版由商店管理应用更新。
+- GitHub 更新检查使用分页的 `https://api.github.com/repos/NCPub/VoxCue-release/releases`。
+- CNB 更新检查使用公开索引 `https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json`。
 
-本地组件在当前文件下载失败时，换源重试当前文件，保留已通过校验的分卷。取消立即停止。界面继续使用现有的下载、校验和错误状态。
+版本索引、清单和附件均使用匿名请求。客户端内置仓库地址、平台文件名规则和验签公钥，索引只提供选版元数据。
 
-Mac 已接入共用的选版和清单换源。现有 Mac 下载器使用签名增量计划复用旧 ZIP，失败时从该来源下载签名全量 ZIP。跨源 ZIP 下载重试及 Mac 本机验收在 macOS 侧接续。[Mac 更新设计](../../macos/docs/UPDATES.md#网络增量与全量兜底)
+## 选源与本地组件下载
+
+实际需要下载组件或联网检查更新时，客户端通过 Cloudflare 中国站的公开 trace 查询网络出口国家代码。`loc=CN` 优先 CNB，港澳台和其他地区优先 GitHub。三秒内无法确定地区时选 GitHub。同次操作换源沿用该次判断，查询结果只用于选源。
+
+组件目录固定每个归档的标签、文件名、大小和 SHA256。两端共用 `VoxCue-Models-Speech-1.0.0.zip`、`VoxCue-Models-RAG-1.0.0.zip`、`VoxCue-Qwen-ASR-1.0.0.zip` 和 `VoxCue-Qwen-Aligner-Q8_0-1.0.0.zip`。Windows 的 Qwen 组件另有 `VoxCue-Qwen-Windows-x64-Runtime-1.0.1.zip`，macOS 的签名运行时随应用提供。
+
+已就绪的组件直接复用本地文件。下载请求失败、超时、中断、大小或归档摘要异常时，只从备用源重下当前归档。同一次操作保留已校验的分卷，后续分卷优先使用上次成功的来源。解包后逐文件校验，再完成安装。取消立即停止，磁盘写入或解包失败直接报错。
+
+## 客户端更新下载
+
+联网检查从首选源挑选本平台资产完整的最高正式版本。选版失败时再读备用索引，已选定版本的清单读取、解析或验签失败时，只向另一来源请求同一标签和文件名的清单。下载沿用通过认证的清单来源。普通检查复用小时级缓存，强制检查重新联网。
+
+- **macOS arm64** 使用 `latest-mac.yml`、`VoxCue-<版本>-arm64.zip` 和清单声明的最多两份签名差分计划。客户端按运行版本和旧 ZIP 校验结果选择计划。上一版保留旧客户端读取的 `.zip.delta.json`。计划不可用或差分失败时从同源下载全量 ZIP。全量传输或摘要校验失败后，换源重下同一 ZIP。安装前重新校验 SHA512，Sparkle 再验归档签名。DMG 用于手动安装。[Mac 更新设计](../../macos/docs/UPDATES.md#网络增量与全量兜底)
+- **Windows x64 安装版** 使用 `latest.yml`、`VoxCue-Setup-<版本>-x64.exe` 和 `.exe.blockmap`。NsisUpdater 优先尝试可用的差分，缺旧安装包、blockmap 不可用、Range 请求失败或组装摘要不符时改为同源全量安装包。全量传输仍失败时换源重试同一 EXE，备用源有合适的差分条件时仍可尝试差分。安装前重新验证 Ed25519 清单签名及清单绑定的文件大小和 SHA512。**Microsoft Store 版**通过商店更新应用，本地组件沿用上述公开仓库。
 
 ## 发布顺序
 
@@ -22,7 +37,7 @@ Mac 已接入共用的选版和清单换源。现有 Mac 下载器使用签名�
 2. 在 CNB 创建相同 tag 的发行条目。运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --tag=v1.3.3`，将输出的临时 `.cnb.yml` 上传到 CNB 仓库 main。追加单个平台时传 `--platform=macos-arm64` 或 `--platform=windows-x64`。该配置让 CNB 官方 Node 容器从 GitHub 复制公开资产，逐文件校验大小和 SHA256／SHA512，然后通过官方 attachments 插件上传到本仓库的对应发行。仅使用 CNB 自带的临时构建身份，不建立个人令牌或把凭据放入配置。
 3. 本地组件有新增或改变时，同步运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --components`。工具从现用组件目录读取 Windows／Mac 需要的归档和分卷、版本与固定摘要，去重后生成同样的临时复制配置。必须先创建对应组件 tag。当前组件统一位于 `models-v1.0.0`；以后目录跨多个 tag 时工具明确停止，应分别发布，不能把资产放错 tag。
 4. 复制构建成功后移除临时 `.cnb.yml`，避免后续索引或说明提交重复搬运大文件。保留对应原始文件和模型许可证。
-5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。工具读取现有公开索引，核对两边的清单、镜像完整包的大小和 SHA512，以及 Windows blockmap 或 Mac 增量计划。Windows blockmap 还须符合 GitHub 公布的大小与可用摘要。历史索引读取失败、同标签既有附件缺失或大小改变时，脚本报错退出。复核完成后生成合并的 `releases.json`，保留原发布时间、其他平台和历史版本。
+5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。工具读取现有公开索引，核对两边的清单、镜像完整包的大小和 SHA512，以及 Windows blockmap 或 Mac 增量计划。Windows blockmap 还须符合 GitHub 公布的大小与可用摘要，Mac DMG 须匹配 GitHub 公布的大小和 SHA256。在 Mac 执行时，以客户端固定公钥认证 Mac 更新清单及声明的全部增量计划。历史索引读取失败、同标签既有附件缺失或大小改变时，脚本报错退出。复核完成后生成合并的 `releases.json`，保留原发布时间、其他平台和历史版本。
 6. 资产就绪后将生成的 `releases.json` 更新到 CNB main，匿名读回验证。Windows 依赖旧版 blockmap 和旧安装包缓存，Mac 依赖与增量计划匹配的旧 ZIP 缓存。基线缺失时客户端走全量下载。
 7. Windows 提交 Microsoft Store。区分“已上传”“已提交认证”和“已正式上架”，不将待认证状态写成发布完成。Mac 不执行微软商店步骤。
 
@@ -44,4 +59,4 @@ CNB main 仅保留 README、公开索引和必要发布配置；不复制 VoxCue
 - `components.test.ts`：CNB 组件下载保留归档／解包内容摘要与现有安全缓存行为。
 - Windows `test/scripts/updates-differential-smoke.mjs`：生产分流和更新适配器、真实 NsisUpdater；海外增量与大陆增量／全量故障矩阵。用两份已签名发行目录作为只读输入，不安装。
 - 公网验收用 `--mirror-base` 指定 GitHub 下载目录 `https://github.com/NCPub/VoxCue-release/releases/download/`，或 CNB 下载目录 `https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/`。保留旧图的版本用 `--mirror-case=incremental` 验证真实 Range 增量。已撤下旧图的版本用 `--mirror-case=missing-old-blockmap` 验证上游实际返回 404、一次全量下载及最终签名摘要。两种用例都需要本地保留的原版安装包和清单、blockmap。
-- Mac `test/scripts/updates-differential-smoke.mjs` 从两个发行源到本机回环服务验证增量请求、全量回退与取消。可传入实际旧、新 arm64 ZIP 核对传输字节和新版归档摘要。
+- Mac `test/scripts/updates-differential-smoke.mjs` 通过本机回环服务验证两个发行源的增量请求、全量回退、双向换源与取消。可传入实际旧、新 arm64 ZIP 核对传输字节和新版归档摘要。

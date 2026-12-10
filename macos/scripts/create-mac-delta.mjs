@@ -65,24 +65,45 @@ export async function macDeltaPlan(baseArchive, targetArchive) {
   return bytes;
 }
 
-export async function createMacDelta(baseDirectory, targetArchive, target, key, publicKey) {
+async function authenticateBaseline(baseDirectory, targetVersion, publicKey) {
   const metadata = yaml.load(await readFile(path.join(baseDirectory, 'latest-mac.yml'), 'utf8'));
   const version = metadata?.version;
-  if (typeof version !== 'string' || compareVersions(version, target.version) >= 0)
+  if (typeof version !== 'string' || compareVersions(version, targetVersion) >= 0)
     throw Error('The Mac differential baseline must be an earlier stable release');
   const name = `VoxCue-${version}-arm64.zip`;
-  const baseline = path.join(baseDirectory, name);
-  const size = (await stat(baseline)).size;
+  const archive = path.join(baseDirectory, name);
+  const size = (await stat(archive)).size;
   if (size > macArchiveByteLimit) throw Error('Mac differential baseline is too large');
   const old = signedMacUpdate(metadata, { version, manifest: 'latest-mac.yml', binary: { name, size } }, publicKey);
-  await verifyDownload(baseline, old);
-  const plan = await macDeltaPlan(baseline, targetArchive);
-  const delta = {
-    url: macDeltaName(target.url),
-    size: plan.length,
-    sha512: createHash('sha512').update(plan).digest('base64'),
-    base: { version, size, sha512: old.sha512 },
-  };
-  await writeFile(path.join(path.dirname(targetArchive), delta.url), plan, { flag: 'wx' });
-  return { ...delta, signature: sign(null, macDeltaPayload(target, delta), key).toString('base64') };
+  await verifyDownload(archive, old);
+  return { archive, base: { version, size, sha512: old.sha512 } };
+}
+
+export async function createMacDeltas(baseDirectories, targetArchive, target, key, publicKey) {
+  if (baseDirectories.length > 2) throw Error('Specify up to two signed Mac release directories');
+  const baselines = await Promise.all(baseDirectories.map((directory) =>
+    authenticateBaseline(directory, target.version, publicKey),
+  ));
+  baselines.sort((a, b) => compareVersions(b.base.version, a.base.version));
+  if (baselines.length === 2 && compareVersions(baselines[0].base.version, baselines[1].base.version) === 0)
+    throw Error('Mac differential baselines must have distinct versions');
+
+  const plans = [];
+  for (const [index, { archive, base }] of baselines.entries()) {
+    const bytes = await macDeltaPlan(archive, targetArchive);
+    const descriptor = {
+      url: macDeltaName(target.url, index === 0 ? undefined : base.version),
+      size: bytes.length,
+      sha512: createHash('sha512').update(bytes).digest('base64'),
+      base,
+    };
+    const signature = sign(null, macDeltaPayload(target, descriptor), key).toString('base64');
+    plans.push({ bytes, descriptor: { ...descriptor, signature }, field: index === 0 ? 'delta' : 'olderDelta' });
+  }
+  const metadata = {};
+  for (const { bytes, descriptor, field } of plans) {
+    await writeFile(path.join(path.dirname(targetArchive), descriptor.url), bytes, { flag: 'wx' });
+    metadata[field] = descriptor;
+  }
+  return metadata;
 }

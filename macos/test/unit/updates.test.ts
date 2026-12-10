@@ -9,10 +9,11 @@ vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
 });
-import { signedMacUpdate, macUpdatePayload } from '../../electron/updates/manifest';
+import { macDeltaPayload, signedMacUpdate, macUpdatePayload } from '../../electron/updates/manifest';
 import { downloadArchive, verifyDownload } from '../../electron/updates/download';
 import { installFeed } from '../../electron/updates/install-feed';
-import type { ReleaseCandidate } from '../../../shared/electron/backend/updates/releases';
+import { platformUpdateInfo, validatePlatformUpdate } from '../../../shared/electron/backend/updates/cache';
+import { macDeltaName, releaseCandidates, type ReleaseCandidate } from '../../../shared/electron/backend/updates/releases';
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -51,7 +52,7 @@ function fixture() {
       },
     ],
   };
-  return { key, bytes, candidate, update, metadata };
+  return { key, privateKey, bytes, candidate, update, metadata };
 }
 it('accepts the pinned Ed25519 manifest and authenticates every installation field', () => {
   const f = fixture();
@@ -74,6 +75,54 @@ it('accepts the pinned Ed25519 manifest and authenticates every installation fie
   expect(() =>
     signedMacUpdate(f.metadata, { ...f.candidate, manifest: 'latest.yml' }, f.key),
   ).toThrow();
+});
+it('retains two independently signed plans in the Mac release cache', () => {
+  const f = fixture();
+  const plan = (version: string, url: string) => {
+    const value = {
+      url,
+      size: 16,
+      sha512: f.update.sha512,
+      base: { version, size: f.bytes.length, sha512: f.update.sha512 },
+    };
+    return { ...value, signature: sign(null, macDeltaPayload(f.update, value), f.privateKey).toString('base64') };
+  };
+  const delta = plan('0.2.1', macDeltaName(f.update.url));
+  const olderDelta = plan('0.2.0', macDeltaName(f.update.url, '0.2.0'));
+  const file = { ...f.metadata.files[0], delta, olderDelta };
+  const metadata = { ...f.metadata, files: [file] };
+  const [candidate] = releaseCandidates([{
+    draft: false,
+    prerelease: false,
+    tag_name: f.candidate.tag,
+    published_at: new Date(f.candidate.publishedAt).toISOString(),
+    assets: [
+      { name: f.candidate.manifest, size: 350, state: 'uploaded' },
+      ...[f.update, delta, olderDelta].map(({ url, size }) => ({ name: url, size, state: 'uploaded' })),
+    ],
+  }], 'macos-arm64');
+  const cached = { ...platformUpdateInfo(candidate, metadata), files: [file] };
+  const validated = validatePlatformUpdate(cached, 'macos-arm64');
+  expect(signedMacUpdate(cached, validated.selectedRelease, f.key)).toEqual({ ...f.update, delta, olderDelta });
+
+  const invalidCachedCandidate = {
+    ...cached,
+    selectedRelease: { ...candidate, olderDelta: candidate.binary },
+  };
+  expect(signedMacUpdate(cached, validatePlatformUpdate(invalidCachedCandidate, 'macos-arm64').selectedRelease, f.key))
+    .toEqual({ ...f.update, delta });
+  for (const field of ['delta', 'olderDelta'] as const) {
+    const other = field === 'delta' ? 'olderDelta' : 'delta';
+    const fields = [
+      { signature: file[other].signature },
+      { url: file[other].url },
+      { size: file[field].size + 1 },
+    ];
+    for (const changes of fields) {
+      const damaged = { ...metadata, files: [{ ...file, [field]: { ...file[field], ...changes } }] };
+      expect(signedMacUpdate(damaged, validated.selectedRelease, f.key)).toEqual({ ...f.update, [other]: file[other] });
+    }
+  }
 });
 it('streams a verified download, reports progress, keeps cache private and catches local tampering', async () => {
   const f = fixture(),

@@ -1,11 +1,18 @@
 # VoxCue 当前进度
 
+## macOS 1.5.5 接续
+
+- 以 Mac `v1.5.3` 和 `windows-v1.5.5` 为对照，按[Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)对齐功能。Mac 清单和冻结锁同步至 1.5.5，固定 Codex 0.175.0、Copilot SDK 2.0.11 与 Electron 45.5.0。Mac ASAR 把 arm64 运行时及其原厂签名的辅助代码解包至物理目录，Darwin 开发夹具隔离正式凭据进程。
+- Mac 更新按当前版本选择签名增量计划。本次只使用公开下载仓仍提供正式 macOS 资产的最近两个版本 1.5.3 和 1.3.6。保留 1.5.3 客户端识别的兼容字段及文件名，1.3.6 原版客户端使用签名全量包。两份计划均纳入 GitHub／CNB 镜像准备和索引校验。已取得签名清单时，下载顺序为所选源的可用差分、同源全量、备用源同一全量 ZIP。[更新设计](macos/docs/UPDATES.md)
+- 组件回归使用用户级公开模型缓存，模型及检索参数沿用现有固定目录。接续入口为本平台 `check:workspace`、`check:architecture`、`typecheck`、`build:app-inputs` 和单测（排除 `rag-accuracy.test.ts`）。
+- 沿用已恢复的本地签名身份及冻结 v11 凭据助手，签名候选包括 DMG、更新 ZIP、清单和两份增量计划。隔离客机已完成正式包运行时、凭据和两条公开旧版升级验收。本机原生与界面回归收尾后，向 GitHub 和 CNB 发布同一组签名资产。Qwen 本机构建使用 `~/.local/opt` 下的 CMake 3.31.6、Python 3.12.14 和 `~/.local/share/VoxCue/build-sources` 内的固定 speech.cpp／ggml 源码。[Mac 客机验收](macos/docs/TEST_GUEST.md)
+
 ## Windows 1.5.5
 
 - Windows `1.5.5` 与商店 `2.5.5.0` 以 `windows-v1.5.3` 为升级基线。已更新应用内 Codex 0.175.0、Copilot SDK 2.0.11 和构建期 `tar`。RAG 仅做功能回归，保留现用模型与检索参数。验收入口为 Windows 共享／原生矩阵、签名更新专项、安装及商店验包。
 - Windows 已完成正式打包、签名更新验证和客机安装／升级主流程。原生设置关闭、登录操作等五档 Windows DPI 复测需要可用的解锁控制台。[中英文更新日志](shared/docs/1.5.5_UPDATE.md) · [Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)
 - Windows 源码标签 `windows-v1.5.5` 与发行标签 `v1.5.5` 均指向 `d22e036`。两仓发布同一组 EXE、blockmap 和 Ed25519 签名清单。[源码标签](https://github.com/NCFXZ/VoxCue/tree/windows-v1.5.5) · [源码仓发行](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.5) · [公开下载](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5)
-- Microsoft Store x64 `2.5.5.0` 已提交认证（第 18 次提交）。CNB 服务端镜像配置已准备，待有写权限的 CNB 会话创建发行并启动同步。镜像校验通过后再更新大陆公开索引。[商店提交](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/submissions/1152921505702659096) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases)
+- Microsoft Store x64 `2.5.5.0` 已提交认证（第 18 次提交）。CNB 的 `v1.5.5` 公开索引已列出 Windows x64 安装包、blockmap 和签名清单。[商店提交](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/submissions/1152921505702659096) · [CNB 公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)
 
 ## 1.5.3 范围与基线
 
@@ -17,15 +24,13 @@
 ## 本轮实现与验证入口
 
 - GitHub 正式更新和本地组件使用 `NCPub/VoxCue-release`。CNB 继续使用原附件与公开索引。组件与更新检查先按出口 IP 选择来源，失败后同次操作尝试另一来源。Windows 更新下载保留原生差分与全量兜底，仍失败时换源下载同一签名资产。「关于与更新」显示更新日志、问题反馈和公开第三方许可。[渠道流程](shared/docs/DOWNLOAD_CHANNELS.md) · [更新回归](shared/test/unit/update-cache.test.ts) · [组件回归](shared/test/unit/components.test.ts) · [第三方许可](https://github.com/NCPub/VoxCue-release/blob/main/THIRD_PARTY_NOTICES.md)
-- macOS 接续在本机为 ZIP／增量下载接入换源，更新 Mac 专属文档及回环夹具中的旧 GitHub 地址，并复核 Sparkle 验签、分卷、取消及原生交付。共享选版、清单和组件换源已接入。
-
-- 清理共享层无消费者的旧模型标签函数、统计传输类型及重复图标导出，移除失效的 `macos/VoxCue 2.app` 链接和无消费者的 Finder 元数据。现用缓存、开发工具、签名材料与恢复基线保留；Mac 依赖按现有冻结锁离线补齐缺失包，不变更版本或清单。接续核对使用 `pnpm --dir macos typecheck`、`check:architecture`、`check:workspace` 和 `build:shared`。
+- 清理共享层无消费者的旧模型标签函数、统计传输类型及重复图标导出，移除失效的 `macos/VoxCue 2.app` 链接和无消费者的 Finder 元数据。
 
 - UI 规范完整迁至 [shared/docs/UI_GUIDELINES.md](shared/docs/UI_GUIDELINES.md)，`AGENTS.md` 原节保留必读入口；后续 UI 规则集中维护该文件。
 
-- pnpm store/元数据与 Electron 下载归档使用官方当前用户缓存，跨项目复用。公开模型缓存位于 Windows `%LOCALAPPDATA%/VoxCue/Cache/public-models`、Mac `~/Library/Caches/VoxCue/public-models`；组件目录沿用版本与整包 SHA256，原始模型文件按固定文件 SHA256 存储，复用前校验。Windows 原公共缓存已校验导入，冻结依赖切换到用户级 store；已核对路径、共享副本、消费者和占用并移除停用的 `windows/.pnpm-store`、`windows/.cache/pnpm`、`windows/.cache/electron` 和 `windows/.cache/test-components`。`node_modules`、原生输出、开发模型与测试执行副本保持独立；electron-builder、VC 运行库辅助缓存及公开音频保持原位。验证入口为 `pnpm install --offline --frozen-lockfile --yes`、[跨项目文件复用](shared/test/unit/public-model-cache.test.ts)、[模型隔离与校验](shared/test/unit/verify-model-cache.test.ts)及 [Silero 离线准备](windows/test/unit/silero-startup.test.ts)。Mac 待办：调整其专属旧模型缓存入口并校验导入旧模型缓存。
+- pnpm store/元数据与 Electron 下载归档使用官方当前用户缓存，跨项目复用。公开模型缓存位于 Windows `%LOCALAPPDATA%/VoxCue/Cache/public-models`、Mac `~/Library/Caches/VoxCue/public-models`；组件目录沿用版本与整包 SHA256，原始模型文件按固定文件 SHA256 存储，复用前校验。Windows 原公共缓存已校验导入，冻结依赖切换到用户级 store；已核对路径、共享副本、消费者和占用并移除停用的 `windows/.pnpm-store`、`windows/.cache/pnpm`、`windows/.cache/electron` 和 `windows/.cache/test-components`。`node_modules`、原生输出、开发模型与测试执行副本保持独立；electron-builder、VC 运行库辅助缓存及公开音频保持原位。验证入口为 `pnpm install --offline --frozen-lockfile --yes`、[跨项目文件复用](shared/test/unit/public-model-cache.test.ts)、[模型隔离与校验](shared/test/unit/verify-model-cache.test.ts)及 [Silero 离线准备](windows/test/unit/silero-startup.test.ts)。若其他 Mac 仍持有项目旧模型缓存，按固定摘要检查后再迁移。
 
-- Mac 的已有 Node/npm、Corepack/pnpm 现由用户级 nvm 管理；根 `.nvmrc` 固定 Node 24.23.0，npm 11.21.3、Corepack 0.36.0、pnpm 12.25.1 及平台内冻结依赖保持原版本。包管理和 Electron 下载缓存采用官方用户目录，生产依赖在临时目录离线装配。旧项目工具入口、无消费者的旧 SDK/归档及清单外编号副本已清理。本轮复核根、shared 和 Mac 的旧项目 store、pnpm/Electron 下载缓存及旧工具下载目录均已不存在；同步 `macos/.npmrc`，移除残留 `store-dir`，沿用用户级 store。`macos/.cache/test-components` 尚未迁移，仍由组件就绪和显式指定缓存的语音专项消费；连同公开音频、Clang、Node-API 头文件、DMG 辅助包、Sparkle 和图标修订缓存保留，模型迁移另行接续。原生构建输出、私有运行时与签名身份保持。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [原生绑定回归](macos/test/scripts/native-build-smoke.mjs) · [安装包静态核对](macos/test/scripts/package-smoke.mjs)
+- Mac Node/npm、Corepack/pnpm 由用户级 nvm 管理。根 `.nvmrc` 固定 Node 24.23.0，匹配 npm 11.21.3、Corepack 0.36.0 和 pnpm 12.25.1。生产依赖在临时目录使用用户级缓存离线装配。Mac 组件就绪夹具默认使用用户级模型缓存，语音专项可以显式指定缓存。公开音频、Clang、Node-API 头文件、DMG 辅助包、Sparkle 和图标修订缓存沿用本平台入口。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [原生绑定回归](macos/test/scripts/native-build-smoke.mjs) · [安装包静态核对](macos/test/scripts/package-smoke.mjs)
 
 - Mac Rust/Cargo 沿用 1.94.0，由当前用户 rustup 管理，命令入口为 `~/.cargo/bin`，工具链为 `~/.rustup/toolchains/1.94.0-aarch64-apple-darwin`。`~/.zshenv` 和 `~/.profile` 加载 Cargo 环境，覆盖新开的登录 shell 和非交互 zsh。旧项目 Rust 与 Cargo 缓存目录已不存在；移除文档中的旧局部路径，比较夹具改用固定用户级工具链，不再下载或安装临时 Rust 副本，构建输出与合成资料仍隔离在临时目录。[Mac 构建准备](macos/docs/MACOS_PORT.md) · [比较准备入口](macos/test/scripts/qwen-prepare-comparison.py)
 
@@ -43,5 +48,5 @@
 - Windows 1.5.3 与 Mac 共用 `v1.5.3` 发行条目。[Windows 源码标签](https://github.com/NCFXZ/VoxCue/tree/windows-v1.5.3)指向 `7bd8b4c`，[Mac 源码标签](https://github.com/NCFXZ/VoxCue/tree/v1.5.3)指向 `71bc39f`。微软商店 x64 包 `2.5.3.0` 已于 2026-12-01 送交认证（第 17 次提交）。商店与 GitHub 沿用已有 1.5.3 中英文更新说明。极短语气词可能漏识、误转并触发自动提问，固定文件对照见[Windows 语音限制](windows/docs/SPEECH_RECOGNITION.md)。
 - 两个英文语音错误提示分别说明尾段处理失败和处理完成前退出。Windows 验收使用真实窗口就绪回执，在浏览器实际可滚动范围内检查字幕跟随。CNB 索引准备时须读到现有索引并完整保留同一标签下已登记的其他平台附件。[界面文案](shared/electron/contracts/uiMessages.ts) · [面试浮窗](shared/test/scripts/interview-motion-smoke.mjs) · [渠道流程](shared/docs/DOWNLOAD_CHANNELS.md)
 - [GitHub](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3) 和 [CNB](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.3) 均提供 Windows x64 安装包、blockmap、签名更新清单，以及 macOS arm64 的 DMG、ZIP、差分计划与签名清单。CNB 的[公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)向两端提供 1.5.3，并保留 1.3.3、1.3.5、1.3.6。
-- Mac 1.5.3 以签名的 1.5.1 ZIP 作为增量基线。可复用的旧版原件按[客机验收](macos/docs/TEST_GUEST.md)准备；1.3.1 原始签名 ZIP 缺失，本轮经确认排除。正式包、签名、双源匿名下载及 CNB 索引的接续顺序见[下载渠道](shared/docs/DOWNLOAD_CHANNELS.md)。
+- 正式包、签名、双源匿名下载及 CNB 索引的接续顺序见[下载渠道](shared/docs/DOWNLOAD_CHANNELS.md)。
 - Windows 平台清单、冻结锁和本机依赖已同步。打包工具使用 Fuses 2.1.3、Packager 20.3.1 和 electron-builder 26.18.0。正式 NSIS 和 AppX 验收覆盖全新安装、从 1.3.6 或 1.5.2 升级、重启、资料与附件保留以及卸载。分发核对使用仍公开的 1.3.6 旧图验证增量，使用已撤下的 1.5.2 旧图验证签名全量回退。[Windows 1.5.3 交接](shared/docs/WINDOWS_1.5.3_HANDOFF.md) · [原生升级夹具](windows/test/scripts/store-sandbox-smoke.mjs)

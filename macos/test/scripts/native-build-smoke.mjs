@@ -48,7 +48,12 @@ for (const file of Object.keys(qwenFiles).filter(
 const runtimeFiles = [
   'electron/dist/Electron.app/Contents/MacOS/Electron',
   'electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Electron Framework',
-  '@github/copilot-sdk-darwin-arm64/prebuilds/darwin-arm64/copilot-runtime',
+  ...[
+    'copilot-launcher',
+    'copilot-runtime',
+    'runtime.node',
+    'libMicrosoftAuthClientCore.dylib',
+  ].map((file) => '@microsoft/copilot-sdk-darwin-arm64/prebuilds/darwin-arm64/' + file),
   '@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
   '@lancedb/lancedb-darwin-arm64/lancedb.darwin-arm64.node',
   'sherpa-onnx-darwin-arm64/sherpa-onnx.node',

@@ -24,6 +24,19 @@ assert.ok(
 );
 const signal = AbortSignal.timeout(60 * 60 * 1000);
 const text = (url, limit) => readPublicText(fetch, new URL(url), signal, limit);
+async function verifyMirroredFile(name, size, algorithm, digest, encoding) {
+  const response = await fetch(downloadUrl('cnb', tag, name), { credentials: 'omit', signal });
+  assert.ok(response.ok && response.body, 'Mirror attachment missing: ' + name);
+  let bytes = 0;
+  const hash = createHash(algorithm);
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    assert.ok(bytes <= size, 'Oversized mirror attachment: ' + name);
+    hash.update(chunk);
+  }
+  assert.equal(bytes, size, 'Incomplete mirror attachment: ' + name);
+  assert.equal(hash.digest(encoding), digest, 'Mirror attachment checksum differs: ' + name);
+}
 // The published index contains historical versions. A missing response must
 // never turn an incremental release into a new single-version index.
 const index = JSON.parse(await text(cnbReleaseIndex, 2 * 1024 * 1024));
@@ -62,31 +75,35 @@ for (const target of ['windows-x64', 'macos-arm64']) {
   );
   const info = yaml.load(raw);
   const selected = manifestFile(info, candidate);
-  const delta = macDeltaFile(info, candidate);
-  const response = await fetch(downloadUrl('cnb', tag, selected.url), {
-    credentials: 'omit',
-    signal,
-  });
-  assert.ok(response.ok && response.body, 'Mirror installer missing');
-  let bytes = 0;
-  const hash = createHash('sha512');
-  for await (const chunk of response.body) {
-    bytes += chunk.length;
-    assert.ok(bytes <= selected.size, 'Oversized mirror installer');
-    hash.update(chunk);
-  }
-  assert.equal(bytes, selected.size);
-  assert.equal(hash.digest('base64'), selected.sha512, 'Mirror installer checksum differs');
   const names = [candidate.manifest, selected.url];
-  if (delta) {
-    for (const source of ['github', 'cnb']) {
-      const plan = await text(downloadUrl(source, tag, delta.url), delta.size);
-      assert.equal(Buffer.byteLength(plan), delta.size);
-      assert.equal(createHash('sha512').update(plan).digest('base64'), delta.sha512,
-        'Differential plan differs from the manifest');
+  if (target === 'macos-arm64') {
+    const name = `VoxCue-${candidate.version}-arm64.dmg`;
+    const dmg = release.assets.find((asset) => asset?.name === name && asset.state === 'uploaded');
+    assert.ok(Number.isSafeInteger(dmg?.size) && dmg.size > 0 &&
+      typeof dmg.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(dmg.digest),
+    'Missing public Mac DMG with a trusted digest');
+    let authenticated;
+    if (workspace.platformName === 'macos') {
+      const { signedMacUpdate } = require(path.join(workspace.platformRoot, 'dist-electron/macos/electron/updates/manifest.js'));
+      const { protocol, publicKey } = require(path.join(workspace.platformRoot, 'update-public-key.json'));
+      assert.equal(protocol, 1);
+      authenticated = signedMacUpdate(info, candidate, publicKey);
     }
-    names.push(delta.url);
+    for (const field of ['delta', 'olderDelta']) {
+      const delta = macDeltaFile(info, candidate, field);
+      if (authenticated) assert.deepEqual(authenticated[field], delta, `Untrusted Mac ${field} signature`);
+      if (!delta) continue;
+      for (const source of ['github', 'cnb']) {
+        const plan = await text(downloadUrl(source, tag, delta.url), delta.size);
+        assert.equal(Buffer.byteLength(plan), delta.size);
+        assert.equal(createHash('sha512').update(plan).digest('base64'), delta.sha512,
+          'Differential plan differs from the manifest');
+      }
+      names.push(delta.url);
+    }
+    await verifyMirroredFile(name, dmg.size, 'sha256', dmg.digest.slice('sha256:'.length), 'hex');
   }
+  await verifyMirroredFile(selected.url, selected.size, 'sha512', selected.sha512, 'base64');
   if (target === 'windows-x64') {
     const name = selected.url + '.blockmap';
     const asset = release.assets.find((item) => item.name === name && item.state === 'uploaded');

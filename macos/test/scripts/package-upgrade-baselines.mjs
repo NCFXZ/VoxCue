@@ -7,7 +7,8 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 
 // Published, unchanged arm64 ZIPs. These pins authenticate the old bytes before
 // staging or extracting them; a rebuilt old version is not an upgrade baseline.
-// Sources: NCFXZ/VoxCue-releases v1.1.1 and NCFXZ/VoxCue v1.2.2 through v1.5.1.
+// Current public baselines come from NCPub/VoxCue-release. Other pinned versions
+// are available for explicitly selected historical checks.
 const baselines = {
   '1.1.1': {
     size: 608058445,
@@ -37,7 +38,7 @@ const baselines = {
     size: 625478366,
     sha256: 'a54fd18ec16721054d30df5d60d165a6f5f5d42883d20788f17435ae876d211c',
   },
-  // https://github.com/NCFXZ/VoxCue/releases/download/v1.3.6/VoxCue-1.3.6-arm64.zip
+  // https://github.com/NCPub/VoxCue-release/releases/download/v1.3.6/VoxCue-1.3.6-arm64.zip
   '1.3.6': {
     size: 625493117,
     sha256: '697e4019a00dc640b02a001aafa78cb28f54d75b20a889245c89df2b61d8bf28',
@@ -46,12 +47,14 @@ const baselines = {
     size: 625188595,
     sha256: 'd5aa8f5b8d984c2ef98906c0ed4270b28a32e98fbc8e57e34215827426779561',
   },
+  '1.5.3': {
+    size: 641747208,
+    sha256: 'fa4eeb8ee15eaa9e9fd9caaf8dc37e4a2c543039dbc18eb59b9e3cd84bd816ca',
+  },
 };
-export const upgradeBaselineVersions = Object.freeze(Object.keys(baselines));
-
 export function upgradeBaselinesFor(args) {
   const choices = args.filter(arg => arg.startsWith('--from='));
-  if (!choices.length) return [...upgradeBaselineVersions].reverse();
+  if (!choices.length) return ['1.5.3', '1.3.6'];
   const versions = choices.map(choice => choice.slice('--from='.length));
   assert.ok(new Set(versions).size === versions.length &&
     versions.every(version => Object.hasOwn(baselines, version)), 'Select distinct authenticated upgrade baselines');

@@ -7,6 +7,8 @@ import workspace from '../../../shared/scripts/workspace.mjs';
 import { requireUnlockedDesktop } from './desktop-session.mjs';
 import assert from 'node:assert/strict';
 
+const credentialExecutables = ['VoxCue', 'VoxCue.Credentials', 'codex', 'copilot-runtime', 'copilot-launcher'];
+
 /** The final ASAR/renderer/native closure in a known development host, in the VM only.
  * The untouched product executable is tested separately, without an inspector.
  */
@@ -48,7 +50,7 @@ for(const [owner,key] of [[globalThis,'fetch'],[net,'fetch'],[net,'request']]){
 }
 const cp=require('node:child_process'),spawn=cp.spawn;
 cp.spawn=(file,...args)=>{
- if(['VoxCue','VoxCue.Credentials','codex','copilot-runtime'].includes(path.basename(String(file))))throw Error('Ordinary GUI fixtures forbid credential-owning subprocesses');
+ if(${JSON.stringify(credentialExecutables)}.includes(path.basename(String(file))))throw Error('Ordinary GUI fixtures forbid credential-owning subprocesses');
  return spawn(file,...args);
 };
 require(root+'/dist-electron/macos/electron/credentials.js').createCredentialEncryption=()=>({
@@ -136,14 +138,14 @@ export async function launchLegacyGuestProduct(bundle, env, version = '1.1.1') {
     await app.close();
     throw Error('Historical package did not select the owned synthetic migration profile');
   }
-  await app.evaluate(() => {
+  await app.evaluate((blocked) => {
     const cp = process.getBuiltinModule('child_process'), spawn = cp.spawn;
     cp.spawn = (file, ...args) => {
-      if (String(file).split('/').pop() === 'VoxCue' || /(?:VoxCue\.Credentials|\/codex|\/copilot-runtime)$/.test(String(file)))
+      if (blocked.includes(String(file).split('/').pop()))
         throw Error('Ordinary migration GUI forbids credential-owning subprocesses');
       return spawn(file, ...args);
     };
-  });
+  }, credentialExecutables);
   const page = await app.firstWindow();
   await page.waitForURL('**/index.html#login', { waitUntil: 'domcontentloaded' });
   await page.evaluate(() => localStorage.setItem('voxcue-language-v1', 'zh-CN'));

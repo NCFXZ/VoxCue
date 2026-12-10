@@ -945,7 +945,9 @@ try {
         .querySelector('[data-settings-target="speech-device"]');
       return { noticeTop: notice.getBoundingClientRect().top, deviceBottom: deviceRow.getBoundingClientRect().bottom };
     });
-    assert.ok(edges.noticeTop >= edges.deviceBottom,
+    // Scaling can represent a shared edge with two nearby floats. Compare CSS layout units.
+    const layoutUnit = (position) => Math.round(position * 64);
+    assert.ok(layoutUnit(edges.noticeTop) >= layoutUnit(edges.deviceBottom),
       'Speech model notices must follow the device row: ' + JSON.stringify(edges));
   }
   if (['win32', 'darwin'].includes(process.platform)) {

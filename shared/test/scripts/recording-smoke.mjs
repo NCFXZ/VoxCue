@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { closeUiApp, connectUiAccount, focusUiWindow, installUiAccount, showInterviewWindow, sizeUiWindow } from './install-ui-account.mjs';
-import { holdControl } from './assert-download-button.mjs';
+import { holdControl, pointAtControl } from './assert-download-button.mjs';
 import { assertMenuBackdrop } from './assert-menu-backdrop.mjs';
 import { captureRequested } from './capture-requested.mjs';
 import { waitForAsync } from './wait-for-async.mjs';
@@ -56,6 +56,16 @@ async function checkRecording() {
   await installUiAccount(app, { components: true, speech: true });
   const main = await connectUiAccount(app, await app.firstWindow());
   main.setDefaultTimeout(15000);
+  const scale = process.env.VOXCUE_TEST_SCALE_FACTOR;
+  if (scale) {
+    const window = await app.browserWindow(main);
+    try {
+      assert.equal(await main.evaluate(() => devicePixelRatio), Number(scale));
+      assert.equal(await window.evaluate(win => win.webContents.getZoomFactor()), 1);
+    } finally {
+      await window.dispose();
+    }
+  }
   const errors = [];
   main.on('pageerror', (error) => errors.push(error.message));
   await main.getByRole('button', { name: '用户菜单', exact: true }).click();
@@ -256,11 +266,48 @@ async function checkRecording() {
   await focusUiWindow(app, main);
   await main.waitForFunction(() => document.getAnimations().every(animation =>
     animation.effect?.getTiming().iterations === Infinity || animation.playState !== 'running'));
-  await player.hover({ position: { x: 20, y: 20 } });
   const expandButton = player.getByRole('button', { name: '展开播放器' });
   const clipIcon = player.getByRole('button', { name: '选择录音' }).locator('svg.recording-wave');
   const assertClipIcon = async () => assert.deepEqual(await readWaveform(clipIcon), previewWave);
-  await expandButton.waitFor();
+  // The player opens on pointer entry. After returning from the floating
+  // window, first verify an outside hit so stale hover cannot hide this event.
+  await pointAtControl(app, main.getByRole('button', { name: '返回面试记录', exact: true }));
+  assert.equal(await player.evaluate(element => element.matches(':hover')), false);
+  const entry = await player.evaluateHandle(element => {
+    const listener = new AbortController();
+    const receipt = { event: null, stop: () => listener.abort() };
+    element.addEventListener('pointerenter', event => {
+      receipt.event = {
+        trusted: event.isTrusted,
+        mouse: event.pointerType === 'mouse',
+        hitPlayer: element.contains(document.elementFromPoint(event.clientX, event.clientY)),
+      };
+    }, { signal: listener.signal });
+    return receipt;
+  });
+  try {
+    await pointAtControl(app, player);
+    assert.deepEqual(await entry.evaluate(receipt => receipt.event), {
+      trusted: true, mouse: true, hitPlayer: true,
+    });
+    await expandButton.waitFor();
+  } catch (cause) {
+    const state = await player.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const options = element.querySelector('.record-player-options');
+      const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      return {
+        focused: document.hasFocus(), hovered: element.matches(':hover'),
+        open: element.dataset.open, expanded: element.dataset.expanded, bounds: bounds.toJSON(),
+        optionsInert: options?.inert, optionsVisibility: options && getComputedStyle(options).visibility,
+        centerHit: hit?.tagName, centerInPlayer: element.contains(hit), dpr: devicePixelRatio,
+      };
+    });
+    throw Error('Recording player did not open on mouse entry: ' + JSON.stringify(state), { cause });
+  } finally {
+    await entry.evaluate(receipt => receipt.stop());
+    await entry.dispose();
+  }
   await assertClipIcon();
   await main.waitForFunction(() => document.querySelector('.record-player').offsetWidth === 118);
   const metrics = await player.evaluate(el => {

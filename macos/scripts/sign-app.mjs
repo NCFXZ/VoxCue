@@ -1,8 +1,12 @@
 import { readdir, open, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { loadDevelopmentSigning, signLocalCode, verifyLocalApp } from './development-signing.mjs';
 import { verifyFixedVaultCredentials } from './build-vault-credentials.mjs';
+
+const copilotRuntimeRoot =
+  'Contents/Resources/app.asar.unpacked/node_modules/@microsoft/copilot-sdk-darwin-arm64/';
 // A fixed local certificate keeps Keychain's designated requirement stable.
 // Sign all Mach-O code and nested bundles from inside out, without signing model/data files.
 export async function signMacApp(
@@ -52,6 +56,16 @@ export async function signMacApp(
         continue;
       }
       const relative = path.relative(app, file).replaceAll(path.sep, '/');
+      if (relative.startsWith(copilotRuntimeRoot)) {
+        // Keep GitHub's signed launcher, native libraries and nested plugin together.
+        // The outer VoxCue signature seals the original vendor bytes.
+        execFileSync('/usr/bin/codesign', [
+          '--verify', '--strict', '-R',
+          '=anchor apple generic and certificate leaf[subject.OU] = "VEKTX9H2N7"',
+          file,
+        ]);
+        continue;
+      }
       const mainExecutable = file === app || relative === 'Contents/MacOS/VoxCue';
       const electronHost =
         mainExecutable ||
@@ -62,16 +76,13 @@ export async function signMacApp(
         mainExecutable ||
         /^Contents\/Frameworks\/VoxCue Helper(?: \(Renderer\))?\.app(?:\/Contents\/MacOS\/VoxCue Helper(?: \(Renderer\))?)?$/.test(
           relative,
-        ) ||
-        relative.endsWith('/copilot-runtime');
+        );
       // The fixed self-signed certificate has no Team ID. A real HR dlopen
       // fixture rejects even libraries signed with this very certificate.
       // Limit this necessary exception to hosts that load sealed bundled code;
       // DYLD environment injection and unsigned executable memory stay disabled.
       const libraries =
         electronHost ||
-        // The SDK loader dlopens its sealed runtime.node (not shown by otool).
-        relative.endsWith('/copilot-runtime') ||
         relative === 'Contents/Resources/native/qwen/voxcue-qwen' ||
         relative === 'Contents/Resources/native/qwen/python/bin/python3.12';
       const audioInput = mainExecutable || relative === 'Contents/Resources/native/VoxCue.Audio';

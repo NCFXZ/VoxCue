@@ -162,6 +162,7 @@ const app = await electron.launch({
     VITE_DEV_SERVER_URL: '',
   },
 });
+const electronProcess = app.process();
 ownerStage('electron:launched');
 async function runPreview() {
   ownerStage('account:install-fixtures');
@@ -348,7 +349,11 @@ async function runPreview() {
       globalThis.previewNavigation.keeper = new BrowserWindow({ show: false,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
     });
-    await (await app.browserWindow(page)).evaluate(win => win.destroy());
+    const owner = await app.browserWindow(page);
+    await Promise.all([
+      page.waitForEvent('close'),
+      owner.evaluate(win => win.destroy()),
+    ]);
     assert.equal(await aborted(destroyed), true, 'Forced owner-window destruction cancels the old document request');
     console.log('Main-document lifetime: child insert/reload and same-document retained; main reload/loadURL/crash/destroy cancelled.');
   }
@@ -1403,7 +1408,14 @@ try {
 } finally {
   ownerStage('electron:teardown');
   try {
-    try { await recoveryBrowser?.close(); } finally { await closeUiApp(app); }
+    // Let the Electron owner perform normal shutdown while its recovery client is attached.
+    try {
+      await closeUiApp(app);
+      assert.deepEqual({ code: electronProcess.exitCode, signal: electronProcess.signalCode },
+        { code: 0, signal: null }, 'The isolated Electron application must exit normally');
+    } finally {
+      if (recoveryBrowser?.isConnected()) await recoveryBrowser.close();
+    }
     ownerStage('electron:closed');
   } catch (error) {
     if (!previewFailure) throw error;

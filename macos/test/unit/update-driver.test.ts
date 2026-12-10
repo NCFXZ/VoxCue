@@ -7,8 +7,9 @@ import * as archiveDownload from '../../electron/updates/download';
 import { MacArchiveOwnership } from '../../electron/updates/archives';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import { macDeltaPayload, macUpdatePayload } from '../../electron/updates/manifest';
-import { regionLookup } from '../../../shared/electron/backend/downloads';
+import { cnbReleaseIndex, downloadUrl, regionLookup, releaseRepository, type DownloadSource } from '../../../shared/electron/backend/downloads';
 import { UpdateCache, updateInterval } from '../../../shared/electron/backend/updates/cache';
+import { macDeltaName } from '../../../shared/electron/backend/updates/releases';
 import { UpdateService } from '../../../shared/electron/backend/updates/service';
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), quit: vi.fn(), version: '0.2.1' }));
 vi.mock('electron', () => ({
@@ -16,6 +17,7 @@ vi.mock('electron', () => ({
   net: { fetch: mocks.fetch },
 }));
 const drivers: MacUpdateDriver[] = [];
+const githubIndex = `https://api.github.com/repos/${releaseRepository}/releases`;
 const system = (process as any).getSystemVersion;
 (process as any).getSystemVersion = () => '26.0';
 afterEach(async () => {
@@ -53,27 +55,24 @@ function setup(bytes = Buffer.from('archive fixture'), version = '0.2.2', pair =
   const cache = path.join(testRoot, 'mac-update-' + randomUUID());
   const archive = path.join(cache, 'archives', update.url);
   const stateFile = path.join(cache, 'release-cache.json');
+  const asset = (source: DownloadSource, name = update.url) => downloadUrl(source, 'v' + version, name).href;
+  const releases = [{
+    draft: false,
+    prerelease: false,
+    published_at: new Date(1_700_000_000_000).toISOString(),
+    tag_name: 'v' + version,
+    assets: [
+      { name: 'latest-mac.yml', size: 1000, state: 'uploaded' },
+      { name: update.url, size: bytes.length, state: 'uploaded' },
+    ],
+  }];
   const fetcher = async (url: string) => {
     if (url === regionLookup) return new Response('loc=GB\n');
-    if (url.startsWith('https://api.github.com/repos/NCFXZ/VoxCue/releases?'))
-      return new Response(
-        JSON.stringify([
-          {
-            draft: false,
-            prerelease: false,
-            published_at: new Date(1_700_000_000_000).toISOString(),
-            tag_name: 'v' + version,
-            assets: [
-              { name: 'latest-mac.yml', size: 1000, state: 'uploaded' },
-              { name: update.url, size: bytes.length, state: 'uploaded' },
-            ],
-          },
-        ]),
-      );
-    if (url.endsWith('/latest-mac.yml')) return new Response(JSON.stringify(metadata));
-    expect(url).toBe(
-      `https://github.com/NCFXZ/VoxCue/releases/download/v${version}/${update.url}`,
-    );
+    if (url.startsWith(githubIndex + '?')) return Response.json(releases);
+    if (url === cnbReleaseIndex) return Response.json({ schemaVersion: 1, releases });
+    if ([asset('github', 'latest-mac.yml'), asset('cnb', 'latest-mac.yml')].includes(url))
+      return Response.json(metadata);
+    expect([asset('github'), asset('cnb')]).toContain(url);
     return new Response(bytes);
   };
   mocks.fetch.mockImplementation(fetcher);
@@ -100,6 +99,7 @@ function setup(bytes = Buffer.from('archive fixture'), version = '0.2.2', pair =
     update,
     metadata,
     bytes,
+    asset,
     fetcher,
     publicKey,
     pair,
@@ -316,11 +316,12 @@ it('restores a complete newer archive after the TTL with auto-download disabled 
   expect(restart.native.begin).not.toHaveBeenCalled();
   expect(restart.driver.lastCheckedAt()).toBe(1_800_000_000_000);
   await expect(restart.driver.checkForUpdates(true)).rejects.toThrow('offline');
-  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.fetch).toHaveBeenCalledTimes(3);
   expect(mocks.fetch).toHaveBeenNthCalledWith(2,
-    expect.stringMatching(/^https:\/\/api\.github\.com\/repos\/NCFXZ\/VoxCue\/releases\?/),
+    expect.stringContaining(githubIndex + '?'),
     expect.objectContaining({ credentials: 'omit' }),
   );
+  expect(mocks.fetch).toHaveBeenNthCalledWith(3, cnbReleaseIndex, expect.objectContaining({ credentials: 'omit' }));
 });
 it('rechecks a cached archive replaced between startup verification and restore', async () => {
   const f = setup();
@@ -390,6 +391,7 @@ it.each(['size', 'digest'])('downloads the same version after %s damage to the o
 it('aborting a stream waits for cancellation, removes its owned partial, retains unrelated files, and persists automatic cooldown', async () => {
   const f = setup();
   await f.driver.checkForUpdates();
+  mocks.fetch.mockClear();
   const cancelled = vi.fn();
   mocks.fetch.mockImplementationOnce(
     async () =>
@@ -414,6 +416,7 @@ it('aborting a stream waits for cancellation, removes its owned partial, retains
   await expect(access(f.archive + '.partial')).rejects.toThrow();
   expect(cancelled).toHaveBeenCalledOnce();
   expect(ready).not.toHaveBeenCalled();
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github')]);
   expect(await readFile(keep, 'utf8')).toBe('unrelated');
   const restart = f.create();
   expect(restart.driver.isAutomaticDownloadAllowed()).toBe(false);
@@ -498,8 +501,10 @@ it('preserves an unknown cleanup directory and retries in an exclusive slot', as
 it('cleans ordinary checksum failures durably without imposing an interruption cooldown', async () => {
   const f = setup();
   await f.driver.checkForUpdates();
-  mocks.fetch.mockImplementationOnce(async () => new Response(Buffer.alloc(f.bytes.length)));
+  mocks.fetch.mockClear();
+  mocks.fetch.mockImplementation(async () => new Response(Buffer.alloc(f.bytes.length)));
   await expect(f.driver.downloadUpdate()).rejects.toThrow('checksum');
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github'), f.asset('cnb')]);
   await expect(access(f.archive + '.partial')).rejects.toThrow();
   await expect(access(f.archive)).rejects.toThrow();
   const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
@@ -507,6 +512,60 @@ it('cleans ordinary checksum failures durably without imposing an interruption c
   expect(state.notBefore).toBe(0);
   expect(f.create().driver.isAutomaticDownloadAllowed()).toBe(true);
 });
+
+it.each([
+  { country: 'GB', preferred: 'github', mirror: 'cnb', failure: 'truncated body' },
+  { country: 'CN', preferred: 'cnb', mirror: 'github', failure: 'invalid checksum' },
+  { country: 'GB', preferred: 'github', mirror: 'cnb', failure: 'connection reset' },
+] as const)('restarts the same verified ZIP on $mirror after $failure', async ({ country, preferred, mirror, failure }) => {
+  const f = setup(Buffer.alloc(200, 42));
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === regionLookup) return new Response(`loc=${country}\n`);
+    if (url !== f.asset(preferred)) return f.fetcher(url);
+    if (failure === 'connection reset') throw Error('Connection reset');
+    return new Response(failure === 'truncated body' ? f.bytes.subarray(0, 1) : Buffer.alloc(f.bytes.length));
+  });
+  const ready = vi.fn();
+  const methods = vi.fn();
+  const progress: number[] = [];
+  f.driver.on('update-downloaded', ready);
+  f.driver.on('download-progress', ({ percent }) => progress.push(percent));
+  await f.driver.checkForUpdates();
+  mocks.fetch.mockClear();
+  await f.driver.downloadUpdate(undefined, methods);
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset(preferred), f.asset(mirror)]);
+  for (const [, init] of mocks.fetch.mock.calls) expect(init).toMatchObject({ credentials: 'omit' });
+  expect(progress.slice(-2)).toEqual([0, 100]);
+  expect(methods).toHaveBeenCalledExactlyOnceWith('full');
+  expect(ready).toHaveBeenCalledOnce();
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+  await expect(access(f.archive + '.partial')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  { country: 'GB', preferred: 'github', mirror: 'cnb' },
+  { country: 'CN', preferred: 'cnb', mirror: 'github' },
+] as const)('uses the same release on $mirror when the $preferred manifest signature is invalid', async ({ country, preferred, mirror }) => {
+  const f = setup();
+  const preferredManifest = f.asset(preferred, 'latest-mac.yml');
+  const mirrorManifest = f.asset(mirror, 'latest-mac.yml');
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === regionLookup) return new Response(`loc=${country}\n`);
+    if (url !== preferredManifest) return f.fetcher(url);
+    const metadata = structuredClone(f.metadata);
+    metadata.files[0].voxcueSignature = Buffer.alloc(64).toString('base64');
+    return Response.json(metadata);
+  });
+  await f.driver.checkForUpdates();
+  await f.driver.downloadUpdate();
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+    regionLookup,
+    preferred === 'cnb' ? cnbReleaseIndex : expect.stringContaining(githubIndex + '?'),
+    preferredManifest, mirrorManifest, f.asset(mirror),
+  ]);
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+});
+
 it('preserves a foreign final file that appears during an interrupted download and retries independently', async () => {
   const f = setup();
   await f.driver.checkForUpdates();
@@ -651,6 +710,7 @@ it.each([true, false])('recovers ownership after exclusive publication (partial 
 it('preserves a replacement when the partial identity cannot be persisted and allows a retry', async () => {
   const f = setup();
   await f.driver.checkForUpdates();
+  mocks.fetch.mockClear();
   const partial = f.archive + '.partial';
   vi.spyOn(UpdateCache.prototype, 'recordPartial').mockImplementationOnce(async () => {
     await rename(partial, partial + '.saved');
@@ -658,6 +718,7 @@ it('preserves a replacement when the partial identity cannot be persisted and al
     throw Error('synthetic journal write failure');
   });
   await expect(f.driver.downloadUpdate()).rejects.toThrow('journal write failure');
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github')]);
   await f.driver.downloadUpdate();
   expect(await f.driver.restoreDownloadedUpdate()).toBe(true);
   expect(await readFile(partial, 'utf8')).toBe('keep replacement');
@@ -726,7 +787,51 @@ it('retains the installed ZIP as the differential baseline and reclaims only sup
   expect(await readFile(unknown, 'utf8')).toBe('protected unknown recovery baseline');
 });
 
-it('uses a relocated verified ZIP for the second upgrade and retries collection after permissions are restored', async () => {
+it('restores the older baseline plan after a restart and upgrades directly to the same target ZIP', async () => {
+  mocks.version = '1.5.1';
+  const base = Buffer.alloc(4096, 23);
+  const suffix = Buffer.from('end');
+  const f = setup(Buffer.concat([base, suffix]), '1.5.5');
+  const plan = Buffer.from(JSON.stringify([[0, 0, base.length]]));
+  const signPlan = (version: string, url: string) => {
+    const delta = {
+      base: { version, size: base.length, sha512: createHash('sha512').update(base).digest('base64') },
+      url,
+      size: plan.length,
+      sha512: createHash('sha512').update(plan).digest('base64'),
+    };
+    return { ...delta, signature: sign(null, macDeltaPayload(f.update, delta), f.pair.privateKey).toString('base64') };
+  };
+  const delta = signPlan('1.5.3', macDeltaName(f.update.url));
+  const olderDelta = signPlan(mocks.version, macDeltaName(f.update.url, mocks.version));
+  Object.assign(f.metadata.files[0], { delta, olderDelta });
+  mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === f.asset('github', olderDelta.url)) return new Response(plan);
+    if (url === f.asset('github')) {
+      expect(new Headers(init?.headers).get('range')).toBe('bytes=4096-4098');
+      return new Response(suffix, { status: 206, headers: { 'content-range': 'bytes 4096-4098/4099' } });
+    }
+    const response = await f.fetcher(url);
+    if (!url.startsWith(githubIndex + '?')) return response;
+    const releases = await response.json();
+    releases[0].assets.push(...[delta, olderDelta].map(({ url, size }) => ({ name: url, size, state: 'uploaded' })));
+    return Response.json(releases);
+  });
+  await f.driver.checkForUpdates();
+  await writeFile(path.join(path.dirname(f.archive), `VoxCue-${mocks.version}-arm64.zip`), base, { mode: 0o600 });
+  await f.driver.dispose();
+
+  mocks.fetch.mockClear();
+  const restarted = f.create().driver;
+  await restarted.checkForUpdates();
+  const method = vi.fn();
+  await restarted.downloadUpdate(undefined, method);
+  expect(method).toHaveBeenCalledExactlyOnceWith('delta');
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github', olderDelta.url), f.asset('github')]);
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+});
+
+it.each([false, true])('uses a relocated ZIP for delta and retries collection after permissions are restored (mirror: %s)', async (mirror) => {
   const first = setup(Buffer.alloc(4096, 23), '1.5.1');
   await first.driver.checkForUpdates();
   await writeFile(first.archive, 'preserve original');
@@ -750,7 +855,11 @@ it('uses a relocated verified ZIP for the second upgrade and retries collection 
     if (url.endsWith('.delta.json')) { requests.push('plan'); return new Response(plan); }
     if (url.endsWith('.zip')) {
       const range = new Headers(init?.headers).get('range');
-      requests.push(range ?? 'full');
+      requests.push(url + (range ? ' ' + range : ''));
+      if (mirror) {
+        if (url === next.asset('github')) return new Response(null, { status: 503 });
+        return next.fetcher(url);
+      }
       return new Response('end', { status: 206, headers: { 'content-range': 'bytes 4096-4098/4099' } });
     }
     const response = await next.fetcher(url);
@@ -763,8 +872,11 @@ it('uses a relocated verified ZIP for the second upgrade and retries collection 
   await second.checkForUpdates(true);
   const method = vi.fn();
   await second.downloadUpdate(undefined, method);
-  expect(method).toHaveBeenCalledExactlyOnceWith('delta');
-  expect(requests).toEqual(['plan', 'bytes=4096-4098']);
+  expect(method.mock.calls.flat()).toEqual(mirror ? ['delta', 'full_fallback'] : ['delta']);
+  expect(requests).toEqual([
+    'plan', next.asset('github') + ' bytes=4096-4098',
+    ...(mirror ? [next.asset('github'), next.asset('cnb')] : []),
+  ]);
   const current = path.join(path.dirname(base), next.update.url);
   expect(await readFile(current)).toEqual(next.bytes);
   await second.dispose();

@@ -120,10 +120,14 @@ export async function offlineElectronEntry(
             'dist-electron/macos/electron/platform.js')) + ').macos;',
           'fixturePlatform.promptApiKey = fixturePlatform.controlApiKey = fixturePlatform.createRemoteTls = undefined;',
           "const childProcess = require('node:child_process'), originalSpawn = childProcess.spawn;",
+          "const basename = require('node:path').basename;",
+          "const credentialPrograms = new Set(['VoxCue.Credentials', 'copilot-runtime', 'copilot-launcher']);",
           'childProcess.spawn = function(executable, ...args) {',
-          "  if ((String(executable).endsWith('/VoxCue.Credentials') || String(executable).endsWith('/native/VoxCue') || String(executable).endsWith('/native/bin/VoxCue'))) throw Error('Ordinary GUI fixtures forbid the production credential helper');",
+          "  const program = String(executable);",
+          "  if (credentialPrograms.has(basename(program)) || program.endsWith('/native/VoxCue') || program.endsWith('/native/bin/VoxCue')) throw Error('Ordinary GUI fixtures forbid credential programs');",
           '  return originalSpawn.call(this, executable, ...args);',
           '};',
+          "require('node:module').syncBuiltinESMExports();",
         ]
       : []),
     // GUI regressions must never start a credential-owning subprocess. A

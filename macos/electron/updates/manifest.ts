@@ -1,5 +1,6 @@
 import { createPublicKey, verify } from 'node:crypto';
 import {
+  compareVersions,
   macDeltaFile,
   manifestFile,
   type MacDeltaFile,
@@ -73,17 +74,25 @@ export function signedMacUpdate(metadata: unknown, candidate: ReleaseCandidate, 
     )
   )
     throw Error('Untrusted Mac update manifest');
-  // Keep the v1 ZIP envelope readable by previous clients. The optional
-  // delta has its own signature binding it to that exact ZIP and baseline.
-  let delta: MacDeltaFile | undefined;
-  try {
-    const supplemental = macDeltaFile(metadata, candidate);
-    if (supplemental && verify(null, macDeltaPayload(result, supplemental), key,
-        Buffer.from(supplemental.signature, 'base64')))
-      delta = supplemental;
-  } catch {
-    // Older releases and broken mirrors still offer the authenticated ZIP.
-  }
-  return { ...result, ...(delta ? { delta } : {}) };
+  // Each plan is signed separately for this ZIP and its exact baseline. A
+  // missing or corrupted plan leaves the authenticated ZIP and other plan usable.
+  const authenticateDelta = (field: 'delta' | 'olderDelta') => {
+    try {
+      const plan = macDeltaFile(metadata, candidate, field);
+      if (plan && verify(null, macDeltaPayload(result, plan), key, Buffer.from(plan.signature, 'base64')))
+        return plan;
+    } catch {
+      // Ignore invalid optional plans.
+    }
+  };
+  const delta = authenticateDelta('delta');
+  const olderDelta = authenticateDelta('olderDelta');
+  return {
+    ...result,
+    ...(delta ? { delta } : {}),
+    ...(olderDelta && (!delta || compareVersions(olderDelta.base.version, delta.base.version) < 0)
+      ? { olderDelta }
+      : {}),
+  };
 }
 export type SignedMacUpdate = ReturnType<typeof signedMacUpdate>;

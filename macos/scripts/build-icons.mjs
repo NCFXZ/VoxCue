@@ -1,7 +1,8 @@
 import workspace from '../../shared/scripts/workspace.mjs';
-import { mkdir, readFile, writeFile, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, access } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +14,6 @@ export async function buildMacIcons() {
   const code = path.join(root, 'native/IconBuilder.mm');
   const png = path.join(root, 'public/voxcue.png');
   const icns = path.join(root, 'public/voxcue.icns');
-  const iconset = path.join(root, '.cache/launcher.iconset');
   const binary = path.join(root, '.tools/icon-builder');
   const marker = path.join(root, '.cache/icon-revision.json');
   const expected = createHash('sha256')
@@ -32,7 +32,7 @@ export async function buildMacIcons() {
     ).then((values) => values.every(Boolean)))
   )
     return { png, icns };
-  for (const directory of [path.dirname(png), iconset, path.dirname(binary)])
+  for (const directory of [path.dirname(png), path.dirname(marker), path.dirname(binary)])
     await mkdir(directory, { recursive: true });
   const run = (command, args) => {
     const result = spawnSync(command, args, { stdio: 'inherit' });
@@ -57,8 +57,15 @@ export async function buildMacIcons() {
     '-o',
     binary,
   ]);
-  run(binary, [source, png, iconset]);
-  run('/usr/bin/iconutil', ['-c', 'icns', iconset, '-o', icns]);
+  const staging = await mkdtemp(path.join(os.tmpdir(), 'voxcue-icon-build-'));
+  try {
+    const iconset = path.join(staging, 'launcher.iconset');
+    await mkdir(iconset);
+    run(binary, [source, png, iconset]);
+    run('/usr/bin/iconutil', ['-c', 'icns', iconset, '-o', icns]);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
   await writeFile(marker, expected);
   return { png, icns };
 }
