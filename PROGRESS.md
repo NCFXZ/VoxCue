@@ -5,7 +5,8 @@
 - 以 Mac `v1.5.3` 和 `windows-v1.5.5` 为对照，按[Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)对齐功能。Mac 清单和冻结锁同步至 1.5.5，固定 Codex 0.175.0、Copilot SDK 2.0.11 与 Electron 45.5.0。Mac ASAR 把 arm64 运行时及其原厂签名的辅助代码解包至物理目录，Darwin 开发夹具隔离正式凭据进程。
 - Mac 更新按当前版本选择签名增量计划。本次只使用公开下载仓仍提供正式 macOS 资产的最近两个版本 1.5.3 和 1.3.6。保留 1.5.3 客户端识别的兼容字段及文件名，1.3.6 原版客户端使用签名全量包。两份计划均纳入 GitHub／CNB 镜像准备和索引校验。已取得签名清单时，下载顺序为所选源的可用差分、同源全量、备用源同一全量 ZIP。[更新设计](macos/docs/UPDATES.md)
 - 组件回归使用用户级公开模型缓存，模型及检索参数沿用现有固定目录。接续入口为本平台 `check:workspace`、`check:architecture`、`typecheck`、`build:app-inputs` 和单测（排除 `rag-accuracy.test.ts`）。
-- 沿用已恢复的本地签名身份及冻结 v11 凭据助手，签名候选包括 DMG、更新 ZIP、清单和两份增量计划。隔离客机已完成正式包运行时、凭据和两条公开旧版升级验收。本机原生与界面回归收尾后，向 GitHub 和 CNB 发布同一组签名资产。Qwen 本机构建使用 `~/.local/opt` 下的 CMake 3.31.6、Python 3.12.14 和 `~/.local/share/VoxCue/build-sources` 内的固定 speech.cpp／ggml 源码。[Mac 客机验收](macos/docs/TEST_GUEST.md)
+- 已沿用 `v1.5.5` 发布 macOS arm64 的签名 DMG、更新 ZIP、清单和两份增量计划。GitHub 与 CNB 提供同一组附件，CNB 的公开索引已合并 macOS 更新资产。发布使用原有签名身份及冻结 v11 凭据助手。[源码提交](https://github.com/NCFXZ/VoxCue/commit/4a2ff8f6be2a4edff2ae81be2e63389e39d61cc7) · [源码仓发行](https://github.com/NCFXZ/VoxCue/releases/tag/v1.5.5) · [公开下载](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) · [CNB 公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)
+- 正式包运行时、凭据和公开旧版升级的复验入口见 [Mac 客机验收](macos/docs/TEST_GUEST.md)。Qwen 本机构建使用 `~/.local/opt` 下的 CMake 3.31.6、Python 3.12.14 和 `~/.local/share/VoxCue/build-sources` 内的固定 speech.cpp／ggml 源码。
 
 ## Windows 1.5.5
 
