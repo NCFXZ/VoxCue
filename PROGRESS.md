@@ -23,6 +23,8 @@
 
 - Windows 1.5.6、Microsoft Store 2.5.6.0，公开 GitHub 与 CNB 共用 `v1.5.6`。按 [下载渠道](shared/docs/DOWNLOAD_CHANNELS.md) 验证签名安装包、更新清单和 blockmap。两端功能范围一致。[中英文更新日志](shared/docs/1.5.6_UPDATE.md) · [Mac 逐项对齐](shared/docs/MACOS_1.5.6_HANDOFF.md)
 - Windows 客机用保留的原始 1.5.5 安装包和商店包验证覆盖升级，分别通过 `--nsis-upgrade-1.5.5` 与 `--appx-upgrade-1.5.5` 进入。[客机验收](windows/test/scripts/store-sandbox-smoke.mjs)
+- Windows 源码标签 `v1.5.6` 指向 `d282812`。GitHub 与 CNB 上的 EXE、blockmap 和签名更新清单为同一组资产。CNB 公开索引保留现有 macOS 和历史发行，待 Mac 本机验收后追加本版附件。[源码](https://github.com/NCFXZ/VoxCue/tree/v1.5.6) · [GitHub 发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.6)
+- Microsoft Store x64 `2.5.6.0` 已在第 19 次提交中送交认证。中英文商店说明使用本版更新日志。[Partner Center](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/overview)
 
 ## macOS 1.5.5 接续
 
