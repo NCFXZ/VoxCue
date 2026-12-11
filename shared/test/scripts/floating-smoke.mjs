@@ -12,6 +12,8 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const { createServer } = workspace.platformRequire('vite');
 const profile = path.resolve(path.join(testRoot, 'test/results'), `floating-profile-${Date.now()}`);
+const finalQuestion = '合成问题：结束后自动同步这场面试';
+const finalTitle = '合成面试结束后自动同步';
 await mkdir(profile, { recursive: true });
 const dev = process.argv.includes('--dev');
 const server = dev
@@ -47,12 +49,21 @@ try {
   const login = await app.firstWindow();
   const main = await connectUiAccount(app, login);
   main.setDefaultTimeout(15000);
-  // Keep the real interview gate, IPC, history writer and sync engine. Only the
-  // cloud transport is replaced by an in-memory destination for synthetic records.
-  await app.evaluate(({ app }) => {
+  // Keep the real interview gate, IPC, history writer and sync engine with an
+  // in-memory transport and synthetic model responses.
+  await app.evaluate(({ app }, { finalQuestion, finalTitle }) => {
     const load = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json');
     const { CloudSyncClient } = load('./dist-electron/shared/electron/backend/cloud/sync.js');
+    const { ChatGPTService } = load('./dist-electron/shared/electron/backend/chat/service.js');
     const { createHash, randomUUID } = load('node:crypto');
+    const stream = ChatGPTService.prototype.stream;
+    ChatGPTService.prototype.stream = function (request, ...args) {
+      // Reloaded sessions can have the same default synthetic title. Give only
+      // the record containing the final question its own generated title.
+      if (request.id.startsWith('history-title-') && JSON.parse(request.turns[0].content).includes(finalQuestion))
+        return Promise.resolve({ answerText: finalTitle, usage: null, sources: [] });
+      return stream.call(this, request, ...args);
+    };
     const items = new Map();
     const uploads = new Map();
     const records = globalThis.completedInterviewUploads = new Map();
@@ -96,7 +107,7 @@ try {
         default: throw Error('Unexpected interview sync request: ' + call.action);
       }
     };
-  });
+  }, { finalQuestion, finalTitle });
   await main.getByRole('button', { name: '用户菜单', exact: true }).click();
   await main.getByRole('menuitem', { name: '设置', exact: true }).click();
   const accountSettings = main.getByRole('dialog', { name: '设置', exact: true });
@@ -306,7 +317,6 @@ try {
   await floating.getByRole('button', { name: '结束面试', exact: true }).waitFor();
   // The native drag checks reload the floating renderer and can leave an earlier
   // interrupted draft. Identify the final session by a question sent after reload.
-  const finalQuestion = '合成问题：结束后自动同步这场面试';
   await floating.getByRole('textbox', { name: '面试提问', exact: true }).fill(finalQuestion);
   await floating.getByRole('button', { name: '发送面试问题', exact: true }).click();
   const questionId = await floating.locator('.floating-question').filter({ hasText: finalQuestion }).getAttribute('data-question-id');
@@ -328,12 +338,19 @@ try {
   await main.locator('.history-row').first().waitFor();
   // This deadline is shorter than both the old retry cooldown and the periodic poll.
   await main.waitForFunction(() => window.syncAvailableEvents > 0, null, { timeout: 5000 });
-  const ended = await evaluateHistory(main, async id => (await fixtureHistory.read())
-    .find(record => record.status === 'ended' && record.answers.some(answer => answer.id === id)), questionId);
-  assert.ok(ended?.endedAt > 0, 'Expected the archived session containing the final question');
+  const finalRecords = await evaluateHistory(
+    main,
+    async ({ id, question }) => (await fixtureHistory.read())
+      .filter(record => record.answers.some(answer => answer.id === id || answer.question === question)),
+    { id: questionId, question: finalQuestion },
+  );
+  assert.equal(finalRecords.length, 1, 'The final question must belong to exactly one archived session');
+  const [ended] = finalRecords;
+  assert.equal(ended.status, 'ended');
+  assert.ok(ended.endedAt > 0, 'Expected the archived session containing the final question');
   const row = main.locator('.history-row')
     .filter({ has: main.getByText('已结束', { exact: true }) })
-    .filter({ has: main.getByRole('button', { name: '查看面试记录：' + ended.title, exact: true }) });
+    .filter({ has: main.getByRole('button', { name: '查看面试记录：' + finalTitle, exact: true }) });
   await row.getByRole('button', { name: /：已同步$/ }).waitFor({ timeout: 5000 });
   const uploaded = await app.evaluate((_electron, id) => globalThis.completedInterviewUploads.get(id), ended.id);
   assert.equal(uploaded?.status, 'ended');

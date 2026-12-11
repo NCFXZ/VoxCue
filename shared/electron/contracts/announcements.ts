@@ -52,8 +52,12 @@ function timestamp(value: unknown): number {
   if (typeof value !== 'string' ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value))
     throw Error('Invalid announcement timestamp');
+  const date = value.slice(0, 10);
+  const calendarDay = new Date(date);
   const time = Date.parse(value);
-  if (!Number.isFinite(time)) throw Error('Invalid announcement timestamp');
+  if (!Number.isFinite(time) || !Number.isFinite(calendarDay.getTime()) ||
+      calendarDay.toISOString().slice(0, 10) !== date)
+    throw Error('Invalid announcement timestamp');
   return time;
 }
 

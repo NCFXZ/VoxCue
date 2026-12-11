@@ -25,7 +25,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 
 const targetVersion = workspace.platformRequire('./package.json').version;
-const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', '1.5.3', targetVersion].includes(version);
+const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', '1.5.3', '1.5.5', targetVersion].includes(version);
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
   if (result.error || result.status !== 0)
@@ -298,8 +298,9 @@ export async function verifyPreviousVersionData({
 }) {
   await requireGuestIsolation();
   const currentProfile = usesCurrentProfile(fromVersion);
-  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1', '1.5.3'].includes(fromVersion);
-  const hasPendingAttachments = ['1.3.6', '1.5.1', '1.5.3'].includes(fromVersion);
+  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1', '1.5.3', '1.5.5'].includes(fromVersion);
+  const hasPendingAttachments = ['1.3.6', '1.5.1', '1.5.3', '1.5.5'].includes(fromVersion);
+  const hasRecording = ['1.5.3', '1.5.5'].includes(fromVersion);
   const previousZip = await verifiedUpgradeArchive(fromVersion);
   const original = `upgrademacoriginal ${fromVersion} original: 中文与 English remain byte-for-byte intact.\n`;
   const baseName = `${fromVersion} 覆盖升级资料`;
@@ -524,10 +525,10 @@ export async function verifyPreviousVersionData({
     await settings.getByRole('button', { name: '语言', exact: true }).click();
     await settings.getByRole('menuitemradio', { name: '简体中文', exact: true }).click();
     await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-    const record = { id: fromVersion === '1.5.3' ? 'e0000000-0000-4000-8000-000000000001' : 'upgrade-interview-a',
+    const record = { id: hasRecording ? 'e0000000-0000-4000-8000-000000000001' : 'upgrade-interview-a',
       title: 'Synthetic owner A interview', startedAt: 1,
       endedAt: 2, status: 'ended', transcripts: [], answers: [], mock: false };
-    if (fromVersion === '1.5.3') {
+    if (hasRecording) {
       recording = await seedUpgradeRecording(profile, record.id);
       record.startedAt = recording.startedAt;
       record.endedAt = recording.startedAt + recording.durationMs;

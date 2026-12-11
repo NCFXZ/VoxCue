@@ -79,6 +79,14 @@ it('parses timezone-aware start times and keeps version 1 strict', () => {
     expect(() => parseAnnouncementFeed(scheduledFeed([notice({ startsAt })]), 2)).toThrow();
 });
 
+it('rejects nonexistent calendar days without shifting valid offset and leap days', () => {
+  for (const startsAt of ['2026-02-29T10:00:00Z', '2026-04-31T10:00:00+08:00'])
+    expect(() => parseAnnouncementFeed(scheduledFeed([notice({ startsAt })]), 2)).toThrow();
+  expect(() => parseAnnouncementFeed(feed([notice({ expiresAt: '2030-02-29T10:00:00Z' })]))).toThrow();
+  const [leap] = parseAnnouncementFeed(scheduledFeed([notice({ startsAt: '2028-02-29T23:30:00-05:00' })]), 2);
+  expect(leap.startsAt).toBe(Date.parse('2028-03-01T04:30:00Z'));
+});
+
 it('shares an anonymous bounded request and rechecks audience and expiry on cached reads', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
   const fetcher = vi.fn<typeof fetch>(async () => response(scheduledFeed([

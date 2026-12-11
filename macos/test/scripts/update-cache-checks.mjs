@@ -204,12 +204,12 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
       'available',
     );
     await dispose();
-    await start('partial');
     slow = true;
     await host.evaluate(() => {
-      globalThis.pendingCacheDownload = globalThis.cacheUpdates.download();
+      globalThis.createCacheUpdates(true, 'partial');
+      globalThis.pendingCacheDownload = globalThis.cacheUpdates.start();
     });
-    await host.evaluate(async () => {
+    const interruption = await host.evaluate(async () => {
       const fs = process.getBuiltinModule('fs');
       const file = globalThis.cachePath + '/archives/VoxCue-99.0.1-arm64.zip.partial';
       const deadline = Date.now() + 15000;
@@ -222,20 +222,29 @@ export async function checkMacUpdateCache(publicKey, privateKey, macUpdatePayloa
       if (journal.partial?.identity !== [stat.dev, stat.ino, stat.birthtimeNs].join('/'))
         throw Error('Streamed bytes were written before recording file identity');
       fs.writeFileSync(globalThis.cachePath + '/archives/keep.txt', 'unrelated');
+      const stateBefore = globalThis.cacheUpdates.state();
+      const cancelStarted = Date.now();
       const one = globalThis.cacheDriver.dispose(),
         two = globalThis.cacheDriver.dispose();
       if (one !== two) throw Error('Repeated exit did not share its barrier');
       await globalThis.cacheUpdates.dispose();
       await globalThis.pendingCacheDownload;
+      const cancelFinished = Date.now();
       if (fs.existsSync(file)) throw Error('Partial archive survived awaited disposal');
       if (fs.readFileSync(globalThis.cachePath + '/archives/keep.txt', 'utf8') !== 'unrelated')
         throw Error('Unknown file was removed');
       const state = JSON.parse(
         fs.readFileSync(globalThis.cachePath + '/release-cache.json', 'utf8'),
       );
-      if (state.download || state.notBefore <= Date.now())
-        throw Error('Journal/cooldown was not durably finalized');
+      return { state, stateBefore, cancelStarted, cancelFinished };
     });
+    assert.equal(interruption.stateBefore.autoDownload, true);
+    assert.equal(interruption.stateBefore.phase, 'downloading');
+    assert.equal(interruption.state.download, undefined);
+    const cooldownMs = 60 * 60 * 1000;
+    assert.ok(interruption.state.notBefore >= interruption.cancelStarted + cooldownMs &&
+      interruption.state.notBefore <= interruption.cancelFinished + cooldownMs,
+      'The interrupted automatic download must persist a one-hour cooldown');
     held?.destroy();
     held = undefined;
     slow = false;

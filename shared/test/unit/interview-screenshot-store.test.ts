@@ -138,7 +138,10 @@ it('有待发截图时，空转写及纯语气词仍不触发自动回答', asyn
   expect(answer).not.toHaveBeenCalled();
   expect(useInterview.getState().screenshots).toHaveLength(1);
 });
-it.each([false, true])('自动问题排除仍在移除的截图（有其他待发截图：%s）', async (hasOther) => {
+it.each([
+  { automatic: true, hasOther: false }, { automatic: true, hasOther: true },
+  { automatic: false, hasOther: false }, { automatic: false, hasOther: true },
+])('发送排除仍在移除的截图（自动：$automatic，有其他待发截图：$hasOther）', async ({ automatic, hasOther }) => {
   await useInterview.getState().captureScreenshot();
   if (hasOther) await useInterview.getState().captureScreenshot();
   const handleScreenshot = screenshot.getMockImplementation()!;
@@ -156,11 +159,22 @@ it.each([false, true])('自动问题排除仍在移除的截图（有其他待�
   try {
     emit({
       type: 'segment',
-      segment: { id: 'question', source: 'system', text: '自动问题', final: true, startMs: 1, endMs: 2 },
+      segment: { id: 'question', source: 'system', text: '合成转写', final: true, startMs: 1, endMs: 2 },
     });
-    await useInterview.getState().submitTranscript(undefined, false, true);
+    if (automatic) {
+      await useInterview.getState().submitTranscript(undefined, false, true);
+    } else {
+      const state = useInterview.getState();
+      if (hasOther) state.setInputDraft('手动输入', state.inputDraftRevision);
+      else {
+        state.setInputDraft('', state.inputDraftRevision);
+        expect(state.submitInput()).toBe(false);
+      }
+      expect(state.submitInput({ fallbackQuestion: '手动输入' })).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    }
     const request = answer.mock.calls[0]?.[0];
-    expect(request).toMatchObject({ question: '自动问题' });
+    expect(request).toMatchObject({ question: automatic ? '合成转写' : '手动输入' });
     expect(request.screenshotIds).toEqual(hasOther ? ['shot-2'] : undefined);
   } finally {
     finishRemoval();
@@ -168,12 +182,26 @@ it.each([false, true])('自动问题排除仍在移除的截图（有其他待�
   }
   expect(useInterview.getState().screenshots).toHaveLength(0);
 });
-it('失败重试使用相同截图而不重新采集，移除后明确拒绝重试', async () => {
+it('失败重试使用相同截图而不重新采集，移除中或已移除时拒绝重试', async () => {
   await useInterview.getState().captureScreenshot();
   answer.mockResolvedValueOnce({ ok: false, error: { message: '模型失败' } });
   await useInterview.getState().submitTranscript('带图问题', true);
   const failed = useInterview.getState().answers.at(-1)!;
   expect(useInterview.getState().screenshots).toHaveLength(1);
+  let failRemoval!: () => void;
+  screenshot.mockImplementationOnce(() => new Promise((resolve) => {
+    failRemoval = () => resolve({ ok: false, error: { message: '合成移除失败' } });
+  }));
+  const removal = useInterview.getState().removeScreenshot('shot-1');
+  try {
+    await useInterview.getState().retryAnswer(failed.id);
+    expect(answer).toHaveBeenCalledOnce();
+    expect(screenshot.mock.calls.filter(([call]) => call.op === 'archive')).toHaveLength(1);
+    expect(useInterview.getState().error).toContain('原截图已移除');
+  } finally {
+    failRemoval();
+    await removal;
+  }
   await useInterview.getState().retryAnswer(failed.id);
   expect(answer.mock.calls[1][0]).toMatchObject({
     question: '带图问题',

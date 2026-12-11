@@ -51,12 +51,12 @@ guest 还需在 `/opt/homebrew/bin/node` 准备与当前测试环境一致的 No
 node test/scripts/package-guest-smoke.mjs
 ```
 
-1.5.5 验收默认从 `macos/release/<版本>/` 读取公共发行仓仍列出的两个最新 Mac 正式版 [1.5.3](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3) 和 [1.3.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.3.6) 的 arm64 ZIP。runner 按 `package-upgrade-baselines.mjs` 固定的摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档只通过显式 `--from` 用于单独的历史回归。
+1.5.6 验收默认从 `macos/release/<版本>/` 读取原版 Mac 1.5.5 和 1.5.3 的 arm64 ZIP。runner 按 `package-upgrade-baselines.mjs` 固定的大小和摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档可通过显式 `--from` 做历史回归。[1.5.5 公开发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) · [1.5.3 公开发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3)
 
 按本轮两条路径单独执行覆盖升级：
 
 ```sh
-node test/scripts/package-guest-smoke.mjs --upgrades-only --from=1.5.3 --from=1.3.6
+node test/scripts/package-guest-smoke.mjs --upgrades-only --from=1.5.5 --from=1.5.3
 ```
 
 单独复测安装与覆盖升级时可传 `--install-only`。它执行正式安装包检查和所选归档版本的升级用例，并使用包内 Qwen 程序对合成音频做 CPU 转写。客机报告支持 Metal 时也执行 Metal 转写；缺少该能力时终端单列待验。镜像、来宾保护和临时资料校验与完整入口相同。
@@ -67,7 +67,7 @@ node test/scripts/package-guest-smoke.mjs --upgrades-only --from=1.5.3 --from=1.
 
 需要在同一个干净客机串行复测以上两组时，同时传 `--install-only --runtime-only`。每组使用独立产品资料，结束时汇总失败项。
 
-`--upgrades-only` 先检查最终安装包及所选 ZIP 的签名或摘要，再验证覆盖升级。1.5.3 基线核对聊天待发送附件的原文、分库索引 revision，以及合成录音的播放资格、时长和原始 WAV 字节。1.3.6 基线核对旧版知识库、索引和合成资料的保留。两个基线都使用原版 ASAR 的签名认证及缓存模块载入最终公开清单，冷启动确认可更新。归档替换及新版重启后，确认同一缓存已无更新可用、检查时间与自动下载关闭偏好保留。该步骤只在隔离 guest 的合成 profile 执行。原版 1.5.3 有已认证的旧 ZIP 时可下载兼容增量，原版 1.3.6 使用签名全量 ZIP。双计划传输与 Sparkle 安装分别由更新专项覆盖。
+`--upgrades-only` 先检查最终安装包及所选 ZIP 的签名或摘要，再验证覆盖升级。1.5.5 和 1.5.3 基线核对聊天待发送附件原文、分库索引 revision，以及合成录音的播放资格、时长和原始 WAV 字节。两个基线都使用原版 ASAR 的签名认证及缓存模块载入最终公开清单，冷启动确认可更新。归档替换及新版重启后，确认同一缓存已无更新可用、检查时间与自动下载关闭偏好保留。该步骤只在隔离 guest 的合成 profile 执行。增量、全量回退与 Sparkle 安装分别由更新专项覆盖。
 
 runner 仅分享白名单公开代码、依赖、模型和发行资产的只读临时输入；宿主 home、真实 Keychain、私有签名材料、账号、剪贴板、音频和 USB 均不共享。源依赖的编号副本只有在规范同名项存在时才跳过；代码通过普通归档在 guest 本地恢复，避免 virtiofs framework 链接问题。
 

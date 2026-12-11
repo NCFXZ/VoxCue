@@ -34,8 +34,8 @@ export async function verifyBundledProviderRuntimes(archive) {
   for (const [name, version] of [
     ['@microsoft/copilot-sdk', '2.0.11'],
     ['@microsoft/copilot-sdk-darwin-arm64', '2.0.11'],
-    ['@openai/codex', '0.175.0'],
-    ['@openai/codex-darwin-arm64', '0.175.0-darwin-arm64'],
+    ['@openai/codex', '0.177.1'],
+    ['@openai/codex-darwin-arm64', '0.177.1-darwin-arm64'],
   ]) {
     const manifest = asar.extractFile(archive, `node_modules/${name}/package.json`);
     assert.equal(JSON.parse(manifest).version, version, name);

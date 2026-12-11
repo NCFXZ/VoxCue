@@ -51,10 +51,14 @@ const baselines = {
     size: 641747208,
     sha256: 'fa4eeb8ee15eaa9e9fd9caaf8dc37e4a2c543039dbc18eb59b9e3cd84bd816ca',
   },
+  '1.5.5': {
+    size: 663631945,
+    sha256: 'cc7af56a08fe75d33e8df065ddf2bee1982660525d84f28d60b086ed0643c915',
+  },
 };
 export function upgradeBaselinesFor(args) {
   const choices = args.filter(arg => arg.startsWith('--from='));
-  if (!choices.length) return ['1.5.3', '1.3.6'];
+  if (!choices.length) return ['1.5.5', '1.5.3'];
   const versions = choices.map(choice => choice.slice('--from='.length));
   assert.ok(new Set(versions).size === versions.length &&
     versions.every(version => Object.hasOwn(baselines, version)), 'Select distinct authenticated upgrade baselines');

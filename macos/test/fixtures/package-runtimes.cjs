@@ -93,7 +93,7 @@ module.exports = async function verifyPackageRuntimes({ archive, directory, vers
     env,
     encoding: 'utf8',
     timeout: 10000,
-  }).trim(), 'codex-cli 0.175.0');
+  }).trim(), 'codex-cli 0.177.1');
   let codexProcess;
   const launch = (binary, args, options) => {
     assert.equal(binary, codexExecutable);
@@ -111,7 +111,7 @@ module.exports = async function verifyPackageRuntimes({ archive, directory, vers
     await runtime.stop();
   }
   assert.ok(codexProcess && (codexProcess.exitCode !== null || codexProcess.signalCode !== null));
-  console.log('PASS: final ASAR Codex 0.175.0 started and stopped with an empty isolated file credential store');
+  console.log('PASS: final ASAR Codex 0.177.1 started and stopped with an empty isolated file credential store');
   const { verifyCodexRenewal } = await import(pathToFileURL(path.join(__dirname, '../scripts/codex-renewal-fixture.mjs')));
   await verifyCodexRenewal({ Runtime: CodexUsageRuntime, spawn, root: path.join(directory, 'renewal') });
   if (verifyVault) await verifyCopilotVault({ load, executable: copilotProcess.spawnfile, directory, env });

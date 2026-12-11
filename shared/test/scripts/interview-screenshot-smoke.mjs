@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
 import { verifyContinuousCorners, cornerShapeNames } from './continuous-corners.mjs';
 import { waitForAsync } from './wait-for-async.mjs';
+import { assertFixedUiZoom } from './assert-fixed-ui-zoom.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import workspace from '../../scripts/workspace.mjs';
 await mkdir(path.join(testRoot, 'test/results'), { recursive: true });
@@ -190,7 +191,9 @@ try {
   await floating.waitForFunction(() =>
     document.documentElement.classList.contains('web-materials'),
   );
-  await floating.getByRole('button', { name: '静音后自动提交完整问题', exact: true }).click();
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR) await assertFixedUiZoom(app, floating);
+  const automaticAnswer = floating.getByRole('button', { name: '静音后自动提交完整问题', exact: true });
+  await automaticAnswer.click();
   await app.evaluate(
     ({ desktopCapturer, screen, nativeImage, BrowserWindow }) => {
       desktopCapturer.getSources = async (options) => {
@@ -853,6 +856,42 @@ try {
   assert.equal(await send.getAttribute('aria-label'), '发送面试问题');
   assert.equal(await camera.getAttribute('title'), null);
   assert.equal(await send.getAttribute('title'), null);
+
+  const automaticQuestion = '请说明截图中的合成状态。';
+  const beforeAutomatic = (await requests()).length;
+  await camera.click();
+  await waitCount(1);
+  await automaticAnswer.click();
+  assert.equal(await automaticAnswer.getAttribute('aria-pressed'), 'true');
+  const processedAt = await app.evaluate((_electron, text) => {
+    const at = Date.now();
+    const source = 'system';
+    const id = process.getBuiltinModule('crypto').randomUUID();
+    globalThis.screenshotSpeech({ type: 'speech-start', source });
+    globalThis.screenshotSpeech({ type: 'audio-progress', source, pending: false, processedThroughMs: at - 500 });
+    globalThis.screenshotSpeech({ type: 'segment', segment: {
+      id, text, source, final: true, startMs: at - 2000, endMs: at - 500, silenceStartMs: at - 1000,
+      reason: 'silence',
+    } });
+    return at;
+  }, automaticQuestion);
+  await floating.locator('.transcript-item p').getByText(automaticQuestion, { exact: true }).waitFor();
+  assert.equal((await requests()).length, beforeAutomatic, 'The final transcript waits for the full silence budget');
+  await app.evaluate((_electron, processedThroughMs) => globalThis.screenshotSpeech({
+    type: 'audio-progress', source: 'system', pending: false, processedThroughMs,
+  }), processedAt);
+  const automatic = await waitAnswer(beforeAutomatic + 1);
+  await waitCount(0);
+  await send.waitFor();
+  assert.equal((await requests()).length, beforeAutomatic + 1);
+  assert.equal(automatic.turns.at(-1).content, automaticQuestion);
+  assert.equal(automatic.turns.at(-1).files.length, 1);
+  assert.equal(automatic.imageInputs, 1);
+  assert.equal(automatic.imageFormat, true);
+  const automaticBubble = floating.locator('.floating-question').filter({ hasText: automaticQuestion });
+  await automaticBubble.locator('.interview-image-thumbnail').waitFor();
+  checks.push('one automatic transcript and its staged screenshot reach the model through IPC after synthetic silence');
+
   await floating.getByRole('button', { name: '结束面试', exact: true }).click();
   await Promise.all([
     floating.waitForEvent('close'),
@@ -861,12 +900,10 @@ try {
   const history = await evaluateHistory(main, async () => JSON.stringify(await fixtureHistory.read()));
   assert.ok(history?.includes('"screenshot":"only"'));
   assert.ok(!history.match(/data:image|iVBORw0KGgo|"bytes"|"preview"|screenshotIds/));
+  const archivedAnswers = JSON.parse(history).flatMap(record => record.answers);
+  assert.equal(archivedAnswers.find(answer => answer.question === automaticQuestion)?.images?.length, 1);
   const imageIds = [
-    ...new Set(
-      JSON.parse(history).flatMap((record) =>
-        record.answers.flatMap((answer) => answer.images?.map((image) => image.id) ?? []),
-      ),
-    ),
+    ...new Set(archivedAnswers.flatMap((answer) => answer.images?.map((image) => image.id) ?? [])),
   ];
   assert.ok(imageIds.length > 0, 'Sent screenshots remain referenced in the archived record');
   const owner = await main.evaluate(async () => 'account:' + (await window.desktop.cloudAccount({ action: 'status' })).state.user.id);

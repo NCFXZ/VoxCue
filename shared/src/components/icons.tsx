@@ -82,7 +82,7 @@ function icon(
   }>,
   loading = false,
 ) {
-  return ({ size = 20 }: { size?: number; strokeWidth?: number }) => (
+  return ({ size = 20 }: { size?: number }) => (
     <Component
       aria-hidden={true}
       data-ui-icon={true}

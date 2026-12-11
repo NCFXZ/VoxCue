@@ -368,16 +368,31 @@ try {
       assert.equal(material.fill, material.chatFill);
       assert.match(material.filter, /blur\(24px\)/);
       await captureRequested(page, name + '-header-' + (dark ? 'dark' : 'light'));
-      await scroll.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
+      await page.waitForFunction((selector) => {
+        const panel = document.querySelector(selector);
+        return panel && !panel.getAnimations().some((animation) =>
+          animation.playState === 'running' && animation.effect?.getTiming().iterations !== Infinity);
+      }, selector, { timeout: 5000 });
+      const geometry = await scroll.evaluate(async (node) => {
+        const settleLayout = () => new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const read = () => ({
+          scrollTop: node.scrollTop,
+          scrollHeight: node.scrollHeight,
+          clientHeight: node.clientHeight,
+          lastBottom: node.lastElementChild.getBoundingClientRect().bottom,
+          viewportBottom: node.getBoundingClientRect().bottom,
+        });
+        // Give the measured header and scrollbar gutter a frame to finish reflowing the rows.
+        await settleLayout();
+        node.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'instant' });
+        const before = read();
+        await settleLayout();
+        return { dpr: devicePixelRatio, width: node.getBoundingClientRect().width, before, after: read() };
       });
       assert.ok(
-        await scroll.evaluate((node) => {
-          const last = node.lastElementChild.getBoundingClientRect();
-          const box = node.getBoundingClientRect();
-          return last.bottom <= box.bottom + 1;
-        }),
-        'Last row remains fully reachable',
+        geometry.after.lastBottom <= geometry.after.viewportBottom + 1,
+        'Last row remains fully reachable: ' + JSON.stringify({ name, dark, geometry }),
       );
     }
     await scroll.evaluate((node) => {

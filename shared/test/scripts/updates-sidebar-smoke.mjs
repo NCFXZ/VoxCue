@@ -8,6 +8,7 @@ import { captureRequested } from './capture-requested.mjs';
 import { verifyRoundCapFrames } from './continuous-corners.mjs';
 import { assertInitialDownloadProgress, assertDownloadButton, pointAtControl } from './assert-download-button.mjs';
 import { assertLoadingIcon } from './assert-loading-icon.mjs';
+import { assertFixedUiZoom } from './assert-fixed-ui-zoom.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -67,6 +68,7 @@ const launch = async () => {
   const login = await app.firstWindow();
   await installUiAccount(app);
   const page = await connectUiAccount(app, login);
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR) await assertFixedUiZoom(app, page);
   page.setDefaultTimeout(20000);
   await page.getByRole('button', { name: '聊天模型', exact: true }).waitFor();
   assert.equal(await page.locator('.sidebar-service-status').count(), 0);
@@ -151,6 +153,19 @@ const morph = async (button, idleSelector, expandedSelector, trigger, expanded) 
           if (events.length > 40) events.shift();
         };
         for (const type of eventTypes) window.addEventListener(type, record, true);
+        const sampledTransitions = new Set();
+        const slowTransitions = () => {
+          for (const animation of element.getAnimations({ subtree: true })) {
+            if (!(animation instanceof CSSTransition) || sampledTransitions.has(animation)) continue;
+            sampledTransitions.add(animation);
+            // Keep the real transitions synchronized while sampling their short overlap.
+            animation.pause();
+            animation.currentTime = 0;
+            animation.playbackRate = 0.25;
+            animation.play();
+          }
+        };
+        element.addEventListener('transitionrun', slowTransitions);
         let triggered;
         globalThis.updateMorphTriggered = () => {
           triggered = performance.now();
@@ -189,6 +204,7 @@ const morph = async (button, idleSelector, expandedSelector, trigger, expanded) 
             requestAnimationFrame(sample);
           else {
             for (const type of eventTypes) window.removeEventListener(type, record, true);
+            element.removeEventListener('transitionrun', slowTransitions);
             resolve(frames);
           }
         };

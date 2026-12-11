@@ -342,8 +342,9 @@ export const useInterview = create<InterviewState>((set, get) => ({
     )
       return false;
     const input = (state.inputDraft ?? state.draftQuestion).trim();
-    if (!input && !fallbackQuestion.trim() && !state.screenshots.length) return false;
-    const text = input || (state.screenshots.length ? '' : fallbackQuestion.trim());
+    const hasScreenshots = state.screenshots.some((shot) => !pendingScreenshotRemovals.has(shot.id));
+    if (!input && !fallbackQuestion.trim() && !hasScreenshots) return false;
+    const text = input || (hasScreenshots ? '' : fallbackQuestion.trim());
     if (text.length > 6000) {
       set({ error: '待提交问题超过6000字，请在输入框整理后手动发送。' });
       return false;
@@ -388,7 +389,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     try {
       const screenshotIds = includeScreenshots || automatic
         ? get().screenshots
-            .filter((shot) => !automatic || !pendingScreenshotRemovals.has(shot.id))
+            .filter((shot) => !pendingScreenshotRemovals.has(shot.id))
             .map((shot) => shot.id)
         : [];
       const source = questionSource(get().inputMode);
@@ -1423,7 +1424,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
     if (
       answer.screenshot &&
       (!screenshotIds.length ||
-        screenshotIds.some((id) => !get().screenshots.some((shot) => shot.id === id)))
+        screenshotIds.some((id) =>
+          pendingScreenshotRemovals.has(id) || !get().screenshots.some((shot) => shot.id === id)))
     ) {
       set({ error: '原截图已移除，请重新截图后发送。' });
       return;

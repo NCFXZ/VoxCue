@@ -23,7 +23,8 @@ await writeFile(feedFile, JSON.stringify({ schemaVersion: 2, announcements: [
   notice('wrong-below', { versionFilter: { type: 'lt', version: packageInfo.version } }),
   notice('signed-in', { audience: 'signed-in', title: '已登录公告' }),
   notice('expired', { expiresAt: '2000-01-01T00:00:00Z' }),
-  notice('expires-first', { audience: 'signed-out', expiresAt: 'FIRST_FETCH_PLUS_8_SECONDS', title: '即将过期的合成公告' }),
+  notice('scheduled', { audience: 'signed-out', startsAt: 'FIRST_FETCH_PLUS_8_SECONDS', title: '预约显示的合成公告' }),
+  notice('expires-first', { audience: 'signed-out', expiresAt: 'FIRST_FETCH_PLUS_12_SECONDS', title: '即将过期的合成公告' }),
   notice('counter', { audience: 'signed-out', versionFilter: { type: 'lt', version: nextVersion },
     title: { 'zh-CN': '公告预览', en: 'Announcement preview' },
     subtitle: { 'zh-CN': '这是一条本机合成公告，用于验证版本、登录状态和关闭行为。', en: 'Synthetic notice for version, sign-in and dismissal checks.' },
@@ -42,8 +43,13 @@ await writeFile(entryFile, [
   "const offlineFetch=globalThis.fetch;",
   "globalThis.fetch=async function(input,options){",
   " if(input!=='https://voxcue.com.cn/app/voxcue-announcements-v2.json')return offlineFetch(input,options);",
+  " globalThis.announcementFeedRequests=(globalThis.announcementFeedRequests??0)+1;",
   " const feed=JSON.parse(fs.readFileSync(feedFile,'utf8'));",
-  " for(const item of feed.announcements)if(item.expiresAt==='FIRST_FETCH_PLUS_8_SECONDS')item.expiresAt=new Date(Date.now()+8000).toISOString();",
+  " const fetchedAt=Date.now();",
+  " for(const item of feed.announcements){",
+  "  if(item.startsAt==='FIRST_FETCH_PLUS_8_SECONDS')item.startsAt=new Date(fetchedAt+8000).toISOString();",
+  "  if(item.expiresAt==='FIRST_FETCH_PLUS_12_SECONDS')item.expiresAt=new Date(fetchedAt+12000).toISOString();",
+  " }",
   " fs.writeFileSync(feedFile,JSON.stringify(feed));",
   " return new Response(JSON.stringify(feed),{headers:{'content-type':'application/json'}});",
   "};",
@@ -94,10 +100,19 @@ const savedCount = id => page.evaluate(id => JSON.parse(localStorage.getItem('vo
 try {
   await launch();
   await banner().getByText('即将过期的合成公告', { exact: true }).waitFor();
+  await banner().getByText('预约显示的合成公告', { exact: true }).waitFor();
+  const beforeExpiry = await page.evaluate(() => window.desktop.announcements());
+  assert.ok(beforeExpiry.ok && beforeExpiry.announcements.some(item => item.id === 'expires-first'),
+    'The scheduled start takes priority before the previously visible notice expires');
+  assert.equal(await app.evaluate(() => globalThis.announcementFeedRequests), 1,
+    'The prefetched v2 notice starts in the open preparation page without another fetch');
+  await banner().getByRole('button', { name: '不再显示', exact: true }).click();
+  assert.equal(await savedCount('scheduled'), 3);
   await banner().getByText('公告预览', { exact: true }).waitFor();
   const result = await page.evaluate(() => window.desktop.announcements());
   assert.equal(result.ok, true);
-  assert.deepEqual(result.announcements.map(item => item.id), ['counter', 'web', 'no-action']);
+  assert.deepEqual(result.announcements.map(item => item.id), ['scheduled', 'counter', 'web', 'no-action']);
+  assert.ok(Number.isSafeInteger(result.announcements[0].startsAt));
 
   await page.evaluate(() => localStorage.setItem('voxcue-update-notice-v1', JSON.stringify({ version: '0.0.1', pending: false })));
   await page.reload();
@@ -179,5 +194,5 @@ try {
   assert.ok(signed.announcements.some(item => item.id === 'signed-in'));
   assert.ok(!signed.announcements.some(item => item.id === 'counter'), 'Main-account sign-in controls audience matching');
   assert.deepEqual(errors, []);
-  console.log('PASS: real announcement IPC/feed validation, login/version/expiry filtering, live expiry, update priority, localized actions/icons, settings highlight, no-action cards, X x3 across app restarts, permanent dismissal and per-owner separation; owned synthetic profiles only');
+  console.log('PASS: real announcement IPC/feed validation, login/version/expiry filtering, prefetched v2 start and live expiry, update priority, localized actions/icons, settings highlight, no-action cards, X x3 across app restarts, permanent dismissal and per-owner separation; owned synthetic profiles only');
 } finally { if (app) await closeUiApp(app); }

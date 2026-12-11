@@ -2,21 +2,23 @@
 
 ## 1.5.6 Codex 与定时公告
 
-- Codex 固定至 0.177.1，Windows 使用同版本 x64 运行时。Mac 本机同步平台依赖和冻结锁，复验实际包内 arm64 启动。Copilot SDK 沿用当前稳定版 2.0.11。[Windows 包内核对](windows/test/scripts/security-package-smoke.mjs)
-- 官网新版公告配置提前下发开始时间，客户端在对应时刻显示并在过期时隐藏。原公告配置继续服务旧客户端。官网生成脚本已支持双接口，待官网部署新版配置后线上预约生效。[公告格式和部署](shared/docs/ANNOUNCEMENTS.md) · [开始与过期单测](shared/test/unit/announcement-store.test.ts)
+- Codex 固定至 0.177.1。Mac arm64 别名、冻结锁和包内断言已同步至 Windows x64 的同版运行时。Copilot SDK 和伴随运行时固定为 2.0.11。正式 Mac ASAR 通过独立客机入口验收。[Windows 包内核对](windows/test/scripts/security-package-smoke.mjs) · [Mac 包内核对](macos/test/fixtures/package-runtimes.cjs)
+- 官网新版公告配置提前下发开始时间，客户端在对应时刻显示并在过期时隐藏，保留 v1 回退。官网生成脚本已支持双接口，待部署 v2 后进行线上验收。[公告格式和部署](shared/docs/ANNOUNCEMENTS.md) · [预约公告桌面回归](shared/test/scripts/announcement-ui-smoke.mjs)
 - 发布回归补齐了公告响应正文在传输途中断开时的处理。暂时断网时保留最近验证的公告，无效配置及超限正文仍拒绝。[公告传输回归](shared/test/unit/announcements.test.ts)
+- 公告日期校验拒绝日历上不存在的日期，带时区的有效日期继续按真实时刻计算。[公告校验](shared/electron/contracts/announcements.ts)
 
 ## 1.5.6 共享更新提醒
 
 - 关闭自动下载时，准备页提醒有新版本，用户点击后沿用「关于与更新」的下载按钮和进度。开启自动下载时，准备页和侧栏保持静默，设置仍可查看进度。两种方式均在校验通过后提醒重启安装，并沿用现有保存确认和面试期间安装限制。[更新状态回归](shared/test/unit/update-notice.test.ts) · [通知与侧栏桌面回归](shared/test/scripts/updates-sidebar-smoke.mjs)
 - 下载及安装提醒的关闭仅在本次打开期间有效。下次打开时，仍有更新就再次提示，已运行对应或更新版本时结束该提醒。[重开及版本回归](shared/test/unit/update-notice.test.ts)
+- Mac 原生更新夹具从后台自动下载开始，按同一主进程时钟核对中断后的一小时冷却，重开仍可手动下载。[更新缓存回归](macos/test/scripts/update-cache-checks.mjs)
 
 ## 1.5.6 共享面试修复
 
 - 面板折叠时保留不可见对话的排版尺寸和滚动位置，展开时复用。外观和展开、折叠动画沿用原实现。[面板动效回归](shared/test/scripts/interview-motion-smoke.mjs)
 - 发布回归修复了全局隐藏样式清空折叠面板尺寸的问题。整组面板用折叠状态及 `inert` 保留排版，单独关闭转写区仍沿用原行为。
 - 自动提问随转写发送当前已暂存的截图，同时沿用静音门槛和语气词过滤。截图归档成功且请求发出后从输入框清除。失败或停止时恢复原图供重试，面试结束或重置后丢弃旧请求的写回。[截图状态回归](shared/test/unit/interview-screenshot-store.test.ts) · [主进程附件验证](shared/test/unit/desktop-ipc.test.ts)
-- 发布回归修正截图移除与自动提问同时发生的情况。自动发送跳过正在移除的截图，保留问题及其余待发截图。
+- 自动提问和手动发送均跳过正在移除的截图。移除最后一张时，仍可发送已输入的问题。[截图状态回归](shared/test/unit/interview-screenshot-store.test.ts)
 - 改动在共享层，Windows 与 macOS 本机面板、截图回归在可交互且解锁的桌面复验。[面试截图专项](shared/test/scripts/interview-screenshot-smoke.mjs)
 
 ## 1.5.6 发行接续
@@ -25,6 +27,9 @@
 - Windows 客机用保留的原始 1.5.5 安装包和商店包验证覆盖升级，分别通过 `--nsis-upgrade-1.5.5` 与 `--appx-upgrade-1.5.5` 进入。[客机验收](windows/test/scripts/store-sandbox-smoke.mjs)
 - Windows 源码标签 `v1.5.6` 指向 `d282812`。GitHub 与 CNB 上的 EXE、blockmap 和签名更新清单为同一组资产。CNB 公开索引保留现有 macOS 和历史发行，待 Mac 本机验收后追加本版附件。[源码](https://github.com/NCFXZ/VoxCue/tree/v1.5.6) · [GitHub 发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.6)
 - Microsoft Store x64 `2.5.6.0` 已在第 19 次提交中送交认证。中英文商店说明使用本版更新日志。[Partner Center](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/overview)
+- Mac 1.5.6 本机手测入口为 `macos/VoxCue.app`。在 `macos/` 运行 `corepack pnpm build` 重建当前签名应用，再正常退出已打开的旧实例并重新打开项目入口。
+- Mac 1.5.6 客机入口使用原版 1.5.5 与 1.5.3 的签名 ZIP 覆盖升级，核对索引、原始附件、录音和设置保留。Sparkle 安装与差分传输由本机更新专项补验。[Mac 客机验收](macos/docs/TEST_GUEST.md)
+- 本轮执行 macOS 清理、代码审查、单测、完整功能与定向五档视觉回归。验收后推送源码 `main`，保留既有 Windows `v1.5.6` 源码标签，再向同一发行标签追加 Mac 原始签名资产。[测试入口](shared/test/README.md) · [发行顺序](shared/docs/DOWNLOAD_CHANNELS.md#发布顺序)
 
 ## macOS 1.5.5 接续
 
