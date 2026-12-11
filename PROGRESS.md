@@ -25,11 +25,11 @@
 
 - Windows 1.5.6、Microsoft Store 2.5.6.0，公开 GitHub 与 CNB 共用 `v1.5.6`。按 [下载渠道](shared/docs/DOWNLOAD_CHANNELS.md) 验证签名安装包、更新清单和 blockmap。两端功能范围一致。[中英文更新日志](shared/docs/1.5.6_UPDATE.md) · [Mac 逐项对齐](shared/docs/MACOS_1.5.6_HANDOFF.md)
 - Windows 客机用保留的原始 1.5.5 安装包和商店包验证覆盖升级，分别通过 `--nsis-upgrade-1.5.5` 与 `--appx-upgrade-1.5.5` 进入。[客机验收](windows/test/scripts/store-sandbox-smoke.mjs)
-- Windows 源码标签 `v1.5.6` 指向 `d282812`。GitHub 与 CNB 上的 EXE、blockmap 和签名更新清单为同一组资产。CNB 公开索引保留现有 macOS 和历史发行，待 Mac 本机验收后追加本版附件。[源码](https://github.com/NCFXZ/VoxCue/tree/v1.5.6) · [GitHub 发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.6)
+- Windows 源码标签 `v1.5.6` 指向 `d282812`。GitHub 与 CNB 上的 EXE、blockmap 和签名更新清单为同一组资产。[源码](https://github.com/NCFXZ/VoxCue/tree/v1.5.6) · [GitHub 发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.6)
 - Microsoft Store x64 `2.5.6.0` 已在第 19 次提交中送交认证。中英文商店说明使用本版更新日志。[Partner Center](https://partner.microsoft.com/en-us/dashboard/products/9PBBVWZXMBPW/overview)
+- Mac arm64 1.5.6 源码位于 `main` 的 `4352619`。GitHub 与 CNB 的 `v1.5.6` 共用原始签名 DMG、更新 ZIP、清单和两份增量计划，基线分别为 1.5.5 与 1.5.3。CNB 公开索引已合并 Mac 更新入口。[Mac 源码](https://github.com/NCFXZ/VoxCue/commit/43526199d8afed95fb0f32923b2a99e8ad8d08ae) · [GitHub 发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) · [CNB 发行](https://cnb.cool/voxcue-release/voxcue-release/-/releases/tag/v1.5.6) · [公开索引](https://cnb.cool/voxcue-release/voxcue-release/-/git/raw/main/releases.json)
 - Mac 1.5.6 本机手测入口为 `macos/VoxCue.app`。在 `macos/` 运行 `corepack pnpm build` 重建当前签名应用，再正常退出已打开的旧实例并重新打开项目入口。
 - Mac 1.5.6 客机入口使用原版 1.5.5 与 1.5.3 的签名 ZIP 覆盖升级，核对索引、原始附件、录音和设置保留。Sparkle 安装与差分传输由本机更新专项补验。[Mac 客机验收](macos/docs/TEST_GUEST.md)
-- 本轮执行 macOS 清理、代码审查、单测、完整功能与定向五档视觉回归。验收后推送源码 `main`，保留既有 Windows `v1.5.6` 源码标签，再向同一发行标签追加 Mac 原始签名资产。[测试入口](shared/test/README.md) · [发行顺序](shared/docs/DOWNLOAD_CHANNELS.md#发布顺序)
 
 ## macOS 1.5.5 接续
 
