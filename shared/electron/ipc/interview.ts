@@ -169,7 +169,8 @@ export function registerInterviewIpc(d: {
       typeof v.modelId !== 'string' ||
       v.modelId.length > 200 ||
       (v.effort !== undefined && !reasoningEfforts.includes(v.effort)) ||
-      (v.automaticTranscriptId !== undefined && ((v.automaticTranscriptId !== null && !telemetryUuid(v.automaticTranscriptId)) || !v.question?.trim() || ids.length > 0)) ||
+      (v.automaticTranscriptId !== undefined &&
+        ((v.automaticTranscriptId !== null && !telemetryUuid(v.automaticTranscriptId)) || !v.question?.trim())) ||
       Object.keys(v).some(
         (key) => !['id', 'question', 'modelId', 'effort', 'screenshotIds', 'automaticTranscriptId'].includes(key),
       )

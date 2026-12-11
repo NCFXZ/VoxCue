@@ -134,8 +134,8 @@ export function FloatingInterview() {
     }
   }, []);
   const [resizing, setResizing] = useState(false);
-  const transcriptScroll = useFollowScroll(state.transcripts);
-  const answerScroll = useFollowScroll(state.answers);
+  const transcriptScroll = useFollowScroll(state.transcripts, undefined, { hidden: collapsed });
+  const answerScroll = useFollowScroll(state.answers, undefined, { hidden: collapsed });
   const sentQuestions = useRef(new Set<string>());
   useLayoutEffect(() => {
     const sent = sentQuestions.current;
@@ -164,12 +164,20 @@ export function FloatingInterview() {
   const currentInput = state.inputDraft ?? state.draftQuestion;
   const inputRef = useTextareaSize(currentInput, 1, 6);
   const shell = useRef<HTMLDivElement>(null);
+  const panels = useRef<HTMLDivElement>(null);
+  const foldedPanelHeight = useRef<number>(interviewLayout.panelHeight);
+  function setPanelsCollapsed(value: boolean) {
+    const panel = panels.current;
+    if (value && panel && !panel.hasAttribute('data-folded'))
+      foldedPanelHeight.current = panel.getBoundingClientRect().height;
+    setCollapsed(value);
+  }
   useInterviewRendererReady(rendererRevision, shell, setError);
   const panelMotion = useInterviewPanelMotion({
     shell,
     collapsed,
     transcriptVisible: showTranscript,
-    setCollapsed,
+    setCollapsed: setPanelsCollapsed,
     setTranscriptVisible: setShowTranscript,
     canStart: () =>
       !settingsChanging.current && !dragging.current && !resizing && !windowDrag.active.current,
@@ -346,7 +354,7 @@ export function FloatingInterview() {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['open'],
+      attributeFilter: ['open', 'hidden', 'data-folded'],
     });
     document
       .querySelectorAll('.floating-toolbar, .floating-panels, .floating-notices')
@@ -661,7 +669,9 @@ export function FloatingInterview() {
         data-panel-motion={panelMotion.motion ?? undefined}
         style={
           {
-            '--panel-height': `max(0px, calc(var(--interview-height, 100dvh) - ${interviewLayout.chromeHeight}px))`,
+            '--panel-height': collapsed
+              ? `${foldedPanelHeight.current}px`
+              : `max(0px, calc(var(--interview-height, 100dvh) - ${interviewLayout.chromeHeight}px))`,
             '--interview-font-size': `${fontSize}px`,
             '--transcript-width': `calc(var(--panel-height) * ${interviewLayout.transcriptWidth / interviewLayout.panelHeight})`,
             '--answer-width': `calc(var(--panel-height) * ${interviewLayout.answerWidth / interviewLayout.panelHeight})`,
@@ -762,7 +772,9 @@ export function FloatingInterview() {
           </div>
         </header>
         <div
-          hidden={collapsed}
+          ref={panels}
+          data-folded={collapsed || undefined}
+          inert={collapsed}
           className={`floating-panels ${showTranscript ? '' : 'answer-only'}`}
         >
           <section className="floating-panel floating-transcript" hidden={!showTranscript}>

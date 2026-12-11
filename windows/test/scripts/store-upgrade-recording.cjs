@@ -11,7 +11,7 @@ assert.equal(os.homedir().toLowerCase(), 'c:\\users\\wdagutilityaccount');
 assert.ok(['seed', 'verify'].includes(mode));
 assert.equal(__dirname.toLowerCase(), 'c:\\voxcuestoreinput');
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
-assert.ok(['1.5.2', '1.5.3'].includes(config.previous.version));
+assert.ok(['1.5.2', '1.5.3', '1.5.5'].includes(config.previous.version));
 assert.match(config.nonce, /^[a-f0-9-]{36}$/);
 assert.match(config.recording.name, /^\d{13}-[a-f0-9-]{36}\.wav$/);
 assert.match(config.recording.sha256, /^[a-f0-9]{64}$/);

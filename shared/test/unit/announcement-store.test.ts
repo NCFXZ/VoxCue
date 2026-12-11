@@ -68,6 +68,77 @@ it('removes an expired notice without another network request while the page rem
   expect(read).toHaveBeenCalledOnce();
 });
 
+it('starts prefetched announcements at their boundary, preserves feed order and expires them without refetching', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+  const scheduled = {
+    ...items('scheduled', '2026-11-23T00:00:04Z')[0],
+    startsAt: Date.parse('2026-11-23T00:00:02Z'),
+  };
+  const read = vi.fn(async (): Promise<AnnouncementsResult> => ({
+    ok: true, announcements: [scheduled, ...items('already-visible', '2026-11-23T00:00:03Z')],
+  }));
+  const { store } = await connect(storage(), read);
+  await store.getState().refresh();
+  const visibleIds = () => store.getState().items.map(item => item.id);
+  expect(visibleIds()).toEqual(['already-visible']);
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(visibleIds()).toEqual(['already-visible']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visibleIds()).toEqual(['scheduled', 'already-visible']);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(visibleIds()).toEqual(['scheduled']);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(visibleIds()).toEqual([]);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('keeps the start boundary when a refresh returns the same feed and preserves dismissal', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+  const scheduled = {
+    ...items('scheduled', '2026-11-23T00:00:04Z')[0],
+    startsAt: Date.parse('2026-11-23T00:00:02Z'),
+  };
+  const read = vi.fn(async (): Promise<AnnouncementsResult> => ({ ok: true, announcements: [scheduled] }));
+  const { store } = await connect(storage(), read);
+  await store.getState().refresh();
+  expect(store.getState().items).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1200);
+  await store.getState().refresh();
+  await vi.advanceTimersByTimeAsync(799);
+  expect(store.getState().items).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.getState().items).toEqual([scheduled]);
+  store.getState().dismiss('scheduled');
+  await store.getState().refresh();
+  expect(store.getState().items).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { ok: true, announcements: [] },
+  { ok: false, error: '公告配置无效' },
+] satisfies AnnouncementsResult[])(
+  'clears prefetched future announcements when the next response withdraws or invalidates the feed (%j)',
+  async result => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+    const scheduled = {
+      ...items('scheduled', '2026-11-23T00:00:04Z')[0],
+      startsAt: Date.parse('2026-11-23T00:00:02Z'),
+    };
+    const read = vi.fn(async (): Promise<AnnouncementsResult> => ({ ok: true, announcements: [scheduled] }));
+    const { store } = await connect(storage(), read);
+    await store.getState().refresh();
+    read.mockResolvedValueOnce(result);
+    await store.getState().refresh();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.getState().items).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('drops a late result after profile cleanup and isolates the next owner\'s preferences', async () => {
   let release!: (value: AnnouncementsResult) => void;
   const read = vi.fn(() => new Promise<AnnouncementsResult>(resolve => { release = resolve; }));

@@ -466,20 +466,23 @@ try {
     }
   });
   assert.ok(partial.bytes > 0 && partial.bytes < installerSize);
-  const cancelStarted = Date.now();
   const interrupted = await app.evaluate(async (_, pending) => {
     const fs = process.getBuiltinModule('fs');
     const path = process.getBuiltinModule('path');
+    const cancelStarted = Date.now();
     await globalThis.platformUpdates.dispose();
     await globalThis.interruptedUpdateStart;
     const cache = JSON.parse(fs.readFileSync(path.join(globalThis.platformCacheDirectory, 'release-cache.json'), 'utf8'));
-    return { cache, remaining: fs.existsSync(pending) ? fs.readdirSync(pending) : [] };
+    return { cache, cancelStarted, remaining: fs.existsSync(pending) ? fs.readdirSync(pending) : [] };
   }, partial.pending);
   assert.ok(!interrupted.remaining.includes(partial.name), 'Dispose removes the actual interrupted installer');
   for (const name of [info.path, `temp-${info.path}`, `0-temp-${info.path}`, `1-temp-${info.path}`, `2-temp-${info.path}`])
     assert.ok(!interrupted.remaining.includes(name), 'No known partial installer survives disposal');
   assert.equal(interrupted.cache.download, undefined);
-  assert.ok(interrupted.cache.notBefore >= cancelStarted + 60 * 60 * 1000, 'Interrupted automatic downloads persist an hourly cooldown');
+  const cooldownMs = interrupted.cache.notBefore - interrupted.cancelStarted;
+  const expectedCooldownMs = 60 * 60 * 1000;
+  assert.ok(cooldownMs >= expectedCooldownMs,
+    `Interrupted automatic downloads must persist at least ${expectedCooldownMs} ms of cooldown (actual ${cooldownMs} ms)`);
   const beforeInterruptedRestart = { ...transportCounts };
   const interruptedRestart = await app.evaluate(async () => {
     globalThis.createPlatformUpdates(true, 'interrupted');

@@ -811,6 +811,7 @@ try {
       samples.push(`${selector} ${geometry.gap.toFixed(1)}px`);
     }
     console.log(`Interview answer caret (${reducedMotion}), final glyph gaps: ${samples.join(', ')}`);
+    await waitCount(0);
     await app.evaluate(() => globalThis.screenshotFixture.finishReply());
     await reply.getByText('回答第二段。', { exact: true }).waitFor();
     await reply.locator('.typing-caret').waitFor({ state: 'detached' });

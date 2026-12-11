@@ -18,14 +18,25 @@ export const useAnnouncements = create<AnnouncementStore>((set, get) => {
   let counts = new Map<string, number>();
   const dismissed = new Set<string>();
   let job: Promise<void> | undefined;
-  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let boundaryTimer: ReturnType<typeof setTimeout> | undefined;
   function publish() {
-    clearTimeout(expiryTimer);
-    const items = available.filter(item => item.expiresAt > Date.now() &&
-      !dismissed.has(item.id) && (counts.get(item.id) ?? 0) < 3);
+    clearTimeout(boundaryTimer);
+    const now = Date.now();
+    const items: Announcement[] = [];
+    let nextBoundary = Infinity;
+    for (const item of available) {
+      if (item.expiresAt <= now || dismissed.has(item.id) || (counts.get(item.id) ?? 0) >= 3) continue;
+      if (item.startsAt !== undefined && item.startsAt > now) {
+        nextBoundary = Math.min(nextBoundary, item.startsAt);
+      } else {
+        items.push(item);
+        nextBoundary = Math.min(nextBoundary, item.expiresAt);
+      }
+    }
+    boundaryTimer = Number.isFinite(nextBoundary)
+      ? setTimeout(publish, Math.min(2_147_483_647, Math.max(1, nextBoundary - now)))
+      : undefined;
     set({ items });
-    if (items.length) expiryTimer = setTimeout(publish,
-      Math.min(2_147_483_647, Math.max(1, Math.min(...items.map(item => item.expiresAt)) - Date.now())));
   }
   return {
     items: [], error: null,
@@ -53,7 +64,8 @@ export const useAnnouncements = create<AnnouncementStore>((set, get) => {
         active = false;
         ++generation;
         job = undefined;
-        clearTimeout(expiryTimer);
+        available = [];
+        clearTimeout(boundaryTimer);
         clearInterval(poll);
         window.removeEventListener('focus', refresh);
         set({ items: [], error: null });

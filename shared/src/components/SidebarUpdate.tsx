@@ -1,21 +1,21 @@
 import { t } from '../i18n';
-import { useUpdates } from '../stores/updates';
+import { selectUpdateActionPhase, useUpdates } from '../stores/updates';
 import { Button } from './ui/button';
 import { DownloadButton } from './DownloadButton';
 import { Download, Loader, Update } from './icons';
 
 export function SidebarUpdate() {
-  const { state, run } = useUpdates();
-  if (!state?.availableVersion) return null;
-  if (!['available', 'downloading', 'downloaded', 'installing', 'error'].includes(state.phase))
-    return null;
-  const downloaded = state.phase === 'downloaded';
-  const installing = state.phase === 'installing';
-  return state.phase === 'downloading' ? (
+  const updates = useUpdates();
+  const phase = selectUpdateActionPhase(updates);
+  const { state, run } = updates;
+  if (!state || !phase) return null;
+  const downloaded = phase === 'downloaded';
+  const installing = phase === 'installing';
+  return phase === 'downloading' ? (
     <DownloadButton
       className="sidebar-update"
       iconOnly
-      label={t('更新')}
+      label="更新"
       hoverLabel={t('取消下载')}
       progress={state.progress}
       onCancel={() => void run('cancel')}

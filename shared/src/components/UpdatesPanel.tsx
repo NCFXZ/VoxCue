@@ -121,7 +121,7 @@ export function UpdatesPanel() {
         <ActionTransition>
           {state?.phase === 'downloading' ? (
             <DownloadButton
-              label={t('更新')}
+              label="更新"
               progress={state.progress}
               onCancel={() => void updates.run('cancel')}
             />

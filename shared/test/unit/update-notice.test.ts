@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { UpdateState } from '../../electron/contracts/updates';
+import type { UpdateCall, UpdateState } from '../../electron/contracts/updates';
 import { recordUpdateLaunch, releaseNotesUrl, saveUpdateNotice } from '../../src/services/updates';
 
 afterEach(() => {
@@ -62,15 +62,20 @@ async function connect(saved: ReturnType<typeof storage>, currentVersion: string
   };
   let receive!: (event: UpdateState) => void;
   const unsubscribe = vi.fn();
+  const updates = vi.fn(async (_call: UpdateCall) => state);
   vi.stubGlobal('localStorage', saved);
   vi.stubGlobal('window', { desktop: {
-    updates: vi.fn(async () => state),
+    updates,
     onUpdateEvent: (listener: typeof receive) => { receive = listener; return unsubscribe; },
   } });
-  const { useUpdates } = await import('../../src/stores/updates');
+  const { useUpdates, selectUpdateReminder } = await import('../../src/stores/updates');
   const disconnect = useUpdates.getState().connect();
   await vi.waitFor(() => expect(useUpdates.getState().state).not.toBeNull());
-  return { useUpdates, disconnect, unsubscribe, send: (patch: Partial<UpdateState>) => receive({ ...state, ...patch }) };
+  return {
+    useUpdates, disconnect, unsubscribe, updates,
+    reminder: () => selectUpdateReminder(useUpdates.getState()),
+    send: (patch: Partial<UpdateState>) => receive({ ...state, ...patch }),
+  };
 }
 
 it('download and install phases do not announce an update until the newer version actually starts', async () => {
@@ -105,5 +110,101 @@ it('a failed dismissal save keeps the notice actionable and permits a successful
   useUpdates.getState().dismissNotice();
   expect(useUpdates.getState()).toMatchObject({ noticeVersion: null, noticeError: null });
   expect(recordUpdateLaunch(saved, '1.3.2')).toBeNull();
+  disconnect();
+});
+
+it('dismisses an offer for the session and still shows the install reminder when that version is ready', async () => {
+  const { useUpdates, updates, reminder, send, disconnect } = await connect(storage(), '1.5.5');
+  const available = { autoDownload: false, availableVersion: '1.5.6' };
+  send({ ...available, revision: 1, phase: 'available' });
+  expect(reminder()).toBe('available');
+  expect(updates.mock.calls).toEqual([[{ op: 'status' }]]);
+  useUpdates.getState().dismissReminder();
+  send({ ...available, revision: 2, phase: 'available' });
+  expect(reminder()).toBeNull();
+  send({ ...available, revision: 3, phase: 'downloaded', progress: 100 });
+  expect(reminder()).toBe('downloaded');
+  disconnect();
+});
+
+it.each(['available', 'downloaded'] as const)(
+  'shows the %s reminder again on next launch with the same profile',
+  async (phase) => {
+    const saved = storage();
+    const update = { phase, autoDownload: false, availableVersion: '1.5.6' };
+    const first = await connect(saved, '1.5.5');
+    first.send({ ...update, revision: 1 });
+    expect(first.reminder()).toBe(phase);
+    saved.setItem.mockClear();
+    first.useUpdates.getState().dismissReminder();
+    first.send({ ...update, revision: 2 });
+    expect(first.reminder()).toBeNull();
+    expect(saved.setItem).not.toHaveBeenCalled();
+    first.disconnect();
+
+    const next = await connect(saved, '1.5.5');
+    next.send({ ...update, revision: 1 });
+    expect(next.reminder()).toBe(phase);
+    next.disconnect();
+
+    const latest = await connect(saved, '1.5.6+build');
+    latest.send({ ...update, revision: 1 });
+    expect(latest.reminder()).toBeNull();
+    latest.send({ ...update, availableVersion: '1.5.7', revision: 2 });
+    expect(latest.reminder()).toBe(phase);
+    latest.disconnect();
+  },
+);
+
+it('opens a new main-window connection with a fresh reminder even if the store is reused', async () => {
+  const { useUpdates, reminder, send, disconnect } = await connect(storage(), '1.5.5');
+  send({ revision: 1, autoDownload: false, phase: 'available', availableVersion: '1.5.6' });
+  useUpdates.getState().dismissReminder();
+  expect(reminder()).toBeNull();
+  disconnect();
+  const reconnect = useUpdates.getState().connect();
+  expect(reminder()).toBe('available');
+  reconnect();
+});
+
+it('keeps an in-flight automatic download silent if the preference is switched off', async () => {
+  const { reminder, send, disconnect } = await connect(storage(), '1.5.5');
+  const available = { availableVersion: '1.5.6' };
+  send({ ...available, revision: 1, phase: 'available' });
+  expect(reminder()).toBeNull();
+  send({ ...available, revision: 2, phase: 'downloading', progress: 56 });
+  expect(reminder()).toBeNull();
+  send({ ...available, revision: 3, autoDownload: false, phase: 'downloading', progress: 80 });
+  expect(reminder()).toBeNull();
+  send({ ...available, revision: 4, autoDownload: false, phase: 'downloaded', progress: 100 });
+  expect(reminder()).toBe('downloaded');
+  disconnect();
+});
+
+it('retains visible progress after a manual download click and allows retry after cancellation', async () => {
+  const { useUpdates, updates, reminder, send, disconnect } = await connect(storage(), '1.5.5');
+  const available = { autoDownload: false, availableVersion: '1.5.6' };
+  send({ ...available, revision: 1, phase: 'available' });
+  let finish!: (state: UpdateState) => void;
+  updates.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const pending = useUpdates.getState().run('download');
+  expect(updates).toHaveBeenLastCalledWith({ op: 'download' });
+  send({ ...available, revision: 2, phase: 'downloading', progress: 70 });
+  expect(reminder()).toBe('downloading');
+  send({ ...available, revision: 3, phase: 'available' });
+  expect(reminder()).toBe('available');
+  const cancelled = useUpdates.getState().state!;
+  let finishRetry!: (state: UpdateState) => void;
+  updates.mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+  const retry = useUpdates.getState().run('download');
+  send({ ...available, revision: 4, phase: 'downloading', progress: 20 });
+  finish(cancelled);
+  await pending;
+  expect(reminder()).toBe('downloading');
+  send({ ...available, revision: 5, phase: 'downloaded', progress: 100 });
+  finishRetry(useUpdates.getState().state!);
+  await retry;
+  expect(reminder()).toBe('downloaded');
+  expect(useUpdates.getState().manualDownloadVersion).toBeNull();
   disconnect();
 });

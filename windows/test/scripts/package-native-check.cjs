@@ -260,7 +260,7 @@ async function checkSdk(load, unpacked, work) {
     env: { ...env, CODEX_HOME: keyringHome }, encoding: 'utf8', windowsHide: true, timeout: 10000,
   });
   assert.equal(cliVersion.status, 0);
-  assert.equal(cliVersion.stdout.trim(), 'codex-cli 0.175.0');
+  assert.equal(cliVersion.stdout.trim(), 'codex-cli 0.177.1');
   const keyring = new CodexUsageRuntime(keyringHome, (binary, args, options) => {
     assert.equal(binary, codexUsageExecutable());
     assert.equal(options.env.CODEX_HOME, keyringHome);

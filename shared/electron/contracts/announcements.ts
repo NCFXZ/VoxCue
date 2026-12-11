@@ -15,6 +15,7 @@ export interface Announcement {
   id: string;
   title: AnnouncementText;
   subtitle: AnnouncementText;
+  startsAt?: number;
   expiresAt: number;
   audience: AnnouncementAudience;
   versionFilter: AnnouncementVersion;
@@ -47,17 +48,29 @@ function webUrl(value: unknown): string {
   return url.href;
 }
 
-export function parseAnnouncementFeed(value: unknown): Announcement[] {
+function timestamp(value: unknown): number {
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value))
+    throw Error('Invalid announcement timestamp');
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) throw Error('Invalid announcement timestamp');
+  return time;
+}
+
+export function parseAnnouncementFeed(value: unknown, schemaVersion: 1 | 2 = 1): Announcement[] {
   fields(value, ['schemaVersion', 'announcements']);
-  if (value.schemaVersion !== 1 || !Array.isArray(value.announcements) || value.announcements.length > 20)
+  if (value.schemaVersion !== schemaVersion || !Array.isArray(value.announcements) || value.announcements.length > 20)
     throw Error('Invalid announcement feed');
   const ids = new Set<string>();
+  const itemFields = ['id', 'title', 'subtitle', 'expiresAt', 'audience', 'versionFilter', 'button'];
+  if (schemaVersion === 2) itemFields.push('startsAt');
   return value.announcements.map((item): Announcement => {
-    fields(item, ['id', 'title', 'subtitle', 'expiresAt', 'audience', 'versionFilter', 'button']);
+    fields(item, itemFields);
     if (!isAnnouncementId(item.id) || ids.has(item.id)) throw Error('Invalid or duplicate announcement ID');
     ids.add(item.id);
-    if (typeof item.expiresAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(item.expiresAt) ||
-        !Number.isFinite(Date.parse(item.expiresAt))) throw Error('Invalid announcement expiry');
+    const expiresAt = timestamp(item.expiresAt);
+    const startsAt = Object.hasOwn(item, 'startsAt') ? timestamp(item.startsAt) : undefined;
+    if (startsAt !== undefined && startsAt >= expiresAt) throw Error('Invalid announcement display window');
     const audience = item.audience === undefined ? 'all' : item.audience;
     if (!['all', 'signed-in', 'signed-out'].includes(audience as string)) throw Error('Invalid announcement audience');
     const filter = item.versionFilter === undefined ? { type: 'all' } : item.versionFilter;
@@ -84,7 +97,7 @@ export function parseAnnouncementFeed(value: unknown): Announcement[] {
     }
     return {
       id: item.id, title: text(item.title, 120), subtitle: text(item.subtitle, 600, true),
-      expiresAt: Date.parse(item.expiresAt), audience: audience as AnnouncementAudience,
+      expiresAt, ...(startsAt !== undefined ? { startsAt } : {}), audience: audience as AnnouncementAudience,
       versionFilter: filter as AnnouncementVersion, ...(button ? { button } : {}),
     };
   });

@@ -651,12 +651,17 @@ try {
   await dismissNotice.press('Shift+Tab');
   await settleNoticeButton();
   assert.equal(await dismissNotice.evaluate(button => getComputedStyle(button).backgroundColor), noticeButtonFill);
+  await focusUiWindow(app, main);
+  await main.mouse.move(0, 0);
   await dismissNotice.hover();
   await settleNoticeButton();
-  await main.waitForFunction(fill => {
-    const button = document.querySelector('aside button:hover');
-    return button && getComputedStyle(button).backgroundColor !== fill;
-  }, noticeButtonFill);
+  const hoveredNotice = dismissNotice.and(localNotice(main).locator('button:hover'));
+  await hoveredNotice.waitFor();
+  assert.notEqual(
+    await hoveredNotice.evaluate(button => getComputedStyle(button).backgroundColor),
+    noticeButtonFill,
+    'Pointer hover must have visible feedback on the notice dismissal button',
+  );
   await dismissNotice.click();
   await localNotice(main).waitFor({ state: 'detached' });
   assert.equal(await main.getByRole('textbox', { name: '聊天消息' }).inputValue(), '');

@@ -24,7 +24,7 @@ minimumReleaseAgeExclude:
   - '@microsoft/copilot-sdk-win32-arm64@2.0.11'
   - '@microsoft/copilot-sdk-win32-x64@2.0.11'
   - '@microsoft/copilot-sdk@2.0.11'
-  - '@openai/codex@0.175.0-darwin-arm64 || 0.175.0-darwin-x64 || 0.175.0-linux-arm64 || 0.175.0-linux-x64 || 0.175.0-win32-arm64 || 0.175.0-win32-x64 || 0.175.0'
+  - '@openai/codex@0.177.1-darwin-arm64 || 0.177.1-darwin-x64 || 0.177.1-linux-arm64 || 0.177.1-linux-x64 || 0.177.1-win32-arm64 || 0.177.1-win32-x64 || 0.177.1'
 # VoxCue uses its own pinned text embedder, not LanceDB's optional providers.
 # Mammoth's argparse dependency belongs only to its unused standalone CLI.
 overrides:

@@ -1402,16 +1402,24 @@ describe('完整面试问题通过既有 AI 接口', () => {
     ).rejects.toThrow('Invalid');
     expect(chat.stream).not.toHaveBeenCalled();
   });
-  it('失败保留全部截图供重试；自动文字请求不消费待发送截图', async () => {
+  it('自动提问可带截图，模型失败后保留全部原图供重试', async () => {
     const { call, chat, captureScreen } = interviewSetup();
     const ids = [];
     for (let i = 0; i < 5; i++)
       ids.push((await call('interview:screenshot', { op: 'capture' })).screenshot.id);
-    await call('interview:answer', question);
+    await call('interview:answer', { ...question, automaticTranscriptId: null });
     expect(chat.stream.mock.calls[0][0].turns.at(-1).files).toBeUndefined();
     chat.stream.mockRejectedValue(Error('模型失败'));
-    expect(await call('interview:answer', { ...question, screenshotIds: ids })).toMatchObject({
+    const automaticTranscriptId = crypto.randomUUID();
+    await expect(
+      call('interview:answer', { ...question, question: '', screenshotIds: ids, automaticTranscriptId }),
+    ).rejects.toThrow('Invalid');
+    expect(await call('interview:answer', { ...question, screenshotIds: ids, automaticTranscriptId })).toMatchObject({
       ok: false,
+    });
+    expect(chat.stream.mock.calls[1][0].turns.at(-1)).toMatchObject({
+      content: question.question,
+      files: ids.map(() => ({ name: 'screenshot.png', bytes: new Uint8Array([137, 80, 78, 71]) })),
     });
     chat.stream.mockResolvedValue({ answerText: '重试成功', usage: null, sources: [] });
     await call('interview:answer', { ...question, screenshotIds: ids });

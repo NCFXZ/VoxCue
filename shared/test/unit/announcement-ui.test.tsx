@@ -4,7 +4,10 @@ import { parseAnnouncementFeed, type Announcement } from '../../electron/contrac
 const fixture = vi.hoisted(() => ({ items: [] as Announcement[], error: null as string | null,
   noticeVersion: null as string | null, dismiss: () => {} }));
 vi.mock('../../src/stores/announcements', () => ({ useAnnouncements: (select: (state: typeof fixture) => unknown) => select(fixture) }));
-vi.mock('../../src/stores/updates', () => ({ useUpdates: (select: (state: typeof fixture) => unknown) => select(fixture) }));
+vi.mock('../../src/stores/updates', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/stores/updates')>(),
+  useUpdates: (select: (state: typeof fixture) => unknown) => select(fixture),
+}));
 import { AnnouncementNotice } from '../../src/components/AnnouncementNotice';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
 

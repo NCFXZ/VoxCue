@@ -87,7 +87,8 @@ it('限制五张，移除后可继续截取；手动问题带全部图像引用'
   });
   expect(useInterview.getState().screenshots).toHaveLength(0);
 });
-it.each([true, false])('自动问题只发文字，缺少原生片段关联时显式标为未知（原生 ID：%s）', async (nativeId) => {
+it.each([true, false])('自动问题一次发送转写和待发截图并保留触发片段关联（原生 ID：%s）', async (nativeId) => {
+  await useInterview.getState().captureScreenshot();
   await useInterview.getState().captureScreenshot();
   useInterview.getState().setAutoAnswer(true);
   const finalId = nativeId ? crypto.randomUUID() : 'synthetic-segment';
@@ -113,12 +114,59 @@ it.each([true, false])('自动问题只发文字，缺少原生片段关联时�
     processedThroughMs: Date.now(),
   });
   await vi.advanceTimersByTimeAsync(0);
-  expect(answer.mock.calls[0][0]).toMatchObject({ question: '自动问题', automaticTranscriptId: nativeId ? finalId : null });
-  expect(answer.mock.calls[0][0]).not.toHaveProperty('screenshotIds');
-  expect(useInterview.getState().screenshots).toHaveLength(1);
-  expect(captureCount).toBe(1);
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer.mock.calls[0][0]).toMatchObject({
+    question: '自动问题',
+    automaticTranscriptId: nativeId ? finalId : null,
+    screenshotIds: ['shot-1', 'shot-2'],
+  });
+  expect(useInterview.getState().screenshots).toHaveLength(2);
   await useInterview.getState().retryAnswer(useInterview.getState().answers.at(-1)!.id);
   expect(answer.mock.calls[1][0]).not.toHaveProperty('automaticTranscriptId');
+  expect(answer.mock.calls[1][0]).toMatchObject({ screenshotIds: ['shot-1', 'shot-2'] });
+  expect(useInterview.getState().screenshots).toHaveLength(0);
+  expect(captureCount).toBe(2);
+});
+it('有待发截图时，空转写及纯语气词仍不触发自动回答', async () => {
+  await useInterview.getState().captureScreenshot();
+  await useInterview.getState().submitTranscript(undefined, false, true);
+  emit({
+    type: 'segment',
+    segment: { id: 'filler', source: 'system', text: '嗯。', final: true, startMs: 1, endMs: 2 },
+  });
+  await useInterview.getState().submitTranscript(undefined, false, true);
+  expect(answer).not.toHaveBeenCalled();
+  expect(useInterview.getState().screenshots).toHaveLength(1);
+});
+it.each([false, true])('自动问题排除仍在移除的截图（有其他待发截图：%s）', async (hasOther) => {
+  await useInterview.getState().captureScreenshot();
+  if (hasOther) await useInterview.getState().captureScreenshot();
+  const handleScreenshot = screenshot.getMockImplementation()!;
+  let finishRemoval!: () => void;
+  screenshot.mockImplementation(async (call) => {
+    if (call.op === 'remove')
+      return new Promise((resolve) => {
+        finishRemoval = () => resolve({ ok: true });
+      });
+    if (call.op === 'archive' && call.ids.includes('shot-1'))
+      throw Error('Invalid screenshot operation');
+    return handleScreenshot(call);
+  });
+  const removal = useInterview.getState().removeScreenshot('shot-1');
+  try {
+    emit({
+      type: 'segment',
+      segment: { id: 'question', source: 'system', text: '自动问题', final: true, startMs: 1, endMs: 2 },
+    });
+    await useInterview.getState().submitTranscript(undefined, false, true);
+    const request = answer.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ question: '自动问题' });
+    expect(request.screenshotIds).toEqual(hasOther ? ['shot-2'] : undefined);
+  } finally {
+    finishRemoval();
+    await removal;
+  }
+  expect(useInterview.getState().screenshots).toHaveLength(0);
 });
 it('失败重试使用相同截图而不重新采集，移除后明确拒绝重试', async () => {
   await useInterview.getState().captureScreenshot();
@@ -190,7 +238,8 @@ it('已发送图在实时回答中保留缩略图，归档仅写ID；未发送�
   expect(useInterview.getState().screenshots.map((shot) => shot.id)).toEqual(['shot-2']);
 });
 
-it('停止保留待发送截图，重试仍使用原引用且不会重复捕获', async () => {
+it('请求发出即清空对应的待发预览，停止恢复原图供重试', async () => {
+  await useInterview.getState().captureScreenshot();
   await useInterview.getState().captureScreenshot();
   let finish!: (value: unknown) => void;
   answer.mockImplementationOnce(
@@ -199,17 +248,23 @@ it('停止保留待发送截图，重试仍使用原引用且不会重复捕获'
         finish = resolve;
       }),
   );
-  const pending = useInterview.getState().submitTranscript('带图问题', true);
+  const pending = useInterview.getState().ask('带图问题', undefined, ['shot-2']);
   await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+  expect(useInterview.getState().screenshots.map((shot) => shot.id)).toEqual(['shot-1']);
+  expect(useInterview.getState().answers.at(-1)).toMatchObject({
+    status: 'streaming',
+    images: [{ id: 'shot-2' }],
+  });
   useInterview.getState().stopAnswer();
+  expect(useInterview.getState().screenshots.map((shot) => shot.id)).toEqual(['shot-1', 'shot-2']);
   const stopped = useInterview.getState().answers.at(-1)!;
   finish({ ok: true, answerText: '迟到回答', usage: null, sources: [] });
   await pending;
-  expect(useInterview.getState().screenshots).toHaveLength(1);
   expect(useInterview.getState().answers.at(-1)?.status).toBe('stopped');
   await useInterview.getState().retryAnswer(stopped.id);
-  expect(answer.mock.calls[1][0]).toMatchObject({ screenshotIds: ['shot-1'] });
-  expect(captureCount).toBe(1);
+  expect(answer.mock.calls[1][0]).toMatchObject({ screenshotIds: ['shot-2'] });
+  expect(useInterview.getState().screenshots.map((shot) => shot.id)).toEqual(['shot-1']);
+  expect(captureCount).toBe(2);
 });
 
 it('自动重试保留已有正文到新输出到达，随后替换而不拼接；停止忽略重试和迟到输出', async () => {

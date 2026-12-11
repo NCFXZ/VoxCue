@@ -13,7 +13,7 @@ type ScrollPosition = {
 export function useFollowScroll(
   value: unknown,
   identity?: unknown,
-  options: { rememberPosition?: boolean; identities?: readonly unknown[] } = {},
+  options: { rememberPosition?: boolean; identities?: readonly unknown[]; hidden?: boolean } = {},
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const positions = useRef(new Map<unknown, ScrollPosition>());
@@ -25,6 +25,7 @@ export function useFollowScroll(
     hasNew: false,
   });
   const remember = useRef(options.rememberPosition === true);
+  const hidden = useRef(options.hidden === true);
   const restoreNeeded = useRef(true);
   const previousNode = useRef<HTMLDivElement | null>(null);
   const scripted = useRef<{ node: HTMLDivElement; position: ScrollPosition; top: number } | null>(
@@ -116,7 +117,7 @@ export function useFollowScroll(
       observation.tail = node.lastElementChild;
       if (observation.tail) observation.resize.observe(observation.tail);
     }
-    if (!node?.clientHeight) {
+    if (hidden.current || !node?.clientHeight) {
       cancelMotion();
       restoreNeeded.current = true;
       previousNode.current = null;
@@ -133,6 +134,10 @@ export function useFollowScroll(
     } else if (position.following) followBottom(node, position);
     restoreNeeded.current = false;
   };
+
+  useLayoutEffect(() => {
+    hidden.current = options.hidden === true;
+  }, [options.hidden]);
 
   useLayoutEffect(() => {
     remember.current = options.rememberPosition === true;
@@ -158,7 +163,7 @@ export function useFollowScroll(
     if (remember.current && identity != null) positions.current.set(identity, position);
     if (!Object.is(position.value, value) && !position.following) position.hasNew = true;
     position.value = value;
-    if (!remember.current && ref.current && !(ref.current.clientHeight && position.following))
+    if (!remember.current && ref.current && (hidden.current || !ref.current.clientHeight || !position.following))
       position.hasNew = true;
     setFollowing(position.following);
     setHasNew(position.hasNew);
@@ -203,7 +208,7 @@ export function useFollowScroll(
       'data-following-latest': following,
       onScroll: (event: React.UIEvent<HTMLDivElement>) => {
         const node = ref.current;
-        if (!node?.clientHeight || event.currentTarget !== node) return;
+        if (hidden.current || !node?.clientHeight || event.currentTarget !== node) return;
         const position = current.current;
         const pending = scripted.current;
         if (

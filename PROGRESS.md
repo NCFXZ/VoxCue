@@ -1,5 +1,29 @@
 # VoxCue 当前进度
 
+## 1.5.6 Codex 与定时公告
+
+- Codex 固定至 0.177.1，Windows 使用同版本 x64 运行时。Mac 本机同步平台依赖和冻结锁，复验实际包内 arm64 启动。Copilot SDK 沿用当前稳定版 2.0.11。[Windows 包内核对](windows/test/scripts/security-package-smoke.mjs)
+- 官网新版公告配置提前下发开始时间，客户端在对应时刻显示并在过期时隐藏。原公告配置继续服务旧客户端。官网生成脚本已支持双接口，待官网部署新版配置后线上预约生效。[公告格式和部署](shared/docs/ANNOUNCEMENTS.md) · [开始与过期单测](shared/test/unit/announcement-store.test.ts)
+- 发布回归补齐了公告响应正文在传输途中断开时的处理。暂时断网时保留最近验证的公告，无效配置及超限正文仍拒绝。[公告传输回归](shared/test/unit/announcements.test.ts)
+
+## 1.5.6 共享更新提醒
+
+- 关闭自动下载时，准备页提醒有新版本，用户点击后沿用「关于与更新」的下载按钮和进度。开启自动下载时，准备页和侧栏保持静默，设置仍可查看进度。两种方式均在校验通过后提醒重启安装，并沿用现有保存确认和面试期间安装限制。[更新状态回归](shared/test/unit/update-notice.test.ts) · [通知与侧栏桌面回归](shared/test/scripts/updates-sidebar-smoke.mjs)
+- 下载及安装提醒的关闭仅在本次打开期间有效。下次打开时，仍有更新就再次提示，已运行对应或更新版本时结束该提醒。[重开及版本回归](shared/test/unit/update-notice.test.ts)
+
+## 1.5.6 共享面试修复
+
+- 面板折叠时保留不可见对话的排版尺寸和滚动位置，展开时复用。外观和展开、折叠动画沿用原实现。[面板动效回归](shared/test/scripts/interview-motion-smoke.mjs)
+- 发布回归修复了全局隐藏样式清空折叠面板尺寸的问题。整组面板用折叠状态及 `inert` 保留排版，单独关闭转写区仍沿用原行为。
+- 自动提问随转写发送当前已暂存的截图，同时沿用静音门槛和语气词过滤。截图归档成功且请求发出后从输入框清除。失败或停止时恢复原图供重试，面试结束或重置后丢弃旧请求的写回。[截图状态回归](shared/test/unit/interview-screenshot-store.test.ts) · [主进程附件验证](shared/test/unit/desktop-ipc.test.ts)
+- 发布回归修正截图移除与自动提问同时发生的情况。自动发送跳过正在移除的截图，保留问题及其余待发截图。
+- 改动在共享层，Windows 与 macOS 本机面板、截图回归在可交互且解锁的桌面复验。[面试截图专项](shared/test/scripts/interview-screenshot-smoke.mjs)
+
+## 1.5.6 发行接续
+
+- Windows 1.5.6、Microsoft Store 2.5.6.0，公开 GitHub 与 CNB 共用 `v1.5.6`。按 [下载渠道](shared/docs/DOWNLOAD_CHANNELS.md) 验证签名安装包、更新清单和 blockmap。两端功能范围一致。[中英文更新日志](shared/docs/1.5.6_UPDATE.md) · [Mac 逐项对齐](shared/docs/MACOS_1.5.6_HANDOFF.md)
+- Windows 客机用保留的原始 1.5.5 安装包和商店包验证覆盖升级，分别通过 `--nsis-upgrade-1.5.5` 与 `--appx-upgrade-1.5.5` 进入。[客机验收](windows/test/scripts/store-sandbox-smoke.mjs)
+
 ## macOS 1.5.5 接续
 
 - 以 Mac `v1.5.3` 和 `windows-v1.5.5` 为对照，按[Mac 逐项交接](shared/docs/MACOS_1.5.5_HANDOFF.md)对齐功能。Mac 清单和冻结锁同步至 1.5.5，固定 Codex 0.175.0、Copilot SDK 2.0.11 与 Electron 45.5.0。Mac ASAR 把 arm64 运行时及其原厂签名的辅助代码解包至物理目录，Darwin 开发夹具隔离正式凭据进程。

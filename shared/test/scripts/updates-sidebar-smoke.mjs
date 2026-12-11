@@ -294,6 +294,7 @@ const collapsedAction = async (page, button) => {
 try {
   let page = await launch();
   const sidebar = page.locator('.sidebar-bottom');
+  const reminder = page.getByRole('complementary', { name: '更新提醒', exact: true });
   await phase(page, 'available');
   assert.equal(await app.evaluate(() => globalThis.updateDriver.downloads), 0);
   await sidebar.getByRole('button', { name: '下载更新', exact: true }).waitFor();
@@ -333,12 +334,13 @@ try {
   await available.evaluate((element) => element.blur());
   const progress = sidebar.locator('.download-button');
   await assertInitialDownloadProgress(progress, async () => {
-    await sidebar.getByRole('button', { name: '下载更新', exact: true }).click();
+    await reminder.getByRole('button', { name: '下载更新', exact: true }).click();
     await phase(page, 'downloading');
   }, { app });
   await page.locator('.breadcrumb').hover();
   await app.evaluate(() => globalThis.updateDriver.emit('download-progress', { percent: 37.8 }));
   await progress.locator('[role="progressbar"][aria-valuenow="37.8"]').waitFor();
+  await reminder.locator('[role="progressbar"][aria-valuenow="37.8"]').waitFor();
   await aligned(page);
   await progress.evaluate((element) =>
     Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => {}))),
@@ -426,19 +428,24 @@ try {
         ).toString('base64'),
       }),
     );
-  await closeSettings(settings);
   await app.evaluate(() => globalThis.updateDriver.emit('download-progress', { percent: 72 }));
-  await sidebar.locator('[role="progressbar"][aria-valuenow="72"]').waitFor();
-  await aligned(page);
+  await settings.locator('[role="progressbar"][aria-valuenow="72"]').waitFor();
+  await closeSettings(settings);
+  await sidebar.locator('.sidebar-update').waitFor({ state: 'hidden' });
+  await reminder.waitFor({ state: 'hidden' });
   settings = await openUpdates(page);
   await toggle().click();
   assert.equal(JSON.parse(await readFile(preference, 'utf8')).autoDownload, false);
   await phase(page, 'downloading'); // Turning off future downloads keeps an active download.
   await closeSettings(settings);
+  await sidebar.locator('.sidebar-update').waitFor({ state: 'hidden' });
+  await reminder.waitFor({ state: 'hidden' });
   await app.evaluate(() => globalThis.updateDriver.finishDownload());
   await phase(page, 'downloaded');
   const install = sidebar.getByRole('button', { name: '重启以更新', exact: true });
   await install.waitFor();
+  const reminderInstall = reminder.getByRole('button', { name: '重启并更新', exact: true });
+  await reminderInstall.waitFor();
   await aligned(page);
   await morph(
     install,
@@ -480,7 +487,7 @@ try {
   await app.evaluate(() => {
     globalThis.holdInstall = true;
   });
-  await install.click();
+  await reminderInstall.click();
   const preparing = sidebar.getByRole('button', { name: '正在准备更新', exact: true });
   await preparing.waitFor();
   assert.equal(await preparing.isDisabled(), true);
@@ -503,7 +510,7 @@ try {
   settings = await openUpdates(page);
   assert.equal(await toggle().getAttribute('aria-checked'), 'false');
   console.log(
-    'PASS: sidebar 36px circles expand to cancel/restart capsules on hover and keyboard focus; themed progress ring, first-second guard, automatic-download preference and explicit save-protected install.',
+    'PASS: manual update reminder and progress, silent automatic download, ready-to-install reminder, sidebar morphs, first-second guard and explicit save-protected install.',
   );
 } finally {
   if (app) await closeUiApp(app);

@@ -41,6 +41,7 @@ const appxBaselines = new Map([
   ['--appx-upgrade-1.5.0', ['1.5.0', 'feb86ded6b6e0bac12ffa585f041bfdf5832e954669d93cffca16208affff0e4', 'store']],
   ['--appx-upgrade-1.5.2', ['1.5.2', 'bbba01135ca7e7dffcf82b79753bc444dfbb0de1de17917817c288dfe7aa5eac', 'store']],
   ['--appx-upgrade-1.5.3', ['1.5.3', '33eed22e63f199713d1d3f3bf1b691399fb2f571150738ac707789b6cb61fae5', 'store']],
+  ['--appx-upgrade-1.5.5', ['1.5.5', '59e6f7b4aa272c85d486d58fde3d393257a4df390c4ed709614c41145def465a', 'store']],
 ]);
 const appxUpgrade = appxBaselines.has(argument);
 // Published, immutable originals used before installing the current package.
@@ -57,6 +58,7 @@ const previousVersions = new Map([
   ['--nsis-upgrade-1.5.0', ['1.5.0', 'ba2146a07a5f6671f0177ca99823e1408ff3f4f9855eded8b3d7033a40694136', 'installer']],
   ['--nsis-upgrade-1.5.2', ['1.5.2', '530f39812fb2e9a14f81ed040227d44959f22771337ee645a36d07025667e184', 'installer']],
   ['--nsis-upgrade-1.5.3', ['1.5.3', 'd9bd672b8f4d162539807958234e88fb84e4b4e26bae2c37ca57201c8cd2bf64', 'installer']],
+  ['--nsis-upgrade-1.5.5', ['1.5.5', '90cb5b5a720d38b19bd6d3f2b2acb1ae923404b4b4031a390dc31a3c875e1571', 'baseline-1.5.5']],
 ]);
 const nsisTask =
   argument === '--nsis-current' ? 'nsis-current'
@@ -93,7 +95,7 @@ const artifact = copilotVault
       : path.join(platformRoot, 'release/store', `VoxCue-Store-${version}-x64.appx`);
 const [previousVersion, previousDigest, previousDirectory = previousVersion] =
   appxBaselines.get(argument) ?? previousVersions.get(argument) ?? [];
-const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2', '1.5.3'].includes(previousVersion);
+const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2', '1.5.3', '1.5.5'].includes(previousVersion);
 const checkRagUpgrade = checkCachedOffer || previousVersion === '1.2.0';
 let previousArtifact;
 const suppliedBaseline = process.env.VOXCUE_TEST_PREVIOUS_ARTIFACT;
@@ -345,7 +347,7 @@ async function stagePrevious() {
   return previous;
 }
 async function stageRecording(requirePlatform) {
-  if (!['1.5.2', '1.5.3'].includes(previousVersion)) return undefined;
+  if (!['1.5.2', '1.5.3', '1.5.5'].includes(previousVersion)) return undefined;
   await copyFile(path.join(platformRoot, 'test/scripts/store-upgrade-recording.cjs'),
     path.join(input, 'store-upgrade-recording.cjs'));
   const { InterviewRecording } = requirePlatform('./dist-electron/shared/electron/backend/speech/recording.js');
@@ -439,7 +441,7 @@ function Check-ApiKeyPaste($directory) {
   $result.apiKeyPaste = $true
 }
 function Install-UpgradeRag($profileMarker) {
-  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3')) { throw 'Unexpected upgrade component' }
+  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5')) { throw 'Unexpected upgrade component' }
   $cache = Join-Path ([IO.Path]::GetDirectoryName($profileMarker)) 'component-cache'
   Assert-GuestProfilePath $cache
   if (Test-Path -LiteralPath $cache) { throw 'Upgrade fixture requires a fresh component cache' }
@@ -447,7 +449,7 @@ function Install-UpgradeRag($profileMarker) {
   Copy-Item -LiteralPath (Join-Path 'C:\VoxCueStoreInput' $config.ragDirectory) -Destination $cache -Recurse
 }
 function Check-UpgradeRecording($profileMarker, $seed) {
-  if ($config.previous.version -notin @('1.5.2','1.5.3')) { return }
+  if ($config.previous.version -notin @('1.5.2','1.5.3','1.5.5')) { return }
   $mode = if ($seed) { 'seed' } else { 'verify' }
   & 'C:\VoxCueStoreInput\tools\node.exe' 'C:\VoxCueStoreInput\store-upgrade-recording.cjs' $profileMarker $mode
   if ($LASTEXITCODE -ne 0) { throw ('Guest recording ' + $mode + ' failed') }
@@ -459,7 +461,7 @@ function Test-IndexRebuild($targetVersion) {
     ($sourceVersion -lt [version]'1.3.5' -and $target -ge [version]'1.3.5')
 }
 function Assert-UpgradeIndexLayout($profileMarker, $installedVersion) {
-  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3') -or [version]$config.version -lt [version]'1.3.5') { return }
+  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5') -or [version]$config.version -lt [version]'1.3.5') { return }
   $root = [IO.Path]::GetDirectoryName($profileMarker)
   $account = Join-Path (Join-Path $root 'account-profiles') '${createHash('sha256').update('local').digest('hex')}'
   $knowledge = Join-Path $account 'knowledge-v1'

@@ -2266,6 +2266,15 @@ p {
   grid-template-columns: var(--transcript-width, 420px) var(--answer-width, 600px);
   gap: 16px;
 }
+.floating-shell .floating-panels[data-folded] {
+  /* Keep the scroll contents laid out while the native canvas is folded. */
+  display: grid;
+  position: absolute;
+  inline-size: max-content;
+  block-size: var(--panel-height, 500px);
+  visibility: hidden;
+  opacity: 0;
+}
 .floating-panels.answer-only {
   grid-template-columns: var(--answer-width, 600px);
 }
@@ -7990,7 +7999,7 @@ small {
   border-radius: 999px;
   corner-shape: round;
 }
-.settings-notice-body > .announcement-actions {
+.settings-notice-body > :is(.announcement-actions, .update-reminder-actions) {
   display: flex;
   flex: 0 1 auto;
   flex-wrap: wrap;

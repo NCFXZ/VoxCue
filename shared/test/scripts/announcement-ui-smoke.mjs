@@ -17,7 +17,7 @@ const nextVersion = [numbers[0], numbers[1], numbers[2] + 1].join('.');
 const notice = (id, patch = {}) => ({
   id, title: id, subtitle: 'Owned synthetic announcement', expiresAt: '2099-01-01T00:00:00Z', ...patch,
 });
-await writeFile(feedFile, JSON.stringify({ schemaVersion: 1, announcements: [
+await writeFile(feedFile, JSON.stringify({ schemaVersion: 2, announcements: [
   notice('wrong-exact', { versionFilter: { type: 'eq', version: nextVersion } }),
   notice('wrong-above', { versionFilter: { type: 'gt', version: packageInfo.version } }),
   notice('wrong-below', { versionFilter: { type: 'lt', version: packageInfo.version } }),
@@ -41,7 +41,7 @@ await writeFile(entryFile, [
   'const root=' + JSON.stringify(workspace.platformRoot) + ';',
   "const offlineFetch=globalThis.fetch;",
   "globalThis.fetch=async function(input,options){",
-  " if(input!=='https://voxcue.com.cn/app/announcements.json')return offlineFetch(input,options);",
+  " if(input!=='https://voxcue.com.cn/app/voxcue-announcements-v2.json')return offlineFetch(input,options);",
   " const feed=JSON.parse(fs.readFileSync(feedFile,'utf8'));",
   " for(const item of feed.announcements)if(item.expiresAt==='FIRST_FETCH_PLUS_8_SECONDS')item.expiresAt=new Date(Date.now()+8000).toISOString();",
   " fs.writeFileSync(feedFile,JSON.stringify(feed));",

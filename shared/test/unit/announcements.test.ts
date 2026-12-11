@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { AnnouncementService, announcementsUrl } from '../../electron/backend/announcements';
+import { AnnouncementService, announcementsUrl, scheduledAnnouncementsUrl } from '../../electron/backend/announcements';
 import { announcementApplies, announcementText, parseAnnouncementFeed } from '../../electron/contracts/announcements';
 
 const notice = (patch: Record<string, unknown> = {}) => ({
@@ -7,6 +7,7 @@ const notice = (patch: Record<string, unknown> = {}) => ({
   subtitle: 'Synthetic content', expiresAt: '2030-01-01T00:00:00Z', ...patch,
 });
 const feed = (items = [notice()]) => ({ schemaVersion: 1, announcements: items });
+const scheduledFeed = (items = [notice()]) => ({ schemaVersion: 2, announcements: items });
 const response = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json; charset=utf-8' } });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -67,9 +68,20 @@ it('rejects duplicates, unknown feed schemas and oversized lists', () => {
   expect(() => parseAnnouncementFeed(feed(Array.from({ length: 21 }, (_, index) => notice({ id: 'n' + index }))))).toThrow();
 });
 
+it('parses timezone-aware start times and keeps version 1 strict', () => {
+  const item = notice({ startsAt: '2027-01-01T09:00:00+08:00' });
+  expect(parseAnnouncementFeed(scheduledFeed([item]), 2)).toMatchObject([
+    { startsAt: Date.parse('2027-01-01T01:00:00Z') },
+  ]);
+  expect(() => parseAnnouncementFeed(feed([item]))).toThrow();
+  expect(() => parseAnnouncementFeed(feed([item]), 2)).toThrow();
+  for (const startsAt of ['2027-01-01T09:00:00', 'tomorrow', '2030-01-01T00:00:00Z', '2031-01-01T00:00:00Z', null])
+    expect(() => parseAnnouncementFeed(scheduledFeed([notice({ startsAt })]), 2)).toThrow();
+});
+
 it('shares an anonymous bounded request and rechecks audience and expiry on cached reads', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
-  const fetcher = vi.fn<typeof fetch>(async () => response(feed([
+  const fetcher = vi.fn<typeof fetch>(async () => response(scheduledFeed([
     notice({ id: 'signed', audience: 'signed-in' }), notice({ id: 'local', audience: 'signed-out', expiresAt: '2026-11-23T00:00:02Z' }),
   ])));
   const service = new AnnouncementService('1.3.2', fetcher);
@@ -77,16 +89,53 @@ it('shares an anonymous bounded request and rechecks audience and expiry on cach
   expect(signed).toMatchObject({ ok: true, announcements: [{ id: 'signed' }] });
   expect(local).toMatchObject({ ok: true, announcements: [{ id: 'local' }] });
   expect(fetcher).toHaveBeenCalledOnce();
-  expect(fetcher).toHaveBeenCalledWith(announcementsUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
+  expect(fetcher).toHaveBeenCalledWith(scheduledAnnouncementsUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
   vi.setSystemTime(new Date('2026-11-23T00:00:03Z'));
   expect(await service.read(false)).toEqual({ ok: true, announcements: [] });
   expect(fetcher).toHaveBeenCalledOnce();
   service.dispose();
 });
 
+it('falls back to version 1 only if the new endpoint is absent', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(response(feed()));
+  const service = new AnnouncementService('1.5.6', fetcher);
+  expect(await service.read(false)).toMatchObject({ ok: true, announcements: [{ id: 'synthetic-notice' }] });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([scheduledAnnouncementsUrl, announcementsUrl]);
+  expect(fetcher.mock.calls.every(([, options]) => options?.credentials === 'omit' && options.redirect === 'error')).toBe(true);
+  service.dispose();
+});
+
+it('prefetches audience-matched future announcements and retains a valid schedule when temporarily offline', async () => {
+  vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+  const start = '2026-11-23T00:30:00Z';
+  const interrupted = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":2,')); },
+    pull(controller) { controller.error(new TypeError('Synthetic interrupted response')); },
+  }), { headers: { 'content-type': 'application/json' } });
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(response(scheduledFeed([notice({ startsAt: start, audience: 'signed-out' })])))
+    .mockRejectedValueOnce(Error('Synthetic offline'))
+    .mockResolvedValueOnce(interrupted)
+    .mockResolvedValueOnce(response({ schemaVersion: 2, announcements: [notice({ startsAt: 'bad' })] }))
+    .mockRejectedValueOnce(Error('Synthetic offline'));
+  const service = new AnnouncementService('1.5.6', fetcher);
+  const first = await service.read(false);
+  expect(first).toMatchObject({ ok: true, announcements: [{ startsAt: Date.parse(start) }] });
+  expect(await service.read(true)).toEqual({ ok: true, announcements: [] });
+  vi.advanceTimersByTime(10 * 60_000);
+  expect(await service.read(false)).toEqual(first);
+  expect(await service.read(false)).toEqual(first);
+  expect(await service.read(false)).toMatchObject({ ok: false });
+  expect(await service.read(false)).toMatchObject({ ok: false });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(5).fill(scheduledAnnouncementsUrl));
+  service.dispose();
+});
+
 it('withdraws announcements after a newer empty feed and reports transport/configuration failures', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
-  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(feed())).mockResolvedValueOnce(response(feed([])));
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(scheduledFeed())).mockResolvedValueOnce(response(scheduledFeed([])));
   const service = new AnnouncementService('1.3.2', fetcher);
   expect(await service.read(false)).toMatchObject({ ok: true, announcements: [{ id: 'synthetic-notice' }] });
   vi.advanceTimersByTime(10 * 60_000);

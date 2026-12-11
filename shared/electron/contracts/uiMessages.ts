@@ -2268,6 +2268,12 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '版本 {0} 已下载，可以重启安装。': 'Version {0} is downloaded. Restart to install.',
   '正在保存聊天并准备更新…': 'Saving chats and preparing the update…',
   '发现新版本 {0}': 'Version {0} is available',
+  '正在下载 VoxCue {0}': 'Downloading VoxCue {0}',
+  'VoxCue {0} 已下载': 'VoxCue {0} is ready to install',
+  '重启 VoxCue 后即可完成安装。': 'Restart VoxCue to finish installing the update.',
+  更新提醒: 'Update reminder',
+  暂时关闭更新提醒: 'Temporarily dismiss update reminder',
+  更新下载进度: 'Update download progress',
   '当前已是最新版本。': 'You’re up to date.',
   '启动后自动检查并下载新版本。': 'Automatically check for and download updates at startup.',
   '启动后自动检查新版本，由你选择下载。':

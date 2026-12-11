@@ -156,8 +156,8 @@ for (const dependency of [
 for (const [name, version] of [
   ['@microsoft/copilot-sdk', '2.0.11'],
   ['@microsoft/copilot-sdk-win32-x64', '2.0.11'],
-  ['@openai/codex', '0.175.0'],
-  ['@openai/codex-win32-x64', '0.175.0-win32-x64'],
+  ['@openai/codex', '0.177.1'],
+  ['@openai/codex-win32-x64', '0.177.1-win32-x64'],
   ['zod', '4.6.7'],
   ['word-extractor', '1.0.4'],
   ['chardet', '2.2.0'],

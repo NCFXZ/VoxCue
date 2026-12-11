@@ -3,7 +3,7 @@ import { announcementText, type AnnouncementTarget } from '../../electron/contra
 import { t, uiLocale } from '../i18n';
 import { openChatLink } from '../services/chat';
 import { useAnnouncements } from '../stores/announcements';
-import { useUpdates } from '../stores/updates';
+import { selectUpdateReminder, useUpdates } from '../stores/updates';
 import { InterviewReveal } from './InterviewReveal';
 import { ArrowUpRight, Download, FileText, ListSquare, Settings } from './icons';
 import { DoNotShowAgainButton, NoticeCloseButton } from './NoticeActions';
@@ -15,7 +15,7 @@ export function AnnouncementNotice({ onNavigate }: { onNavigate(target: Announce
   const notice = useAnnouncements(state => state.items[0]);
   const error = useAnnouncements(state => state.error);
   const dismiss = useAnnouncements(state => state.dismiss);
-  const updateVisible = useUpdates(state => !!state.noticeVersion);
+  const updateVisible = useUpdates(state => !!state.noticeVersion || !!selectUpdateReminder(state));
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const visibleError = error || (notice && failure?.id === notice.id ? failure.message : null);
   const language = uiLocale();

@@ -312,10 +312,15 @@ try {
   assert.equal(folded.clip, 'none', 'Motion must not add a circular clip over continuous corners');
   assert.deepEqual(await contours(), originalContours);
   await captureRequested(page, 'whole-panels-folding', { animations: 'allow' });
+  const transcriptHeight = await scroller.evaluate((e) => e.clientHeight);
+  assert.ok(transcriptHeight > 0);
   await startToolbarFrames();
   await finish();
   await idle();
   assert.equal((await nativeState()).collapsed, true);
+  assert.ok(await page.locator('.floating-panels').isHidden());
+  assert.equal(await scroller.evaluate((e) => e.clientHeight), transcriptHeight,
+    'Folded transcripts retain their layout so reopening can reuse it');
   assert.ok((await bounds()).height < panelBounds.height);
   if (process.platform === 'darwin')
     assert.deepEqual(await nativeBounds(), originalNativeBounds, 'Collapsing the capsule must retain the native compositor surface');

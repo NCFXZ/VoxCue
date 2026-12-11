@@ -143,6 +143,7 @@ const questions = new QuestionBuffer();
 // A manual retry can reuse the archived array after ask has consumed this one-shot association.
 const automaticSubmissions = new WeakMap<string[], string | null>();
 const answerScreenshots = new Map<string, string[]>();
+const pendingScreenshotRemovals = new Set<string>();
 let screenshotEpoch = 0;
 const submittedInterim = new Set<string>();
 const transcriptPositions = new Map<string, number>();
@@ -385,7 +386,11 @@ export const useInterview = create<InterviewState>((set, get) => ({
   },
   async submitTranscript(editedQuestion, includeScreenshots = false, automatic = false) {
     try {
-      const screenshotIds = includeScreenshots ? get().screenshots.map((shot) => shot.id) : [];
+      const screenshotIds = includeScreenshots || automatic
+        ? get().screenshots
+            .filter((shot) => !automatic || !pendingScreenshotRemovals.has(shot.id))
+            .map((shot) => shot.id)
+        : [];
       const source = questionSource(get().inputMode);
       const edit = automatic ? undefined : editedQuestion?.trim();
       let question = edit ?? '';
@@ -396,13 +401,13 @@ export const useInterview = create<InterviewState>((set, get) => ({
         question = automatic ? original : get().draftQuestion || get().pendingQuestion || original;
       }
       if (
-        (!question.trim() && !screenshotIds.length) ||
+        (!question.trim() && (automatic || !screenshotIds.length)) ||
         get().generating ||
         get().updatingModel ||
         (includeScreenshots && get().capturingScreenshot)
       )
         return;
-      if (automatic && !screenshotIds.length && isAutomaticQuestionFiller(question)) {
+      if (automatic && isAutomaticQuestionFiller(question)) {
         automaticQuestion.cancel();
         automaticQuestionReady = false;
         return;
@@ -638,8 +643,9 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }
   },
   async removeScreenshot(id) {
-    if (get().generating) return;
+    if (get().generating || pendingScreenshotRemovals.has(id)) return;
     const epoch = screenshotEpoch;
+    pendingScreenshotRemovals.add(id);
     try {
       const result = await window.desktop?.interviewScreenshot({ op: 'remove', id });
       if (epoch !== screenshotEpoch) return;
@@ -648,11 +654,14 @@ export const useInterview = create<InterviewState>((set, get) => ({
       set((state) => ({ screenshots: state.screenshots.filter((shot) => shot.id !== id) }));
     } catch (error) {
       if (epoch === screenshotEpoch) set({ error: (error as Error).message });
+    } finally {
+      if (epoch === screenshotEpoch) pendingScreenshotRemovals.delete(id);
     }
   },
   clearScreenshots() {
     ++screenshotEpoch;
     answerScreenshots.clear();
+    pendingScreenshotRemovals.clear();
     set({ screenshots: [], capturingScreenshot: false });
     if (typeof window !== 'undefined')
       void window.desktop?.interviewScreenshot?.({ op: 'clear' }).catch(() => {});
@@ -1192,6 +1201,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
     answerController = controller;
     const answerId = id();
     const answerSession = get().sessionId;
+    const draftEpoch = screenshotEpoch;
+    let restoreScreenshots: (() => void) | undefined;
     const sentImages = get()
       .screenshots.filter((shot) => screenshotIds.includes(shot.id))
       .map((shot) => ({ ...shot }));
@@ -1241,7 +1252,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
           await get().archive('interrupted');
           controller.signal.throwIfAborted();
         }
-        const provider = await interviewAnswer(
+        const pending = interviewAnswer(
           question,
           get().modelId,
           get().effort,
@@ -1296,10 +1307,26 @@ export const useInterview = create<InterviewState>((set, get) => ({
           },
           automaticTranscriptId,
         );
+        if (screenshotMode && !controller.signal.aborted) {
+          const draft = get().screenshots;
+          restoreScreenshots = () => {
+            if (draftEpoch !== screenshotEpoch) return;
+            set(({ screenshots }) => {
+              const remaining = new Set(screenshots);
+              const restored = draft.filter(
+                (shot) => remaining.delete(shot) || screenshotIds.includes(shot.id),
+              );
+              return { screenshots: [...restored, ...remaining] };
+            });
+          };
+          // Restore before exposing retry on stop. The main process still owns the original files.
+          controller.signal.addEventListener('abort', restoreScreenshots, { once: true });
+          set({ screenshots: draft.filter((shot) => !screenshotIds.includes(shot.id)) });
+        }
+        const provider = await pending;
         controller.signal.throwIfAborted();
         answerScreenshots.delete(answerId);
         set((state) => ({
-          screenshots: state.screenshots.filter((shot) => !screenshotIds.includes(shot.id)),
           answers: state.answers.map((a) =>
             a.id === answerId
               ? {
@@ -1333,6 +1360,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       }));
     } catch (error) {
       const stopped = controller.signal.aborted;
+      if (!stopped) restoreScreenshots?.();
       const message = stopped ? undefined : (error as Error).message || '回答失败，请重试。';
       set((state) => ({
         ...(answerController === controller && message ? { error: message } : {}),
@@ -1343,6 +1371,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
         ),
       }));
     } finally {
+      if (restoreScreenshots) controller.signal.removeEventListener('abort', restoreScreenshots);
       if (get().sessionId === answerSession) {
         const index = get().answers.findIndex(answer => answer.id === answerId);
         const answer = get().answers[index];
