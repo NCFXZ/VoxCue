@@ -4,7 +4,8 @@ import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { profileDirectory } from '../../electron/accountProfilePaths';
-import { AccountImport, type ProfileImportReader } from '../../electron/backend/accountImport';
+import { AccountDataTransfers, AccountImport, type ProfileImportReader } from '../../electron/backend/accountImport';
+import { AccountArchive } from '../../electron/backend/accountArchive';
 import { CloudAccountClient } from '../../electron/backend/cloud/client';
 import { CloudSyncClient } from '../../electron/backend/cloud/sync';
 import { RecordingLibrary } from '../../electron/backend/interview/recordings';
@@ -58,7 +59,9 @@ it('copies the playable interrupted WAV prefix and only cleans up the exact orig
   await writeFile(pending, Buffer.concat([bytes, Buffer.alloc(600, 2)]));
   await expect(checkMovedRecordings(library, source, [recordId], copied, signal)).rejects.toThrow('已改变');
   await writeFile(pending, snapshot);
-  await removeMovedRecordings(library, source, copied, signal);
+  await expect(removeMovedRecordings(library, source, copied, signal, 'local')).rejects.toThrow('已改变');
+  expect(await readFile(pending)).toEqual(snapshot);
+  await removeMovedRecordings(library, source, copied, signal, destination);
   expect(await library.list(source, recordId)).toEqual([]);
 });
 function auth() {
@@ -221,6 +224,28 @@ async function fixture() {
     },
   };
 }
+it('blocks new work during interview preflight but lets the same owner retire an existing transfer', async () => {
+  const f = await fixture();
+  const archive = new AccountArchive({
+    userData: path.join(f.tmp, 'account-profiles'), choose: async () => path.join(f.tmp, 'result.zip'),
+    image: async () => { throw Error('Unexpected image'); },
+  });
+  const transfers = new AccountDataTransfers(archive, f.importer);
+  try {
+    const token = await f.begin('local');
+    expect(transfers.hasWork()).toBe(true);
+    expect((await transfers.call('main', { action: 'unlockImport', token }, true)).ok).toBe(false);
+    expect((await transfers.call('main', { action: 'closeImport', token }, true)).ok).toBe(true);
+    expect(transfers.hasWork()).toBe(false);
+    const begin = { action: 'begin', files: 1 } as const;
+    expect((await transfers.call('main', begin, true)).ok).toBe(false);
+    const result = await transfers.call('main', begin);
+    if (!result.ok || !result.token) throw Error('Missing export token');
+    expect(transfers.hasWork()).toBe(true);
+    expect((await transfers.call('main', { action: 'cancel', token: result.token }, true)).ok).toBe(true);
+    expect(transfers.hasWork()).toBe(false);
+  } finally { await transfers.dispose(); }
+});
 it('resolves a selected record size on its first chunk and charges the size only once', async () => {
   const f = await fixture();
   const key = 'record:' + f.recordId;
@@ -507,6 +532,7 @@ it('persists the selected fingerprints on cleanup failure and resumes only after
   expect(f.reader.removeSelected).toHaveBeenCalledTimes(1);
   expect(await f.call({ action: 'unlockImport', token: next, password: bob.id + '-pass' })).toMatchObject({ recoveredMove: true });
   expect(f.reader.removeSelected).toHaveBeenCalledTimes(2);
+  expect(f.reader.removeSelected).toHaveBeenLastCalledWith(file!.plan, true);
   expect(await f.receipts.read(destination, source)).toBeUndefined();
   await f.call({ action: 'closeImport', token: next });
 });
@@ -537,6 +563,20 @@ it('recovers a partially cleared local source even after its last revision disap
   expect(await f.receipts.read(destination, 'local')).toBeUndefined();
   await f.call({ action: 'closeImport', token: retry });
   expect((await f.call({ action: 'listImportSources' })).sources).toEqual([{ id: source, email: bob.email }]);
+});
+
+it('retires stale recovery authority when the target asset disappeared before cleanup', async () => {
+  const f = await fixture();
+  const token = await f.begin('local');
+  await f.call({ action: 'unlockImport', token });
+  await f.call({ action: 'prepareImportCommit', token, keys: ['profile:name'], recordIds: [], imageIds: [] });
+  f.cleanSource.mockRejectedValueOnce(Error('busy')).mockRejectedValueOnce(Error('来源资料已改变，请重新选择。'));
+  await expect(f.call({ action: 'closeImport', token, committed: true })).rejects.toThrow('目标资料已保存');
+  expect(await f.receipts.read(destination, 'local')).toBeDefined();
+  const retry = await f.begin('local');
+  await expect(f.call({ action: 'unlockImport', token: retry })).rejects.toThrow('来源资料已改变');
+  expect(await f.receipts.read(destination, 'local')).toBeUndefined();
+  await f.call({ action: 'closeImport', token: retry });
 });
 
 it('preserves new source data and releases a stale cleanup receipt for a fresh selection', async () => {

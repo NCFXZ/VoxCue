@@ -9,7 +9,7 @@ import { chatCompletionWarnings, apiError, ChatServiceError, invalidatesModelCat
 import { validateRequest, validSource, sourceKey } from './validation';
 export { apiError, publicFailure, ChatServiceError } from './errors';
 export { validateRequest, validSource } from './validation';
-import { responseEvents, requestResponse, readErrorResponse } from './responses';
+import { responseEvents, requestResponse, readErrorResponse, serviceJson } from './responses';
 import { responseActivity } from './activity';
 import { ResponseText } from './responseText';
 import { invalidCatalog, openAIModels, type OpenAIAccess, type OpenAIModel } from './models';
@@ -20,7 +20,6 @@ import { ProfilePreviews } from './profilePreviews';
 import { verifySkillProposal } from './proposal';
 import type { UsageLedger } from './usage';
 import type { ChatGPTAccountUsage } from './accountUsage';
-import { boundedJson } from '../boundedJson';
 import { abortable } from '../cancellable';
 import { ProviderCredentialUnavailable } from '../auth/providerCredentialAccess';
 const apiBase = 'https://api.openai.com/v1';
@@ -56,6 +55,7 @@ interface Dependencies {
   };
   failure?: typeof apiError;
 }
+const managedCredentialTimeout = 45000;
 export class ChatGPTService implements AIChatService {
   private catalog = new ModelCatalog<OpenAIModel>();
   constructor(private dependencies: Dependencies) {}
@@ -63,6 +63,7 @@ export class ChatGPTService implements AIChatService {
     this.catalog.clear();
   }
   private async connection(signal: AbortSignal) {
+    signal = AbortSignal.any([signal, AbortSignal.timeout(this.dependencies.provider ? 20000 : managedCredentialTimeout)]);
     signal.throwIfAborted();
     const access = await abortable(this.dependencies.access(), signal).catch((error) => {
       if (error instanceof ProviderCredentialUnavailable) this.invalidateModels();
@@ -96,7 +97,7 @@ export class ChatGPTService implements AIChatService {
   }
   async models(force = false, caller?: AbortSignal) {
     const signal = this.catalog.signal(caller);
-    const connection = await this.connection(AbortSignal.any([signal, AbortSignal.timeout(20000)]));
+    const connection = await this.connection(signal);
     return this.readModels(connection, force, signal);
   }
   private readModels(
@@ -121,10 +122,7 @@ export class ChatGPTService implements AIChatService {
         }),
         deadline,
       );
-      const payload = await boundedJson(response, 4 * 1024 * 1024, deadline).catch(() => {
-        if (deadline.aborted) throw deadline.reason;
-        throw invalidCatalog();
-      });
+      const payload = await serviceJson(response, deadline, invalidCatalog);
       const latest = await abortable(this.dependencies.access(), deadline);
       if (latest.kind !== kind || latest.account !== account)
         throw new Error('账户已变更，请重新刷新模型列表。');
@@ -132,7 +130,7 @@ export class ChatGPTService implements AIChatService {
       return kind === 'api-key' && apiKeyEndpoint
         ? apiKeyEndpoint.models(payload, provider)
         : openAIModels(payload, latest, provider);
-    });
+    }, kind === 'codex' ? managedCredentialTimeout : undefined);
   }
   async resetUsage() {
     const { account } = await this.dependencies.access();
@@ -161,7 +159,7 @@ export class ChatGPTService implements AIChatService {
   private async run(value: unknown, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
     const request = validateRequest(value);
     signal.throwIfAborted();
-    const connection = await this.connection(AbortSignal.any([signal, AbortSignal.timeout(20000)]));
+    const connection = await this.connection(signal);
     const { account, base, headers } = connection;
     const models = await this.readModels(connection, false, signal);
     signal.throwIfAborted();
@@ -450,6 +448,9 @@ export class ChatGPTService implements AIChatService {
               warning = chatCompletionWarnings.usageWrite;
             }
           }
+          if ((event.type === 'response.incomplete' || terminal?.status === 'incomplete') &&
+              terminal?.incomplete_details?.reason === 'content_filter')
+            throw new ChatServiceError({ code: 'content_filter', message: '模型服务拒绝了这次请求。', discardPartial: true });
           for (const item of terminal?.output ?? []) collectSources(item);
           publishSources();
           const successful = event.type === 'response.completed' && (!terminal?.status || terminal.status === 'completed');

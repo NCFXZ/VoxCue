@@ -1,5 +1,16 @@
 import { readEvents } from './sse';
+import { boundedJson, isFetchTransportError } from '../boundedJson';
 import { ChatServiceError, networkFailure } from './errors';
+
+export async function serviceJson(response: Response, signal: AbortSignal, invalid: () => Error, limit = 4 * 1024 * 1024) {
+  try {
+    return await boundedJson(response, limit, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isFetchTransportError(error)) throw networkFailure(error);
+    throw invalid();
+  }
+}
 
 const eventStreamPrefix = /^(?:(?:data|event|id|retry):|:)/;
 
@@ -100,6 +111,7 @@ export async function* responseEvents(
   response: Response,
   signal: AbortSignal,
   idleTimeoutMs = 300000,
+  format: 'responses' | 'chat' | 'gemini' = 'responses',
 ) {
   const idle = new AbortController();
   signal = AbortSignal.any([signal, idle.signal]);
@@ -168,7 +180,7 @@ export async function* responseEvents(
     });
     if (
       eventStreamPrefix.test(first) ||
-      response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
+      (!first.startsWith('{') && response.headers.get('content-type')?.toLowerCase().includes('text/event-stream'))
     ) {
       handedOff = true;
       try {
@@ -204,17 +216,32 @@ export async function* responseEvents(
       } catch {
         throw new Error('服务返回的 JSON 不完整，请重试。');
       }
-      if (value.error) {
+      if (value?.error) {
         yield { type: 'error', ...value };
         return;
       }
+      // Reuse each provider's streaming validation, including finish reasons and usage.
+      if (format === 'gemini' && (Array.isArray(value?.candidates) || value?.promptFeedback?.blockReason)) {
+        yield value;
+        return;
+      }
+      if (format === 'chat' && Array.isArray(value?.choices)) {
+        const choice = value.choices[0];
+        if (choice?.message && typeof choice.message === 'object' && choice.finish_reason) {
+          yield { ...value, choices: [{ ...choice, delta: choice.message }] };
+          return;
+        }
+      }
       if (
-        value.object !== 'response' ||
+        value?.object !== 'response' ||
         typeof value.id !== 'string' ||
         !['completed', 'failed', 'incomplete'].includes(value.status) ||
         !Array.isArray(value.output)
       )
         throw new Error('服务返回了非预期的 JSON，未收到有效回答。');
+      // The terminal decision is already known. Never synthesize deltas from withdrawn text.
+      if (value.status === 'incomplete' && value.incomplete_details?.reason === 'content_filter')
+        value.output = [];
       for (const [output_index, output] of value.output.entries()) {
         yield { type: 'response.output_item.added', output_index, item: output };
         const message = !output.type || output.type === 'message';

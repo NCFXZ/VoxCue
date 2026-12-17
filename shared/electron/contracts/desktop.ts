@@ -70,6 +70,7 @@ export interface InterviewShortcutsState extends InterviewShortcutStatus {
 }
 export interface InterviewWindowState {
   visible: boolean;
+  destination?: string;
   inputState?: InterviewInputState;
   rendererRevision: number;
   protected: boolean;
@@ -147,11 +148,11 @@ export interface DesktopAPI {
   cancelSignIn(): Promise<void>;
   enterDemo(): Promise<AuthSession>;
   signOut(service?: AccountService): Promise<SignOutResult>;
-  chatModels(force?: boolean): Promise<ServiceResult<{ models: ChatModel[] }>>;
+  chatModels(force?: boolean): Promise<ServiceResult<{ models: ChatModel[]; destination?: string }>>;
   chatUsage(): Promise<ServiceResult<{ usage: AppUsage }>>;
   chatAccountUsage(service?: AccountService): Promise<ServiceResult<{ usage: AccountUsage | null }>>;
   chatResetUsage(): Promise<ServiceResult<{ usage: AppUsage }>>;
-  chatSend(request: ChatRequest): Promise<ChatResult>;
+  chatSend(request: ChatRequest, destination?: string): Promise<ChatResult>;
   chatCancel(id: string): Promise<void>;
   chatOpenLink(url: string): Promise<void>;
   announcements(): Promise<AnnouncementsResult>;
@@ -161,6 +162,7 @@ export interface DesktopAPI {
   onSessionCloseRequested(callback: (id: string) => void): () => void;
   finishSessionClose(id: string, saved: boolean): Promise<void>;
   generateInterviewTitle(request: InterviewTitleRequest): Promise<void>;
+  cancelInterviewTitle(recordId: string): Promise<void>;
   onInterviewTitle(callback: (event: InterviewTitleEvent) => void): () => void;
   exportHistory(request: HistoryExportRequest): Promise<boolean>;
   setInterviewRecording(recordId: string, enabled: boolean): Promise<boolean>;
@@ -216,6 +218,7 @@ export interface DesktopInvokeMap {
   'session:close-ready': Invocation<DesktopAPI['finishSessionClose']>;
   'knowledge:call': Invocation<DesktopAPI['knowledge']>;
   'history:generate-title': Invocation<DesktopAPI['generateInterviewTitle']>;
+  'history:cancel-title': Invocation<DesktopAPI['cancelInterviewTitle']>;
   'history:export': Invocation<DesktopAPI['exportHistory']>;
   'history:recordings': Invocation<DesktopAPI['recordings']>;
   'history:pending-recording-removals': Invocation<DesktopAPI['pendingRecordingRemovals']>;

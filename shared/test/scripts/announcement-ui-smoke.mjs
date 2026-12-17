@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import workspace from '../../scripts/workspace.mjs';
 import packageInfo from '../../package.json' with { type: 'json' };
 import { testRoot, electron } from './test-workspace.mjs';
@@ -35,13 +35,13 @@ await writeFile(feedFile, JSON.stringify({ schemaVersion: 2, announcements: [
   notice('no-action', { title: '没有操作按钮的公告' }),
 ] }));
 await writeFile(entryFile, [
-  "const {app}=require('electron');",
+  "const {app,net}=require('electron');",
   "if(app.isPackaged)throw Error('Synthetic announcement fixture cannot run in a package');",
   "const fs=require('node:fs'),path=require('node:path');",
   'const feedFile=' + JSON.stringify(feedFile) + ';',
   'const root=' + JSON.stringify(workspace.platformRoot) + ';',
-  "const offlineFetch=globalThis.fetch;",
-  "globalThis.fetch=async function(input,options){",
+  "const offlineFetch=net.fetch.bind(net);",
+  "net.fetch=async function(input,options){",
   " if(input!=='https://voxcue.com.cn/app/voxcue-announcements-v2.json')return offlineFetch(input,options);",
   " globalThis.announcementFeedRequests=(globalThis.announcementFeedRequests??0)+1;",
   " const feed=JSON.parse(fs.readFileSync(feedFile,'utf8'));",

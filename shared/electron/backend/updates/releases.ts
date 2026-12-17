@@ -168,12 +168,19 @@ export function releaseAssetUrl(candidate: ReleaseCandidate, name: string) {
 export async function latestPlatformRelease(
   target: ReleaseTarget,
   readPage: (page: number) => Promise<unknown>,
+  pinned?: ReleaseCandidate,
 ): Promise<ReleaseCandidate> {
   const candidates: ReleaseCandidate[] = [];
   for (let page = 1; page <= releasePageLimit; page++) {
     const value = await readPage(page);
     candidates.push(...releaseCandidates(value, target));
     if ((value as unknown[]).length < releasePageSize) {
+      if (pinned) {
+        const same = candidates.filter(item => item.tag === pinned.tag && item.version === pinned.version &&
+          item.binary.name === pinned.binary.name && item.manifest === pinned.manifest);
+        if (same.length !== 1) throw Error('Mirror release changed');
+        return same[0];
+      }
       candidates.sort(
         (a, b) =>
           compareVersions(b.version, a.version) ||

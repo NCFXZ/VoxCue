@@ -400,14 +400,14 @@ export function PersonalInfoPanel({
             <div className="profile-knowledge-controls">
               <ChoiceMenu
                 label={t('面试知识库')}
-                disabled={!ragReady}
+                disabled={!ragReady && !state.selectedKnowledgeBaseId}
                 value={state.selectedKnowledgeBaseId ?? ''}
                 options={[
                   { value: '', label: t('不使用知识库') },
                   ...(selectedMissing
-                    ? [{ value: state.selectedKnowledgeBaseId!, label: t('所选知识库已不可用') }]
+                    ? [{ value: state.selectedKnowledgeBaseId!, label: t('所选知识库已不可用'), disabled: true }]
                     : []),
-                  ...bases.map((item) => ({ value: item.id, label: item.name })),
+                  ...bases.map((item) => ({ value: item.id, label: item.name, disabled: !ragReady })),
                 ]}
                 onChange={(id) => {
                   void state.selectKnowledgeBase(id || null).then((saved) => {

@@ -634,6 +634,7 @@ export function PreparationPage({
                       await preview.stop.current();
                       await window.desktop.openInterview({
                         ...interviewConfiguration,
+                        profile: structuredClone(usePreparation.getState().info),
                         ...(interviewConfiguration.knowledgeBaseId
                           ? { knowledgeBaseName: interviewKnowledgeName }
                           : {}),

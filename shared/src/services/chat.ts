@@ -16,14 +16,12 @@ import {
 
 type RequestFile = { name: string } & ({ file: File } | { size: number; readFile(): Promise<File> });
 
-/** Check the complete context before reading stored originals or allocating IPC buffers. */
-export async function prepareChatRequest(
-  request: Omit<ChatRequest, 'turns'> & {
-    turns: Array<Omit<ChatTurn, 'files'> & { files?: RequestFile[] }>;
-  },
-  signal: AbortSignal,
-): Promise<ChatRequest> {
-  signal.throwIfAborted();
+type PendingChatRequest = Omit<ChatRequest, 'turns'> & {
+  turns: Array<Omit<ChatTurn, 'files'> & { files?: RequestFile[] }>;
+};
+
+/** Check the complete context before committing a turn or allocating IPC buffers. */
+export function validateChatContext(request: PendingChatRequest) {
   if (!request.turns.length || request.turns.length > CHAT_TURN_LIMIT)
     throw Error('聊天请求无效，请重新开始对话。');
   let bytes = 0,
@@ -45,6 +43,11 @@ export async function prepareChatRequest(
   }
   if (text > CHAT_TEXT_LIMIT || bytes > CHAT_FILES_BYTES_LIMIT || files > CHAT_FILE_LIMIT)
     throw Error('对话内容过多，请减少附件或开始新对话（上下文最多 20 个文件、合计 32 MB）。');
+}
+
+export async function prepareChatRequest(request: PendingChatRequest, signal: AbortSignal): Promise<ChatRequest> {
+  signal.throwIfAborted();
+  validateChatContext(request);
   const turns: ChatTurn[] = [];
   for (const turn of request.turns) {
     const attachments: NonNullable<ChatTurn['files']> = [];
@@ -86,6 +89,7 @@ export async function streamChat(
   request: ChatRequest,
   onEvent: (event: ChatEvent) => void,
   signal: AbortSignal,
+  destination?: string,
 ): Promise<Extract<ChatResult, { ok: true }>> {
   const desktop = window.desktop;
   if (!desktop) throw new Error('真实聊天需要在桌面应用中使用。');
@@ -98,7 +102,8 @@ export async function streamChat(
   };
   signal.addEventListener('abort', cancel, { once: true });
   try {
-    const result = await desktop.chatSend(request);
+    const result = await desktop.chatSend(request, destination);
+    if (!result.ok && result.error.discardPartial) throw new ChatRequestError(result.error);
     signal.throwIfAborted();
     if (!result.ok) throw new ChatRequestError(result.error, result.partial);
     return result;

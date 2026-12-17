@@ -400,6 +400,67 @@ it.each([false, true])('deletion resumes after retiring an unresponsive cancelle
   }
 });
 
+it.each(['remove', 'list'] as const)('routes %s for old library histories even with no live documents', async op => {
+  const root = await temporaryDirectory('retired-history');
+  const libraries = path.join(root, 'libraries'), folder = path.join(libraries, libraryKey('target'));
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(libraries, 'layout.json'), '{"version":1}');
+  await writeFile(path.join(folder, 'owner.json'), JSON.stringify({ version: 1, baseId: 'target' }));
+  await writeFile(path.join(folder, 'catalog.json'), JSON.stringify({
+    schemaVersion: 1, modelVersion: MODEL_REVISION, documents: {}, tableName: 'chunks_1234', tableVersion: 3,
+  }));
+  const { child } = setup();
+  const host = new ProfileKnowledgeHost(root, '/synthetic/models');
+  child.postMessage.mockImplementation(m => queueMicrotask(() =>
+    child.emit('message', { id: m.id, value: m.op === 'list' ? [] : null })));
+  try {
+    if (op === 'remove') await host.removeDocument('removed', new AbortController().signal);
+    else await host.listDocuments();
+    expect(child.postMessage.mock.calls.map(([message]) => message.op)).toContain(op);
+  } finally { await host.close(); }
+});
+it.each([false, true])('reopens unfinished writes on deletion even before first publication (prior=%s)', async prior => {
+  const root = await temporaryDirectory('interrupted-merge');
+  const libraries = path.join(root, 'libraries'), folder = path.join(libraries, libraryKey('target'));
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(libraries, 'layout.json'), '{"version":1}');
+  await writeFile(path.join(folder, 'owner.json'), JSON.stringify({ version: 1, baseId: 'target' }));
+  if (prior) await writeFile(path.join(folder, 'catalog.json'), JSON.stringify({
+    schemaVersion: 1, modelVersion: MODEL_REVISION, documents: {}, tableName: 'chunks_1234', tableVersion: 3,
+    historyChecked: true,
+  }));
+  await writeFile(path.join(folder, '.index-batch.json'), '{}');
+  const { child } = setup();
+  const host = new ProfileKnowledgeHost(root, '/synthetic/models');
+  child.postMessage.mockImplementation(m => queueMicrotask(() =>
+    child.emit('message', { id: m.id, value: null })));
+  try {
+    await host.removeDocument('withdrawn', new AbortController().signal);
+    expect(child.postMessage.mock.calls.map(([message]) => message.op)).toContain('remove');
+  } finally { await host.close(); }
+});
+it('does not queue an unrelated deletion behind an active first publication', async () => {
+  const root = await temporaryDirectory('active-merge');
+  const libraries = path.join(root, 'libraries'), folder = path.join(libraries, libraryKey('other'));
+  await mkdir(libraries);
+  await writeFile(path.join(libraries, 'layout.json'), '{"version":1}');
+  const { child } = setup();
+  child.postMessage.mockImplementation(m => queueMicrotask(() =>
+    child.emit('message', { id: m.id, value: null })));
+  const host = new ProfileKnowledgeHost(root, '/synthetic/models');
+  const signal = new AbortController().signal;
+  const remove = vi.spyOn(KnowledgeHost.prototype, 'removeDocument').mockResolvedValue(null);
+  try {
+    await host.beginIndexBatch('batch', 'other', ['a', 'b'], signal);
+    await writeFile(path.join(folder, '.index-batch.json'), '{}');
+    await host.removeDocument('unrelated', signal);
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    remove.mockRestore();
+    await host.finishIndexBatch('batch', false, signal);
+    await host.close();
+  }
+});
 it.each(['remove', 'invalidate'] as const)('routes %s to an index writer whose first catalog is still publishing', async op => {
   const root = await temporaryDirectory('index-publication');
   const libraries = path.join(root, 'libraries');

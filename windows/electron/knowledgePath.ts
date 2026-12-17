@@ -90,11 +90,18 @@ export const prepareKnowledgeDatabase: PrepareKnowledgeDatabase = (directory) =>
   // TEMP can be redirected to a shared drive. Keep this namespace in the current
   // user's local app data when its configured temporary folder is outside it.
   const local = realpathSync.native(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'));
-  const temp = realpathSync.native(tmpdir());
-  const relative = path.relative(local, temp);
   const localTemp = path.join(local, 'Temp');
-  const privateTemp = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || temp.length > localTemp.length
-    ? localTemp : temp;
+  let privateTemp = localTemp;
+  try {
+    const temp = realpathSync.native(tmpdir());
+    const relative = path.relative(local, temp);
+    if (relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) &&
+        temp.length <= localTemp.length && lstatSync(temp).isDirectory())
+      privateTemp = temp;
+  } catch {
+    // A missing or inaccessible TEMP is only a hint. The fallback still has
+    // to pass the same checks on every directory before creating a junction.
+  }
   const root = path.join(privateTemp, 'VoxCue-k');
   ensureDirectory(root);
   recoverOrphans(root, target, targetId);

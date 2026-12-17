@@ -6,7 +6,7 @@ import { temporaryDirectory } from '../temp';
 import { RagChatService } from '../../electron/application/rag';
 import { KnowledgeCoordinator, validateKnowledge } from '../../electron/application/knowledge';
 import { retryableChatError } from '../../electron/application/chatRetry';
-import { ChatServiceError } from '../../electron/backend/chat/errors';
+import { ChatServiceError, networkFailure } from '../../electron/backend/chat/errors';
 import { copilotFailure } from '../../electron/backend/copilot/errors';
 import { KnowledgeError } from '../../electron/backend/knowledge/errors';
 import type { KnowledgePort } from '../../electron/backend/knowledge/types';
@@ -190,6 +190,25 @@ describe('Local RAG reliability', () => {
       if (content !== null) expect(await readFile(file, 'utf8')).toBe(content);
     },
   );
+  it('does not publish an in-flight available snapshot after invalidation', async () => {
+    const f = fixture(), release = Promise.withResolvers<void>();
+    const coordinator = new KnowledgeCoordinator(f.knowledge, await temporaryDirectory('kb-snapshot'), vi.fn());
+    let available = true;
+    vi.mocked(f.knowledge.listDocuments).mockImplementation(async () => {
+      const row = { documentId: 'doc', available, baseId: 'base', name: 'a.md', format: 'md', title: 'test',
+        contentHash: 'a'.repeat(64), createdAt: 1, updatedAt: 1, itemCount: 1, chunkCount: 1,
+        schemaVersion: 1 as const, modelVersion: 'test', originalReference: 'doc' };
+      await release.promise;
+      return [row];
+    });
+    vi.mocked(f.knowledge.invalidateDocument).mockImplementation(async () => { available = false; return null; });
+    const first = coordinator.call({ op: 'status' });
+    await coordinator.call({ op: 'invalidate', documentId: 'doc', requestId: 'invalidate' });
+    const next = coordinator.call({ op: 'status' });
+    release.resolve();
+    for (const result of await Promise.all([first, next]))
+      expect(result).toMatchObject({ documents: [{ documentId: 'doc', available: false }] });
+  });
   it('main/service gate stops new indexing during interview and rejects KB startup while queued', async () => {
     const dir = await temporaryDirectory('rag-gate'),
       f = fixture();
@@ -224,6 +243,18 @@ describe('Local RAG reliability', () => {
   });
 });
 describe('bounded classified generation retries', () => {
+  it.each([
+    new TypeError('fetch failed', { cause: Object.assign(Error('certificate'), { code: 'CERT_HAS_EXPIRED' }) }),
+    new TypeError('Invalid URL'),
+  ])('does not retry a deterministic fetch error %s', error => {
+    expect(retryableChatError(networkFailure(error))).toBe(false);
+  });
+  it.each(['CERT_AUTHORITY_INVALID', 'CERT_DATE_INVALID', 'BLOCKED_BY_CLIENT', 'SSL_PROTOCOL_ERROR'])(
+    'does not resubmit Chromium policy or TLS errors %s', code => {
+      expect(retryableChatError(networkFailure(Error('net::ERR_' + code)))).toBe(false);
+      expect(retryableChatError(networkFailure(Error('net::ERR_CONNECTION_RESET')))).toBe(true);
+    },
+  );
   it.each([400, 401, 403, 404, 408, 409, 429, 500, 501])('does not retry HTTP %s', (status) =>
     expect(
       retryableChatError(new ChatServiceError({ status, message: '503 network temporary' })),

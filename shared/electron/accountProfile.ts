@@ -10,6 +10,7 @@ import { ProfileSelfHostedServers } from './application/selfHostedServers';
 import { SelfHostedServerStore } from './backend/selfHosted/store';
 import { createServerChatService, probeServer, verifyServerModels } from './backend/selfHosted/service';
 import { verifyRemoteSpeech } from './backend/speech/remote';
+import type { ConnectSpeech } from './backend/speech/socket';
 import { ProfileSpeechApiKeys } from './application/speechApiKeys';
 import { speechApiCredentialIds } from './contracts/speechApi';
 import { SpeechUsageLedger } from './backend/speech/usage';
@@ -47,6 +48,10 @@ export function createAccountProfile(
     version: string;
     ragModel: string;
     prepareKnowledgeDatabase?: PrepareKnowledgeDatabase;
+    accountFetch?: typeof fetch;
+    connectSpeech?: ConnectSpeech;
+    resolveProxy?: (url: string) => Promise<string>;
+    resolveProxiedHost?: (url: URL) => Promise<string[]>;
     codexLoginStatus: ConstructorParameters<typeof CodexUsageRuntime>[3];
     credentialLabel?: string;
     credentialEncryption?: CredentialEncryption;
@@ -64,39 +69,44 @@ export function createAccountProfile(
     undefined,
     ports.version,
     ports.codexLoginStatus,
+    ports.resolveProxy,
   );
   const auth = new ChatGPTAuthService(codex, ports.openBrowser);
   const ledger = new UsageLedger(path.join(root, 'chat-usage'));
   const api = new ProfileApiConnections(new ApiCredentialStore(root, ports.credentialEncryption), {
     captureOperations: ports.captureOperations,
-    chat: (provider, credential) => createApiChatService(provider, credential, ledger),
-    balance: readApiBalance,
+    chat: (provider, credential) => createApiChatService(provider, credential, ledger, ports.accountFetch),
+    balance: (provider, credential, signal) => readApiBalance(provider, credential, signal, ports.accountFetch),
   });
+  const verifySpeech = (access: Parameters<typeof verifyRemoteSpeech>[0], signal: AbortSignal) =>
+    verifyRemoteSpeech({ ...access, connect: ports.connectSpeech }, signal, ports.accountFetch);
   const servers = new ProfileSelfHostedServers(new SelfHostedServerStore(root, ports.credentialEncryption), {
     captureOperations: ports.captureOperations,
-    chat: (access) => createServerChatService(access, ledger),
-    models: (access, signal) => verifyServerModels(access, signal),
-    probe: (access, signal) => probeServer(access, signal),
-    verifySpeech: (access, signal) => verifyRemoteSpeech(access, signal),
+    chat: (access) => createServerChatService(access, ledger, ports.accountFetch),
+    models: (access, signal) => verifyServerModels(access, signal, ports.accountFetch),
+    probe: (access, signal) => probeServer(access, signal, ports.accountFetch, ports.connectSpeech),
+    verifySpeech,
   });
   const speechKeys = new ProfileSpeechApiKeys(
     new ApiCredentialStore(root, ports.credentialEncryption, { folder: 'speech-api-keys', providers: speechApiCredentialIds }),
-    { verify: (access, signal) => verifyRemoteSpeech(access, signal), captureOperations: ports.captureOperations },
+    { verify: verifySpeech, captureOperations: ports.captureOperations },
   );
   const speechUsage = new SpeechUsageLedger(path.join(root, 'speech-usage'));
   const speechUsageSession = randomUUID();
   const chatGPT = new ChatGPTService({
     access: () => auth.access(),
+    fetch: ports.accountFetch,
     ledger,
     accountUsage: new ChatGPTAccountUsage({ runtime: codex, identity: () => auth.usageIdentity() }),
   });
   const credentialAccess = new ProviderCredentialAccess('copilot', () => {
     void copilotRuntime.stop().catch(() => {});
   });
-  const copilotRuntime = new CopilotRuntime(path.join(root, 'copilot-runtime'), credentialAccess);
+  const copilotRuntime = new CopilotRuntime(path.join(root, 'copilot-runtime'), credentialAccess, ports.resolveProxy);
   const control = () => copilotRuntime.control();
   const retire = () => copilotRuntime.stop(true);
   const copilotAuth = new CopilotAuthService({
+    client: () => copilotRuntime.client(),
     credentialAccess,
     retire,
     control,
@@ -105,6 +115,7 @@ export function createAccountProfile(
     openBrowser: ports.openBrowser,
   });
   const copilot = new CopilotChatService({
+    resolveProxiedHost: ports.resolveProxiedHost,
     credentialAccess,
     retire,
     control,

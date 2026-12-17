@@ -40,7 +40,7 @@
   },
   "optionalDependencies": {
     "sherpa-onnx-win-x64": "2.0.3",
-    "@microsoft/copilot-sdk-win32-x64": "2.0.11",
-    "@openai/codex-win32-x64": "npm:@openai/codex@0.177.1-win32-x64"
+    "@microsoft/copilot-sdk-win32-x64": "2.0.15",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.178.0-win32-x64"
   }
 }

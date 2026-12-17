@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { profileDirectory } from './accountProfilePaths';
 import type { SourceRemovalResult } from './contracts/accountData';
@@ -29,6 +30,7 @@ export async function checkOrRemoveMovedProfileAssets(
   removed: SourceRemovalResult | undefined,
   signal: AbortSignal,
   prepareKnowledgeDatabase?: PrepareKnowledgeDatabase,
+  recoveryOnly = false,
 ) {
   if (removed) {
     const recordIds = new Set(removed.recordIds);
@@ -37,6 +39,7 @@ export async function checkOrRemoveMovedProfileAssets(
       receipt.source,
       receipt.clips.filter((c) => recordIds.has(c.recordId)),
       signal,
+      recoveryOnly ? receipt.target : undefined,
     );
   } else {
     const records = receipt.plan.items
@@ -48,15 +51,25 @@ export async function checkOrRemoveMovedProfileAssets(
   const directory = path.join(root, 'interview-images-v1');
   if (receipt.images.length && (await existsAtExpectedPath(directory))) {
     const images = new InterviewImageStore(directory);
+    const targetImages = recoveryOnly && removed
+      ? new InterviewImageStore(path.join(profileDirectory(await realpath(userData), receipt.target), 'interview-images-v1'))
+      : undefined;
     const ids = removed && new Set(removed.imageIds);
     try {
       for (const i of receipt.images) {
         signal.throwIfAborted();
-        if (!ids || ids.has(i.id))
-          await images.checkOrRemoveMoved(i.id, i.hash, i.previewHash, !!removed);
+        if (ids && !ids.has(i.id)) continue;
+        await images.checkOrRemoveMoved(i.id, i.hash, i.previewHash, !!removed, targetImages ? async () => {
+          const copy = await targetImages.original(i.id).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          if (!copy || createHash('sha256').update(copy.bytes).digest('hex') !== i.hash)
+            throw Error('来源资料已改变，请重新选择。');
+          signal.throwIfAborted();
+        } : undefined);
       }
     } finally {
-      await images.dispose();
+      await Promise.all([images.dispose(), targetImages?.dispose()]);
     }
   }
   if (!removed) return;

@@ -1,5 +1,7 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
+import files from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import AdmZip from 'adm-zip';
@@ -93,6 +95,32 @@ it('cancelling during the first screenshot read stops the remaining batch before
   } finally { release.resolve(); await archive.dispose(); }
 });
 
+it('expires an abandoned export after a single step outlives the inactivity timeout', async () => {
+  const root = await temporaryDirectory('export-idle'), userData = path.join(root, 'profile');
+  await fs.mkdir(userData);
+  const archive = new AccountArchive({
+    userData, choose: async () => path.join(root, 'export.zip'),
+    image: async () => {
+      vi.advanceTimersByTime(16 * 60000);
+      return { bytes: Buffer.from('synthetic'), extension: 'png' };
+    },
+    zip: async () => {},
+  });
+  const cancel = vi.spyOn(archive, 'cancel');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const start = await archive.call('local', { action: 'begin', files: 1 });
+    if (!start.ok || !start.token) throw Error('fixture failed');
+    expect(await archive.call('local', { action: 'file', token: start.token, size: 0, kind: 'record',
+      name: 'record.txt', images: [randomUUID()] })).toEqual({ ok: true });
+    expect(cancel).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(15 * 60000);
+    expect(cancel).toHaveBeenCalledOnce();
+    await cancel.mock.results[0].value;
+    expect(archive.hasWork()).toBe(false);
+  } finally { vi.useRealTimers(); await archive.dispose(); }
+});
+
 it('holds the source-stage lease until cleanup and keeps it separate from output publication', async () => {
   const root = await temporaryDirectory('stage-lease');
   const userData = path.join(root, 'profile'), destination = path.join(root, 'export.zip');
@@ -104,7 +132,9 @@ it('holds the source-stage lease until cleanup and keeps it separate from output
       stage = path.dirname(source);
       const owner = JSON.parse(await fs.readFile(path.join(stage, '.owner'), 'utf8'));
       token = owner.token;
-      expect(owner).toEqual({ kind: 'voxcue-account-export', version: 2, stage: 'voxcue-account-export-' + token, token });
+      const stat = await fs.lstat(stage, { bigint: true });
+      expect(owner).toEqual({ kind: 'voxcue-account-export', version: 3, stage: 'voxcue-account-export-' + token,
+        token, identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/') });
       expect(await operationLeaseAbsent('account-export-stage', token)).toBe(false);
       expect(await operationLeaseAbsent('account-export', token)).toBe(true);
       await fs.writeFile(output, 'complete synthetic export');
@@ -113,12 +143,59 @@ it('holds the source-stage lease until cleanup and keeps it separate from output
   try {
     const result = await archive.call('local', { action: 'begin', files: 1 });
     if (!result.ok || !result.token) throw Error('fixture failed');
+    expect(await archive.call('local', { action: 'begin', files: 1 })).toMatchObject({ ok: false });
+    expect(archive.hasWork()).toBe(true);
     expect((await archive.call('local', { action: 'file', token: result.token, kind: 'personal', size: 0, name: 'personal.txt' })).ok).toBe(true);
     expect((await archive.call('local', { action: 'end', token: result.token })).ok).toBe(true);
     expect((await archive.call('local', { action: 'finish', token: result.token })).ok).toBe(true);
     await expect(fs.lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await operationLeaseAbsent('account-export-stage', token)).toBe(true);
   } finally { await archive.dispose(); }
+});
+it.each(['cancel', 'finish'] as const)('protects a replaced export stage or owner during %s', async action => {
+  const root = await temporaryDirectory('export-replaced');
+  const userData = path.join(root, 'profile'), destination = path.join(root, 'export.zip');
+  await fs.mkdir(userData);
+  await fs.writeFile(destination, 'original');
+  const temporary = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  const archive = new AccountArchive({
+    userData, choose: async () => destination, image: async () => { throw Error('unexpected image'); },
+    zip: async (_, output) => fs.writeFile(output, 'replacement'),
+  });
+  try {
+    const start = await archive.call('local', { action: 'begin', files: 1 });
+    if (!start.ok || !start.token) throw Error('fixture failed');
+    const token = start.token;
+    expect((await archive.call('local', { action: 'file', token, kind: 'personal', size: 0, name: 'info.txt' })).ok).toBe(true);
+    expect((await archive.call('local', { action: 'end', token })).ok).toBe(true);
+    const stage = path.join(root, (await fs.readdir(root)).find(name => name.startsWith('voxcue-account-export-'))!);
+    const marker = path.join(stage, '.owner');
+    if (action === 'cancel') {
+      const moved = path.join(root, 'original-stage');
+      await fs.rename(stage, moved);
+      await fs.mkdir(path.join(stage, 'data'), { recursive: true });
+      await fs.copyFile(path.join(moved, '.owner'), marker);
+    } else await fs.writeFile(marker, 'synthetic-secret');
+    const unrelated = path.join(stage, 'data', 'kept.txt');
+    await fs.writeFile(unrelated, 'unrelated');
+    expect(await archive.call('local', { action, token })).toMatchObject({ ok: false, error: '临时导出路径已变化。' });
+    await recoverAccountExports(root);
+    expect(await fs.readFile(unrelated, 'utf8')).toBe('unrelated');
+    expect(await fs.readFile(destination, 'utf8')).toBe('original');
+  } finally { temporary.mockRestore(); await archive.dispose(); }
+});
+it('recovers an interrupted stage with the original directory identity only', async () => {
+  const root = await temporaryDirectory('archive-stage-identity');
+  const token = randomUUID().replaceAll('-', ''), stage = 'voxcue-account-export-' + token;
+  const directory = path.join(root, stage);
+  await fs.mkdir(directory);
+  const stat = await fs.lstat(directory, { bigint: true });
+  await fs.writeFile(path.join(directory, '.owner'), JSON.stringify({
+    kind: 'voxcue-account-export', version: 3, stage, token, identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/'),
+  }));
+  await fs.writeFile(path.join(directory, '资料.zip'), 'synthetic');
+  await recoverAccountExports(root);
+  await expect(fs.lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 it('cleans only inactive recognized stage leases and preserves unrelated or mismatched markers', async () => {
   const root = await temporaryDirectory('separate-stage-owners');
@@ -142,6 +219,30 @@ it('cleans only inactive recognized stage leases and preserves unrelated or mism
   } finally { await close(); await other(); }
   await recoverAccountExports(root);
   await expect(fs.lstat(path.join(root, stage(ids.active)))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('preserves the export marker across interrupted cleanup so the plaintext is removed on retry', async () => {
+  const root = await temporaryDirectory('archive-busy');
+  const token = randomUUID().replaceAll('-', ''), stage = 'voxcue-account-export-' + token;
+  const directory = path.join(root, stage), marker = path.join(directory, '.owner');
+  await fs.mkdir(directory);
+  const owner = JSON.stringify({ kind: 'voxcue-account-export', version: 2, stage, token });
+  await fs.writeFile(marker, owner);
+  const zip = path.join(directory, '资料.zip');
+  await fs.writeFile(zip, 'synthetic');
+  const remove = files.rm;
+  const busy = vi.spyOn(files, 'rm').mockImplementation(async (target, options) => {
+    if (target === directory && options?.recursive) await fs.unlink(marker);
+    if (target === directory || target === zip) throw Error('file in use');
+    return remove(target, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await recoverAccountExports(root);
+    expect(await fs.readFile(marker, 'utf8')).toBe(owner);
+    expect(await fs.readFile(zip, 'utf8')).toBe('synthetic');
+  } finally { busy.mockRestore(); syncBuiltinESMExports(); }
+  await recoverAccountExports(root);
+  await expect(fs.lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 it('recovers only abandoned owned export stages, including legacy PID markers', async () => {
   const root = await temporaryDirectory('archive-recovery');

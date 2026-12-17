@@ -530,7 +530,9 @@ async function checkChatResponse() {
         await captureRequested(link, 'chat-link-normal-' + theme);
       // Scrolling can update the follow control and replace markdown link nodes.
       // Finish that render before hover resolves the current locator target.
-      await link.scrollIntoViewIfNeeded();
+      // At fractional DPI a link at the edge of the scroller can still be
+      // covered by the sticky header or composer. Aim at the visible center.
+      await link.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
       await page.evaluate(() => new Promise((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await pointAtControl(app, link);

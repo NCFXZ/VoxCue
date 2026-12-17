@@ -160,6 +160,10 @@ export const useCloudSync = create<SyncStore>((set, get) => {
             if (localStorage.getItem('voxcue-sync-owner') !== userId)
               throw Error('本机资料绑定的账号与当前账号不同，请切回原账号。');
           };
+          const recoverIndex = (baseId: string) => {
+            if (epoch === generation && !suspended && localStorage.getItem('voxcue-sync-owner') === userId)
+              void useKnowledgeIndex.getState().reconcile(baseId);
+          };
           engine = new CloudSyncEngine({
             userId,
             saved: normalized,
@@ -184,15 +188,14 @@ export const useCloudSync = create<SyncStore>((set, get) => {
             },
             removeLocal: (key, hash, guard, root) => {
               if (key.startsWith('record:')) releaseHistoryImages ??= deferHistoryImageCleanup();
-              return removeLocalSyncItem(key, hash, () => { guard(); checkOwner(); }, root);
+              return removeLocalSyncItem(key, hash, () => { guard(); checkOwner(); }, root, recoverIndex);
             },
             removeLocalLibrary: async (root, revisions, keys, recheckCloud, guard) => {
               const check = () => { guard(); checkOwner(); };
               try {
                 await removeSyncedLibraryOriginals(root, revisions, keys, recheckCloud, check);
               } catch (error) {
-                if (epoch === generation && !suspended && localStorage.getItem('voxcue-sync-owner') === userId)
-                  void useKnowledgeIndex.getState().reconcile(root.slice(5));
+                recoverIndex(root.slice(5));
                 throw error;
               }
               check();
@@ -203,7 +206,7 @@ export const useCloudSync = create<SyncStore>((set, get) => {
               check();
               if (hash && key.startsWith('record:'))
                 releaseHistoryImages ??= deferHistoryImageCleanup();
-              const document = await applyCloudItem(key, blob, hash, userId, check, readMissingImage, root, reviewedImageOwners);
+              const document = await applyCloudItem(key, blob, hash, userId, check, readMissingImage, root, reviewedImageOwners, recoverIndex);
               check();
               if (document) restoredIndexes.add(document);
             },

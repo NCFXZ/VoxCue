@@ -8,6 +8,7 @@ import {
   exportRecord,
   relativeTime,
   answerSourceLookup,
+  transcriptSpeaker,
   visibleAnswers,
 } from '../services/historyPresentation';
 import { useHistory } from '../stores/history';
@@ -276,6 +277,7 @@ export function HistoryDetail({
     return () => observer.disconnect();
   }, []);
   const answers = useMemo(() => visibleAnswers(record), [record]);
+  const speaker = useMemo(() => transcriptSpeaker(record), [record, language]);
   const associations = useMemo(() => {
     const sourceIds = answerSourceLookup(record);
     const byAnswer = new Map(answers.map((answer) => [answer.id, sourceIds(answer)]));
@@ -295,9 +297,10 @@ export function HistoryDetail({
       hour12: false,
     });
   useEffect(() => {
-    if (models.length && record.titleStatus !== 'ready' && record.titleStatus !== 'failed')
+    if (models.length && record.titleDestination && record.titleModelId &&
+        record.titleStatus !== 'ready' && record.titleStatus !== 'failed')
       void history.generateTitle(record.id);
-  }, [record.id, models]);
+  }, [record.id, record.titleDestination, record.titleModelId, models]);
   useLayoutEffect(() => {
     if (!location) return;
     const answer = location.panel === 'answers';
@@ -516,7 +519,7 @@ export function HistoryDetail({
               </span>
             </div>
             <InterviewReveal resizeKey={record.titleError || record.titleStatus || ''}>
-              {record.titleStatus === 'pending' ? (
+              {record.titleStatus === 'pending' && record.titleDestination && record.titleModelId ? (
                 <p className="record-title-status" role="status">
                   <Loader size={14} />
                   <span>{t('正在生成标题…')}</span>
@@ -540,7 +543,9 @@ export function HistoryDetail({
             </InterviewReveal>
             <p className="record-facts">
               {duration(record)}
-              {t(' · 本地语音转录 · ')}
+              {record.transcripts.length && record.transcripts.every(row =>
+                row.speechModel === 'paraformer' || row.speechModel === 'qwen')
+                ? t(' · 本地语音转录 · ') : ` · ${t('面试转录')} · `}
               {answerCountLabel(answers.length)}
             </p>
             {answers.some((answer) => answer.images?.length) && (
@@ -592,7 +597,7 @@ export function HistoryDetail({
                   ) : relativeTime(record, row)}</time>
                   <div>
                     <span className="record-speaker">
-                      {row.source === 'microphone' ? t('我') : t('面试官')}
+                      {speaker(row)}
                       {!row.final && t(' · 未完成')}
                     </span>
                     <p className="record-transcript-text">{row.text}</p>

@@ -14,10 +14,11 @@ await writeFile(
   fixture,
   `
 const {app,shell}=require('electron');
+const assert=require('node:assert/strict');
 const root=process.cwd();
 app.setAppPath(root);
 const {CopilotRuntime}=require(root+'/dist-electron/shared/electron/backend/copilot/runtime.js');
-const state=globalThis.copilotLoginFixture={cancelled:0,logout:0,quotaWaiters:[],accountReads:0,identityReads:0,controlCalls:0,chatgptCalls:0,begun:0,sent:[],sessionCleanup:[]};
+const state=globalThis.copilotLoginFixture={cancelled:0,logout:0,quotaWaiters:[],accountReads:0,identityReads:0,statusReads:0,clientCalls:0,controlCalls:0,chatgptCalls:0,begun:0,sent:[],sessionCleanup:[]};
 const storage=require(root+'/dist-electron/shared/electron/backend/copilot/storage.js');
 const createStorage=storage.createCopilotLoginStorage;
 storage.createCopilotLoginStorage=()=>{
@@ -30,22 +31,65 @@ for(const name of ['account','access','limits','login']){
   CodexUsageRuntime.prototype[name]=function(...args){state.chatgptCalls++;return offline.apply(this,args);};
 }
 CodexUsageRuntime.prototype.logout=async()=>{state.chatgptCalls++;};
-const gitHubAuth={
-  getStatus:async()=>{
+const identity={kind:'gitHub',host:'https://github.com',login:'Synthetic',supportsInference:true,accountId:'synthetic-account'};
+const authorizationUrl='https://github.com/login/oauth/authorize?client_id=synthetic&state=synthetic&code_challenge=synthetic&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A12345%2Fcallback';
+let flow;
+const account={
+  list:async()=>{
     state.identityReads++;
     if(process.env.VOXCUE_TEST_COPILOT_DENIED === '1')
       throw Object.assign(Error('Synthetic keychain: errSecUserCanceled'),{code:'errSecUserCanceled'});
-    return {isAuthenticated:true,authType:'user',host:'https://github.com',login:'Synthetic'};
+    return [identity];
+  },
+  logout:async()=>{state.logout++;},
+  logoutCurrent:async()=>{state.logout++;},
+  authenticate:{
+    begin:async input=>{
+      assert.deepEqual(input,{kind:'gitHub',method:'web'});
+      assert.ok(!flow,'A cancelled login must release its flow before retry');
+      flow={flowId:'synthetic-flow-'+(++state.begun)};
+      state.url=undefined;
+      return {flowId:flow.flowId};
+    },
+    advance:async({flowId})=>{
+      assert.equal(flowId,flow.flowId);
+      if(!flow.opened){flow.opened=true;return {kind:'open-url',url:authorizationUrl};}
+      assert.equal(state.url,authorizationUrl);
+      assert.ok(!flow.resolve);
+      return new Promise(resolve=>{
+        flow.resolve=resolve;
+        state.complete=()=>{
+          assert.equal(flowId,flow.flowId);
+          flow=state.complete=null;
+          resolve({kind:'completed',account:identity});
+        };
+        if(state.approveSwitch)state.complete();
+      });
+    },
+    cancel:async({flowId})=>{
+      if(!flow)return;
+      assert.equal(flowId,flow.flowId);
+      state.cancelled++;
+      flow.resolve?.({kind:'failed',reason:'cancelled',message:'Synthetic login cancelled'});
+      flow=state.complete=null;
+    }
   }
 };
-const accounts={
-  logout:async()=>{state.logout++;return false;},
-  login:{
-    begin:async()=>{state.complete=null;state.begun++;return {flowId:'synthetic-flow',step:{kind:'open-url',url:'https://github.com/login/oauth/authorize?client_id=synthetic&state=synthetic&code_challenge=synthetic&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A12345%2Fcallback'}};},
-    advance:()=>new Promise(resolve=>{state.complete=()=>resolve({kind:'completed',result:{status:'completed',host:'https://github.com',login:'Synthetic'}});if(state.approveSwitch)state.complete();}),
-    cancel:async()=>{state.cancelled++;}
-  }
-};
+// Each control or answer session starts without a selected SDK account.
+function sessionRpc(){
+  let active=null;
+  return {
+    account:{
+      setActive:async({accountId})=>{assert.equal(accountId,identity.accountId);active=identity;},
+      getActive:async()=>active,
+    },
+    gitHubAuth:{getStatus:async()=>{
+      if(!active)return {isAuthenticated:false};
+      state.statusReads++;
+      return {isAuthenticated:true,authType:'user',host:active.host,login:active.login};
+    }},
+  };
+}
 const quota={refresh:async()=>{
   if(state.holdQuota)await new Promise(resolve=>state.quotaWaiters.push(resolve));
   if(state.quotaMode==='failed')throw Error('credential=synthetic-private');
@@ -58,22 +102,29 @@ const quota={refresh:async()=>{
       unlimited:false,resetAtEpochMs:Date.now()+7*86400000,usageAllowedWhenExhausted:false,overageAllowedWhenExhausted:false}
   }]};
 }};
-CopilotRuntime.prototype.control=async()=>{state.controlCalls++;return {rpc:{accounts,gitHubAuth,quota}};};
-CopilotRuntime.prototype.client=async()=>({
-  rpc:{
-    models:{list:async()=>({models:[
+const control={rpc:{
+  ...sessionRpc(),quota,
+  model:{list:async options=>{
+    assert.deepEqual(options,{skipCache:true});
+    assert.equal(await control.rpc.account.getActive(),identity);
+    return {list:[
       {id:'synthetic-copilot',name:'Synthetic Copilot',vendor:'Synthetic Vendor'},
       {id:'copilot-chat',name:'Copilot Chat',vendor:'Synthetic Vendor'},
       {id:'copilot-interview',name:'Copilot Interview',vendor:'Synthetic Vendor'},
-    ]})},
-    tools:{list:async()=>({tools:[]})},
-  },
+    ]};
+  }},
+}};
+const client={
+  rpc:{account,tools:{list:async()=>({tools:[]})}},
   async createSession({model}){
     let receive;
+    const rpc=sessionRpc();
     return {
+      rpc,
       sessionId:'cold-start',
       on(handler){receive=handler;return ()=>{receive=undefined;};},
       async send({prompt,responseSchema}){
+        assert.equal(await rpc.account.getActive(),identity);
         const turns=JSON.parse(prompt.slice(prompt.indexOf('[')));
         state.sent.push({model,question:turns.at(-1).content});
         const answer='Synthetic Copilot reply after restart';
@@ -88,7 +139,9 @@ CopilotRuntime.prototype.client=async()=>({
     };
   },
   async deleteSession(id){state.sessionCleanup.push(['delete',id]);},
-});
+};
+CopilotRuntime.prototype.control=async()=>{state.controlCalls++;return control;};
+CopilotRuntime.prototype.client=async()=>{state.clientCalls++;return client;};
 shell.openExternal=async url=>{state.url=url;};
 require(root+'/dist-electron/shared/electron/main.js');
 `,
@@ -105,11 +158,20 @@ const entry = await offlineElectronEntry(fixture);
 let app;
 const assertNoProviderReads = async () => {
   const counts = await app.evaluate(() => {
-    const { accountReads, controlCalls, chatgptCalls, begun } = globalThis.copilotLoginFixture;
-    return { accountReads, controlCalls, chatgptCalls, begun };
+    const { accountReads, identityReads, clientCalls, controlCalls, chatgptCalls, begun } = globalThis.copilotLoginFixture;
+    return { accountReads, identityReads, clientCalls, controlCalls, chatgptCalls, begun };
   });
-  assert.deepEqual(counts, { accountReads: 0, controlCalls: 0, chatgptCalls: 0, begun: 0 });
+  assert.deepEqual(counts, { accountReads: 0, identityReads: 0, clientCalls: 0, controlCalls: 0, chatgptCalls: 0, begun: 0 });
 };
+const waitForAuthorization = (attempt) =>
+  app.evaluate(async (_, attempt) => {
+    const fixture = globalThis.copilotLoginFixture;
+    const deadline = Date.now() + 5000;
+    while (fixture.begun !== attempt || !fixture.complete) {
+      if (Date.now() > deadline) throw Error('Synthetic authorization did not begin');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }, attempt);
 const openAISettings = async (page) => {
   await page.getByRole('button', { name: '用户菜单', exact: true }).click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
@@ -232,6 +294,7 @@ try {
   assert.equal(await copilotRow.locator('.ai-service-label').evaluate(node => getComputedStyle(node).opacity), '1');
   assert.equal(await copilotRow.getByRole('button', { name: '取消授权', exact: true }).isEnabled(), true);
   assert.equal(await chatGPT.isDisabled(), true);
+  await waitForAuthorization(1);
   await page.getByRole('button', { name: '取消授权', exact: true }).click();
   await page.getByRole('alert').getByText('登录已取消', { exact: false }).waitFor();
   assert.equal(await copilot.isEnabled(), true);
@@ -240,14 +303,8 @@ try {
   assert.ok(await app.evaluate(() => globalThis.copilotLoginFixture.cancelled > 0));
   await copilot.click();
   await page.getByRole('button', { name: '取消授权', exact: true }).waitFor();
-  await app.evaluate(async () => {
-    const deadline = Date.now() + 5000;
-    while (globalThis.copilotLoginFixture.begun !== 2 || !globalThis.copilotLoginFixture.complete) {
-      if (Date.now() > deadline) throw Error('Synthetic authorization did not begin');
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    globalThis.copilotLoginFixture.complete();
-  });
+  await waitForAuthorization(2);
+  await app.evaluate(() => globalThis.copilotLoginFixture.complete());
   await page
     .locator('.ai-service-row')
     .filter({ hasText: 'GitHub Copilot' })
@@ -490,6 +547,7 @@ try {
   await sidebarQuota.getByText('Copilot', { exact: true }).waitFor();
   await sidebarQuota.getByText('剩余 75%', { exact: true }).waitFor();
   assert.ok(await app.evaluate(() => globalThis.copilotLoginFixture.identityReads > 0));
+  assert.ok(await app.evaluate(() => globalThis.copilotLoginFixture.statusReads > 0));
   const question = 'First Copilot message after restarting VoxCue';
   await page.getByRole('textbox', { name: '聊天消息', exact: true }).fill(question);
   await page.getByRole('button', { name: '发送消息', exact: true }).click();

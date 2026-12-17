@@ -229,6 +229,21 @@ describe('应用更新生命周期', () => {
     await s.service.download();
     expect(s.service.state().phase).toBe('downloaded');
   });
+  it('rechecks a failed manual download and asks before taking a replacement version', async () => {
+    const s = setup(false);
+    await s.service.check();
+    s.driver.downloadUpdate.mockRejectedValueOnce(Error('withdrawn'));
+    expect((await s.service.download()).phase).toBe('error');
+    s.driver.checkForUpdates.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      s.driver.emit('update-available', { version: '0.2.1' });
+      return { cancellationToken: { cancel() {} } };
+    });
+    for (const result of await Promise.all([s.service.download(), s.service.download()]))
+      expect(result).toMatchObject({ phase: 'available', availableVersion: '0.2.1' });
+    expect(s.driver.checkForUpdates).toHaveBeenLastCalledWith(true);
+    expect(s.driver.downloadUpdate).toHaveBeenCalledOnce();
+  });
   it('取消下载等待清理，忽略取消后的事件，允许重新下载而不触发安装', async () => {
     const s = setup(false);
     await s.service.check();

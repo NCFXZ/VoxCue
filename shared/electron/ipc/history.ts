@@ -4,17 +4,24 @@ import type { HistoryExportRequest, InterviewTitleEvent } from '../contracts/his
 import { handleDesktop } from './handle';
 export function registerHistoryIpc(d: {
   chat: AIChatService;
+  destination?(): string;
   authorizeTitle(event: Electron.IpcMainInvokeEvent): string | undefined;
   requireMain(event: Electron.IpcMainInvokeEvent): void;
   emit(event: InterviewTitleEvent): void;
   exportFile(event: Electron.IpcMainInvokeEvent, request: HistoryExportRequest): Promise<boolean>;
 }) {
-  const jobs = new HistoryTitleJobs(d.chat, d.emit);
+  const jobs = new HistoryTitleJobs(d.chat, d.emit, d.destination);
   handleDesktop('history:generate-title', (event, value) => {
     const lockedModel = d.authorizeTitle(event);
     const request = validateTitleRequest(value);
     if (lockedModel && lockedModel !== request.modelId) throw Error('本场面试模型已锁定。');
     jobs.enqueue(request);
+  });
+  handleDesktop('history:cancel-title', (event, recordId, ...extra) => {
+    d.requireMain(event);
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || extra.length ||
+        typeof recordId !== 'string' || !/^[\w-]{1,100}$/.test(recordId)) throw Error('Invalid request');
+    jobs.cancel(recordId);
   });
   handleDesktop('history:export', (event, value) => {
     d.requireMain(event);

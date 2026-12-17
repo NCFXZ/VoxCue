@@ -34,12 +34,13 @@ import {
 import { CopilotError, copilotFailure } from './errors';
 import { copilotRequest, sharedCopilotRequest } from './requests';
 import { copilotAccountUsage } from './quota';
-import { webPermission } from './webPermission';
+import { webPermission, type ResolveProxiedHost } from './webPermission';
 
 interface Dependencies {
+  resolveProxiedHost?: ResolveProxiedHost;
   client(): Promise<CopilotClient>;
   control(): Promise<CopilotSession>;
-  access(signal?: AbortSignal): Promise<{ account: string }>;
+  access(signal?: AbortSignal): Promise<{ account: string; accountId: string }>;
   credentialAccess?: ProviderCredentialAccess;
   retire?(): Promise<void>;
   ledger: UsageLedger;
@@ -49,6 +50,10 @@ const webTools = new Set(['web_search', 'web_fetch']);
 
 export class CopilotChatService implements AIChatService {
   private catalog = new ModelCatalog<ChatModel & { imageInput?: boolean }>();
+  private answers = new Set<Promise<ChatCompletion>>();
+  private activeSessions = new Map<AbortSignal, string>();
+  private refreshing?: Promise<ReturnType<typeof copilotAccountUsage>>;
+  private quotaController?: AbortController;
   constructor(private dependencies: Dependencies) {}
   private sdk<T>(
     operation: () => Promise<T>,
@@ -68,34 +73,48 @@ export class CopilotChatService implements AIChatService {
   }
   private async verifiedAccount(signal: AbortSignal) {
     signal.throwIfAborted();
-    return (
-      await abortable(this.dependencies.access(signal), signal).catch((error) => {
-        if (error instanceof ProviderCredentialUnavailable) this.invalidateModels();
-        else if (!signal.aborted && !(error instanceof Error && error.name === 'AbortError'))
-          this.catalog.expire();
-        throw error;
-      })
-    ).account;
+    return abortable(this.dependencies.access(signal), signal).catch((error) => {
+      if (error instanceof ProviderCredentialUnavailable) this.invalidateModels();
+      else if (!signal.aborted && !(error instanceof Error && error.name === 'AbortError'))
+        this.catalog.expire();
+      throw error;
+    });
   }
   async models(force = false, caller?: AbortSignal) {
     const signal = this.catalog.signal(caller);
-    const account = await this.verifiedAccount(
-      AbortSignal.any([signal, AbortSignal.timeout(20000)]),
-    );
+    // Even identity verification uses the subprocess. Defer background work
+    // outside its credential queue, leaving the stream free to finish.
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
+    try {
+      while (this.answers.size) await abortable(Promise.allSettled(this.answers), deadline);
+    } catch (error) {
+      signal.throwIfAborted();
+      // This timeout preceded any identity or catalog RPC. Only a verified,
+      // still active session may defer a refresh of its own catalog.
+      if (deadline.aborted && this.answers.size && this.activeSessions.size === this.answers.size &&
+          [...this.activeSessions].every(([active, owner]) => !active.aborted && this.catalog.cached(owner)?.length))
+        throw new CopilotError('等待模型服务超时，请稍后重试。', { code: 'copilot_catalog_busy' });
+      throw error;
+    }
+    const { account } = await this.verifiedAccount(deadline);
     return this.readModels(account, force, signal);
   }
   private async readModels(account: string, force: boolean, signal: AbortSignal) {
+    // A catalog RPC timeout retires the same process as active sessions. Keep
+    // the verified account's snapshot until idle, including across TTL expiry.
+    const cached = this.catalog.cached(account);
+    if (cached && this.answers.size > 1) return cached;
     try {
       return await this.catalog.read(account, force, signal, async (deadline) => {
-        // The public RPC issues a new call. SDK listModels() memoizes the first result.
+        // Query the verified session. Connection-wide model discovery may use another identity.
         const payload = await this.sdk(
-          async () => (await this.dependencies.client()).rpc.models.list({}),
+          async () => (await this.dependencies.control()).rpc.model.list({ skipCache: true }),
           deadline,
           20000,
         );
-        if ((await this.verifiedAccount(deadline)) !== account)
+        if ((await this.verifiedAccount(deadline)).account !== account)
           throw new CopilotError('账户已变更，请重新刷新模型列表。');
-        const entries = record(payload)?.models;
+        const entries = record(payload)?.list;
         if (!Array.isArray(entries)) throw invalidCatalog();
 
         const seen = new Set<string>();
@@ -105,6 +124,9 @@ export class CopilotChatService implements AIChatService {
           if (
             !item ||
             !modelId(item.id) ||
+            item.id.includes('/') ||
+            item.utility === true ||
+            (item.provider != null && record(item.provider)?.kind !== 'copilot') ||
             !modelLabel(item.name) ||
             seen.has(item.id) ||
             record(item.policy)?.state === 'disabled'
@@ -149,9 +171,22 @@ export class CopilotChatService implements AIChatService {
     return this.dependencies.ledger.get((await this.dependencies.access()).account);
   }
   async accountUsage() {
+    // A quota timeout retires the shared SDK process. Wait outside the
+    // credential queue so active answers can finish, including cancellation.
     const signal = AbortSignal.timeout(15000);
+    while (this.answers.size) {
+      await abortable(Promise.allSettled(this.answers), signal).catch(() => {
+        throw new CopilotError('账户额度暂不可用，请稍后刷新或查看 GitHub 官方用量。');
+      });
+    }
+    if (this.refreshing) return this.refreshing;
+    this.quotaController = new AbortController();
+    return this.refreshing = this.refreshQuota(AbortSignal.any([signal, this.quotaController.signal]))
+      .finally(() => { this.refreshing = undefined; this.quotaController = undefined; });
+  }
+  private async refreshQuota(signal: AbortSignal) {
     try {
-      const { account } = await abortable(this.dependencies.access(signal), signal);
+      const { account, accountId } = await abortable(this.dependencies.access(signal), signal);
       const quota = await abortable(
         copilotRequest(
           this.dependencies.credentialAccess,
@@ -174,7 +209,7 @@ export class CopilotChatService implements AIChatService {
         const reset = await abortable(
           copilotRequest(
             this.dependencies.credentialAccess,
-            async () => (await this.dependencies.client()).rpc.account.getQuota({}),
+            async () => (await this.dependencies.client()).rpc.account.getQuota({ accountId }),
             resetSignal,
             this.dependencies.retire,
           ),
@@ -186,7 +221,8 @@ export class CopilotChatService implements AIChatService {
         usage = copilotAccountUsage(quota, reset);
       }
       // Recheck the selected identity after both network reads too.
-      if ((await abortable(this.dependencies.access(signal), signal)).account !== account)
+      const verified = await abortable(this.dependencies.access(signal), signal);
+      if (verified.account !== account || verified.accountId !== accountId)
         throw new CopilotError('账户已变更，请重新刷新额度。');
       return usage;
     } catch (error) {
@@ -198,7 +234,9 @@ export class CopilotChatService implements AIChatService {
     return this.dependencies.ledger.reset((await this.dependencies.access()).account);
   }
   stream(request: ChatRequest, emit: (event: ChatEvent) => void, signal: AbortSignal, observer?: ChatUsageObserver) {
-    return this.run(request, emit, this.catalog.signal(signal), observer);
+    const answer = this.run(request, emit, this.catalog.signal(signal), observer);
+    this.answers.add(answer);
+    return answer.finally(() => this.answers.delete(answer));
   }
   private async run(
     value: ChatRequest,
@@ -207,6 +245,14 @@ export class CopilotChatService implements AIChatService {
     observer?: ChatUsageObserver,
   ): Promise<ChatCompletion> {
     const request = validateRequest(value);
+    // A refresh already in progress spans several credential queue entries.
+    // Do not open a session in the gap before its final RPC.
+    if (this.refreshing) {
+      const quota = this.quotaController;
+      const priority = setTimeout(() => quota?.abort(), 2000);
+      try { await abortable(this.refreshing.catch(() => {}), signal); }
+      finally { clearTimeout(priority); }
+    }
     const timeout = new AbortController();
     const deadline = AbortSignal.any([signal, timeout.signal]);
     let timer: ReturnType<typeof setTimeout>;
@@ -219,6 +265,7 @@ export class CopilotChatService implements AIChatService {
     let unsubscribe: (() => void) | undefined;
     const usageWrites: Promise<void>[] = [];
     let callbackError: unknown, warning: string | undefined;
+    let filtered: CopilotError | undefined;
     const sourceMap = new Map<string, ChatSource>();
     let activities: ChatActivity[] = [];
     let text = '',
@@ -273,7 +320,7 @@ export class CopilotChatService implements AIChatService {
     };
     try {
       activity({ phase: 'waiting', kind: 'status', status: 'in_progress' });
-      const account = await this.verifiedAccount(deadline);
+      const { account, accountId } = await this.verifiedAccount(deadline);
       const models = await this.readModels(account, false, deadline);
       const model = models.find((item) => item.id === request.modelId);
       if (!model) throw new CopilotError('所选 Copilot 模型当前不可用，请刷新模型列表。');
@@ -329,9 +376,10 @@ export class CopilotChatService implements AIChatService {
               : '') +
             '\n仅使用本次允许的工具。不能访问或修改本机文件、执行命令或替用户保存资料。',
         },
-        permissions: { onRequest: webPermission(allowed.length > 0, deadline) },
+        permissions: { onRequest: webPermission(allowed.length > 0, deadline, this.dependencies.resolveProxiedHost) },
       };
-      if ((await this.verifiedAccount(deadline)) !== account)
+      const verified = await this.verifiedAccount(deadline);
+      if (verified.account !== account || verified.accountId !== accountId)
         throw new CopilotError('账户已变更，请重新刷新模型列表。');
       const creation = this.sdk(() => sdkClient.createSession(config), deadline);
       // If cancelled during creation, release a session that arrives later too.
@@ -342,7 +390,15 @@ export class CopilotChatService implements AIChatService {
         },
         () => {},
       );
-      session = await abortable(creation, deadline);
+      const created = await abortable(creation, deadline);
+      session = created;
+      // Each new SDK session has its own selection. Bind before sending any turn.
+      await abortable(this.sdk(async () => {
+        await created.rpc.account.setActive({ accountId });
+        deadline.throwIfAborted();
+        if ((await created.rpc.account.getActive())?.accountId !== accountId)
+          throw new CopilotError('账户已变更，请重新刷新模型列表。');
+      }, deadline, 20000), deadline);
       let resolveIdle!: () => void, rejectIdle!: (error: unknown) => void;
       const idle = new Promise<void>((resolve, reject) => {
         resolveIdle = resolve;
@@ -351,6 +407,7 @@ export class CopilotChatService implements AIChatService {
       void idle.catch(() => {});
       unsubscribe = session.on((event: SessionEvent) => {
         if (deadline.aborted || event.agentId) return;
+        if (filtered && event.type !== 'assistant.usage' && event.type !== 'model.call_failure') return;
         touch();
         try {
           if (event.type === 'assistant.message_delta') {
@@ -455,8 +512,10 @@ export class CopilotChatService implements AIChatService {
                 warning = chatCompletionWarnings.usageWrite;
               }));
             }
-            if (data.contentFilterTriggered || data.finishReason === 'content_filter')
-              throw new CopilotError('Copilot 回答未完整返回，已保留收到的内容，请重试。', { code: 'content_filter' });
+            if (data.contentFilterTriggered || data.finishReason === 'content_filter') {
+              filtered = new CopilotError('模型服务拒绝了这次请求。', { code: 'content_filter', discardPartial: true });
+              throw filtered;
+            }
             if (data.finishReason === 'length')
               throw new CopilotError('Copilot 回答未完整返回，已保留收到的内容，请重试。', { code: 'length' });
           }
@@ -483,6 +542,7 @@ export class CopilotChatService implements AIChatService {
         ...(request.profile && !auto ? { responseSchema: profileFormat.format.schema } : {}),
       };
       const activeSession = session;
+      this.activeSessions.set(deadline, account);
       await abortable(
         this.sdk(() => {
           observer?.dispatched(copilotProvider.id);
@@ -526,6 +586,7 @@ export class CopilotChatService implements AIChatService {
       };
     } catch (error) {
       if (error instanceof ProviderCredentialUnavailable || signal.aborted) throw error;
+      if (filtered) throw filtered;
       if (timeout.signal.aborted)
         throw new CopilotError('GitHub Copilot 长时间未返回数据，已保留收到的内容，请重试。', {
           code: 'response_idle_timeout',
@@ -534,6 +595,7 @@ export class CopilotChatService implements AIChatService {
       if (error instanceof ChatServiceError) throw error;
       throw Error('GitHub Copilot 请求失败，请检查网络、登录状态和账户权限后重试。');
     } finally {
+      this.activeSessions.delete(deadline);
       clearTimeout(timer!);
       timeout.abort();
       unsubscribe?.();

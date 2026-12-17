@@ -12,6 +12,7 @@ interface UsageState {
 }
 interface State extends UsageState {
   service: AIService | null;
+  destination?: string;
   live: boolean;
   models: ChatModel[];
   catalogVerified: boolean;
@@ -30,13 +31,15 @@ let usageRevision = 0;
 let catalogCheckedAt: number | undefined;
 const savedUsageRevision = { chatgpt: 0, copilot: 0 };
 
-async function readModels(force: boolean): Promise<Pick<State, 'models' | 'error' | 'catalogVerified'>> {
+async function readModels(force: boolean, deferBusy = false): Promise<Pick<State, 'models' | 'error' | 'catalogVerified' | 'destination'> | null> {
   try {
     if (!window.desktop) throw new Error('请在桌面应用中连接模型服务。');
     const result = await window.desktop.chatModels(force);
+    if (deferBusy && !result.ok && result.error.code === 'copilot_catalog_busy') return null;
     if (!result.ok) throw new Error(failureText(result.error));
     return {
       models: result.models,
+      destination: result.destination,
       catalogVerified: true,
       error: result.models.length ? null : '服务商的目录未返回 VoxCue 支持的对话模型。请尝试刷新模型列表。',
     };
@@ -65,7 +68,7 @@ export const useChatConnection = create<State>((set, get) => ({
     const current = ++generation;
     const revision = ++usageRevision;
     catalogCheckedAt = undefined;
-    set({ loadingUsage: false, usageLoaded: false, savedUsage: {} });
+    set({ loadingUsage: false, usageLoaded: false, savedUsage: {}, destination: undefined });
     if (!live) {
       set({
         service: null,
@@ -83,7 +86,7 @@ export const useChatConnection = create<State>((set, get) => ({
     const service = mode && mode !== 'demo' ? mode : get().service;
     set({ service, live: true, loading: true, catalogVerified: false, error: null, usageError: null, models: [], usage: null });
     const catalog = await readModels(force);
-    if (current !== generation) return;
+    if (current !== generation || !catalog) return;
     catalogCheckedAt = Date.now();
     set({ ...catalog, loading: false });
     // A first message can use the models while the sidebar reads the quota.
@@ -105,8 +108,9 @@ export const useChatConnection = create<State>((set, get) => ({
       checkingCatalog = true;
       const current = generation;
       try {
-        const catalog = await readModels(true);
-        if (watching && current === generation) {
+        const { service, destination, catalogVerified } = get();
+        const catalog = await readModels(true, service === 'copilot' && destination === service && catalogVerified);
+        if (catalog && watching && current === generation) {
           catalogCheckedAt = Date.now();
           set(catalog);
         }
@@ -171,7 +175,7 @@ export const useChatConnection = create<State>((set, get) => ({
         : window.desktop.chatAccountUsage());
       if (current !== generation || revision !== usageRevision) return;
       if (!result.ok) throw new Error(failureText(result.error));
-      set({ usage: result.usage, usageError: null });
+      set({ usage: result.usage, usageError: result.usage?.status === 'unavailable' ? '用量暂不可用。' : null });
     } catch (error) {
       if (current === generation && revision === usageRevision)
         set({ usage: null, usageError: error instanceof Error ? error.message : '用量暂不可用。' });

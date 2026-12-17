@@ -24,12 +24,16 @@ export class ModelCatalog<T> {
   expire() {
     if (this.current) this.current.value = undefined;
   }
+  cached(account: string) {
+    return this.current?.account === account ? this.current.value?.models : undefined;
+  }
 
   async read(
     account: string,
     force: boolean,
     signal: AbortSignal,
     load: (signal: AbortSignal) => Promise<T[]>,
+    timeoutMs = 20000,
   ): Promise<T[]> {
     signal.throwIfAborted();
     if (this.current?.account !== account) {
@@ -47,7 +51,7 @@ export class ModelCatalog<T> {
       const deadline = AbortSignal.any([
         this.lifetime.signal,
         controller.signal,
-        AbortSignal.timeout(20000),
+        AbortSignal.timeout(timeoutMs),
       ]);
       const promise = abortable(
         Promise.resolve().then(() => {

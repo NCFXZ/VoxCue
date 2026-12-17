@@ -8,6 +8,7 @@ import { registerKnowledgeIpc } from './ipc/knowledge';
 import { UpdateService } from './backend/updates/service';
 import { readAutoDownload, saveAutoDownload } from './backend/updates/preferences';
 import { createUpdateDriver, updateUnavailableReason } from './backend/updates/driver';
+import { copilotRoutes } from './backend/copilot/runtime';
 import { registerUpdateIpc } from './ipc/updates';
 import { AnnouncementService } from './backend/announcements';
 import { registerAnnouncementIpc } from './ipc/announcements';
@@ -27,6 +28,7 @@ import {
   screen,
   systemPreferences,
   Menu,
+  net,
   session,
   powerMonitor,
   globalShortcut,
@@ -86,6 +88,7 @@ import { registerRecordingScheme, registerRecordings } from './ipc/recordings';
 import { RecordingLibrary } from './backend/interview/recordings';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { SpeechHost } from './backend/speech/host';
+import { desktopSpeechSocket } from './backend/speech/socket';
 import { SpeechMeasurements } from './backend/speech/measurements';
 import { SpeechHardwareProbe } from './backend/speech/hardware';
 import type {
@@ -181,7 +184,10 @@ let erasingAccount = false;
 let recoveringErasedProfile = false;
 let leavingAccount = false;
 let accountArchive: AccountDataTransfers | undefined;
-let enableRecordingPlayback: (session: Electron.Session) => void;
+let recordingIpc: ReturnType<typeof registerRecordings>;
+function cancelAccountExports() {
+  return waitForProfileCleanup([accountArchive?.cancel(), recordingIpc?.cancelExports()]);
+}
 
 let macQuitRequested = false;
 let mainWindow: BrowserWindow | null = null;
@@ -1102,7 +1108,7 @@ function createMainWindow() {
   pendingMainClose = null;
   const options = windowOptions('main', desktopPlatform, windowPaths(), uiLanguage, systemLanguage);
   // Chromium binds custom media loaders when the document navigates.
-  enableRecordingPlayback(session.fromPartition(options.webPreferences!.partition!));
+  recordingIpc.enablePlayback(session.fromPartition(options.webPreferences!.partition!));
   mainWindow = new BrowserWindow(options);
   desktopPlatform.prepareMainWindowCursor?.(mainWindow);
   restrictWindowNavigation(mainWindow);
@@ -1119,7 +1125,7 @@ function createMainWindow() {
     chatIpc?.cancelModels();
     clearRemoteInterview();
     void remoteConnection?.disconnect().catch(() => {});
-    void accountArchive?.cancel().catch(() => {});
+    void cancelAccountExports().catch(() => {});
     speechSessions?.releaseDictation();
     mainWindow = null;
     if (macQuitRequested) app.quit();
@@ -1128,7 +1134,7 @@ function createMainWindow() {
   const releasePageRequests = () => {
     void activeProfile?.coordinator.cancelBatch().catch(() => {});
     chatIpc?.cancelModels();
-    void accountArchive?.cancel().catch(() => {});
+    void cancelAccountExports().catch(() => {});
     speechSessions?.releaseDictation();
     chatIpc?.cancelActive();
   };
@@ -1502,11 +1508,16 @@ app.whenReady().then(async () => {
     migrationPasswords,
     erasures,
     blockedErasureOwner: id => blockedErasures.has(id),
-    async forgetMigrationPasswordForEmail(email) {
+    async forgetMigrationPasswordForEmail(email, rejectedPassword) {
       const matching = (await profileImportSources.list('local')).filter(
         (source) => source.email?.toLowerCase() === email.trim().toLowerCase(),
       );
-      for (const source of matching) await migrationPasswords.forget(source.id.slice(8));
+      for (const source of matching) {
+        const id = source.id.slice(8);
+        if (rejectedPassword && accountOrigin)
+          await migrationPasswords.forgetIfRejected({ id, email: source.email! }, rejectedPassword, accountOrigin);
+        else await migrationPasswords.forget(id);
+      }
     },
     fetcher: desktopPlatform.accountFetch,
     vault: cloudVault,
@@ -1642,7 +1653,7 @@ app.whenReady().then(async () => {
             return { ok: false as const, state: accountState(), error: '已取消退出。' };
         }
         if (leaving) leavingAccount = true;
-        if (leaving) await accountArchive?.cancel();
+        if (leaving) await cancelAccountExports();
         if (call?.action === 'delete') {
           activeProfile?.coordinator.cancelAll();
           historyJobs?.cancelAll();
@@ -1656,7 +1667,7 @@ app.whenReady().then(async () => {
           : cloudAccount.call(call, call.action === 'delete' ? previousOwner : undefined));
         if (response.ok && response.state.user && ['login', 'register'].includes(call.action)) {
           if (localMode.active) {
-            await accountArchive?.cancel();
+            await cancelAccountExports();
             await localMode.set(false);
           }
           if (activeProfile) {
@@ -1806,6 +1817,15 @@ app.whenReady().then(async () => {
       captureOperations: () => telemetry?.captureDetail(),
       root: app.getPath('userData'), version: app.getVersion(), ragModel: resources.ragModel,
       prepareKnowledgeDatabase: platformPolicy.prepareKnowledgeDatabase,
+      accountFetch: desktopPlatform.accountFetch,
+      connectSpeech: desktopSpeechSocket(net.WebSocket),
+      resolveProxy: url => session.defaultSession.resolveProxy(url),
+      async resolveProxiedHost(url) {
+        const network = session.defaultSession;
+      if (!/^(PROXY|HTTPS) /i.test(copilotRoutes(await network.resolveProxy(url.href)))) return [];
+        const result = await network.resolveHost(url.hostname, { cacheUsage: 'disallowed' });
+        return result.endpoints.map(endpoint => endpoint.address);
+      },
       codexLoginStatus: desktopPlatform.codexLoginStatus,
       credentialLabel: desktopPlatform.credentialEncryptionLabel,
       credentialEncryption,
@@ -1857,7 +1877,7 @@ app.whenReady().then(async () => {
     interviewIpc?.cancel();
     retiringProfile = (async () => {
       try {
-        await waitForProfileCleanup([shortcutController?.idle(), accountArchive?.cancel()]);
+        await waitForProfileCleanup([shortcutController?.idle(), cancelAccountExports()]);
       } finally {
         await profileImportSources.drain();
         await profile?.dispose(erase);
@@ -1912,7 +1932,7 @@ app.whenReady().then(async () => {
     },
   });
   registerUpdateIpc(updates, requireMain);
-  announcements = new AnnouncementService(app.getVersion());
+  announcements = new AnnouncementService(app.getVersion(), desktopPlatform.accountFetch);
   registerAnnouncementIpc(announcements, requireMain, () => isCloudProfileOwner(currentProfile().owner));
   handleDesktop('session:state', (event, hasContent) => {
     requireMain(event);
@@ -1990,7 +2010,7 @@ app.whenReady().then(async () => {
         if (interviewActive()) throw Error('请先结束面试。');
         if (!(await prepareMainWindowClose('account')))
           return { ok: false as const, state: accountState(), error: '已取消返回登录。' };
-        await accountArchive?.cancel();
+        await cancelAccountExports();
         await localMode.set(false);
         await returnToLogin();
       }
@@ -2261,7 +2281,8 @@ app.whenReady().then(async () => {
       }
       const inUse = selection.connected && selection.service === 'self-hosted';
       if (inUse && servers.selectedId === id && remove) throw Error('请先禁用此服务器再移除。');
-      if (inUse && (typeof target === 'string' || servers.selectedId === id) && (interviewActive() || chatIpc?.isBusy()))
+      if (inUse && (typeof target === 'string' || servers.selectedId === id) &&
+          (interviewActive() || chatIpc?.isBusy() || historyJobs?.isBusy()))
         throw Error('请在当前回答或面试结束后更改服务器。');
     },
     speechKeys: () => currentProfile().speechKeys,
@@ -2287,8 +2308,15 @@ app.whenReady().then(async () => {
     },
     open: (url) => shell.openExternal(url),
   });
+  function chatDestination() {
+    const { selection, servers } = currentProfile();
+    if (selection.service !== 'self-hosted') return selection.service;
+    if (servers.busy()) throw Error('服务器操作正在进行。');
+    return servers.destination;
+  }
   chatIpc = registerChatIpc({
     chat: new SelectedChatService(() => currentProfile().ragChat),
+    destination: chatDestination,
     async accountUsage(service) {
       const profile = currentProfile();
       const saved = (await profile.accounts.list()).includes(service);
@@ -2462,7 +2490,7 @@ app.whenReady().then(async () => {
       !leavingAccount && !erasingAccount && activeProfile?.owner === expectedOwner()
         ? activeProfile?.owner : undefined,
     sources: async target => (await profileImportSources.list(target))
-      .filter(source => !blockedErasures.has(source.id.slice(8))),
+      .filter(source => !blockedErasures.has(source.id.slice(8)) && !erasures.hasPending(source.id.slice(8))),
     localRevision: () => localMode.importRevision,
     verify: (source, password, signal) =>
       cloudAccount.verifyProfileImportOwner({ id: source.id.slice(8), email: source.email! }, password, signal),
@@ -2475,8 +2503,8 @@ app.whenReady().then(async () => {
     receipts: new ProfileMoveReceipts(app.getPath('userData')),
     checkSource: (receipt, signal) => checkOrRemoveMovedProfileAssets(
       app.getPath('userData'), resources.ragModel, recordingLibrary, receipt, undefined, signal, platformPolicy.prepareKnowledgeDatabase),
-    async cleanSource(receipt, removed, signal) {
-      await checkOrRemoveMovedProfileAssets(app.getPath('userData'), resources.ragModel, recordingLibrary, receipt, removed, signal, platformPolicy.prepareKnowledgeDatabase);
+    async cleanSource(receipt, removed, signal, recoveryOnly) {
+      await checkOrRemoveMovedProfileAssets(app.getPath('userData'), resources.ragModel, recordingLibrary, receipt, removed, signal, platformPolicy.prepareKnowledgeDatabase, recoveryOnly);
       signal.throwIfAborted();
       if (receipt.source === 'local') await localMode.movedImportRevision(removed.localRevision);
     },
@@ -2511,13 +2539,13 @@ app.whenReady().then(async () => {
     if (event.senderFrame !== event.sender.mainFrame || erasingAccount)
       throw Error('Unauthorized window');
     if (leavingAccount) return { ok: false as const, error: '账号正在退出，请稍候。' };
-    if (interviewActive()) return { ok: false as const, error: '请先结束面试再迁移或导出资料。' };
     const user = cloudAccount.snapshot().user;
     if (!user && !localMode.active)
       return { ok: false as const, error: '请先登录 VoxCue 账号或选择本地账户。' };
     return accountArchive!.call(
       event.sender.id + ':' + (localMode.active ? 'local' : user!.id),
       call,
+      interviewActive(),
     );
   });
   registerInterviewImageIpc({
@@ -2570,10 +2598,11 @@ app.whenReady().then(async () => {
           ? interviewToolbarPoint(interviewWindow!.getBounds())
           : undefined,
       ),
-    archiveImages: (images) => currentProfile().images.save(images),
+    archiveImages: (images, check) => currentProfile().images.save(images, check),
   });
   historyJobs = registerHistoryIpc({
     chat,
+    destination: chatDestination,
     requireMain,
     authorizeTitle(event) {
       if (event.senderFrame !== event.sender.mainFrame || demoSession)
@@ -2743,6 +2772,7 @@ app.whenReady().then(async () => {
     resources.speechProcess,
     resources.qwenModels,
     resources.qwenRuntime,
+    desktopPlatform.accountFetch && { fetch: desktopPlatform.accountFetch, connect: desktopSpeechSocket(net.WebSocket) },
   );
   const speechHost = speech;
   speechSessions = new SpeechCoordinator({
@@ -2774,7 +2804,7 @@ app.whenReady().then(async () => {
     },
     stop: () => { speechMeasurements.release(); speechHost.stop(); },
   });
-  enableRecordingPlayback = registerRecordings({
+  recordingIpc = registerRecordings({
     requireMain,
     requireInterview,
     text: nativeText,
@@ -2974,7 +3004,8 @@ app.whenReady().then(async () => {
     requireMain(event);
     if (event.senderFrame !== event.sender.mainFrame) throw Error('Unauthorized frame');
     if (signingIn || disconnecting) throw Error('账户正在变更，请稍后重试。');
-    if (entryBusy || leavingAccount || erasingAccount) throw Error('账号操作正在进行，请稍候。');
+    if (entryBusy || leavingAccount || erasingAccount || accountArchive?.hasWork())
+      throw Error('账号操作正在进行，请稍候。');
     if (updates?.state().phase === 'installing')
       throw Error('正在准备更新，请完成或取消更新后再开始面试。');
     if (interviewOpening) throw Error('正在检查面试设备，请稍候。');
@@ -3012,6 +3043,11 @@ app.whenReady().then(async () => {
     interviewOpening = true;
     updates?.refresh();
     try {
+      // New cloud transfers are paused by interviewOpening. Drain the last
+      // one before acquiring audio or opening a window under an expired owner.
+      await cloudSync.settleForInterview(openingAbort.signal);
+      assertOpeningOwner();
+      requireMain(event);
       const profile = currentProfile();
       if (!demoSession && !(await profile.selection.session(undefined, (service) => profile.session(service))))
         throw new Error('Please sign in first');
@@ -3083,6 +3119,7 @@ app.whenReady().then(async () => {
       transcriptVisible: interviewTranscriptVisible,
       layout: interviewCanvasLayout,
       configuration: speechSessions!.configuration!,
+      destination: speechSessions!.configuration?.aiEnabled ? chatDestination() : undefined,
     };
   });
   handleDesktop('interview:capture', (event, allowed: unknown) => {

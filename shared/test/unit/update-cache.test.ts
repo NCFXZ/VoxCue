@@ -334,6 +334,110 @@ describe('persistent release check policy', () => {
     ).rejects.toThrow('cache');
     expect(load).not.toHaveBeenCalled();
   });
+  it('keeps a failed download journal write out of the live cache', async () => {
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await cache.latest(false, async () => info);
+    vi.mocked(atomicFile).mockRejectedValueOnce(Error('disk full'));
+    await expect(cache.beginDownload(info)).rejects.toThrow('disk full');
+    expect(cache.journal()).toBeUndefined();
+    expect(cache.automaticAllowed()).toBe(true);
+    await cache.beginDownload(info);
+    vi.mocked(atomicFile).mockRejectedValueOnce(Error('disk full'));
+    await expect(cache.recordPartial('1/2/3')).rejects.toThrow('disk full');
+    expect(cache.partialIdentity()).toBeUndefined();
+    expect(cache.journal()).toEqual(info);
+  });
+  it.each(['standard', 'compact', 'retry', 'retire'])('keeps collecting at the journal size bound (%s)', async mode => {
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await cache.latest(false, async () => info);
+    const initial = await state();
+    const file = path.join(root, 'stock/pending', name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, payload);
+    const stat = lstatSync(file, { bigint: true });
+    initial.ownedInstallers = [{ info, identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/') }];
+    const prior = mode === 'compact' || mode === 'retire'
+      ? { selectedRelease: info.selectedRelease, version: info.version, files: info.files } : info;
+    for (let n = 1; ; n++) {
+      initial.ownedInstallers.push({ info: prior, identity: '1/' + n + '/2', slot: n.toString(16).padStart(32, '0') });
+      if (Buffer.byteLength(JSON.stringify(initial)) > 256 * 1024) break;
+    }
+    initial.ownedInstallers.pop();
+    await writeFile(cache.file, JSON.stringify(initial));
+    const restarted = new UpdateCache(cacheDirectory(), 'windows-x64');
+    if (mode === 'retire') {
+      await restarted.forgetInstallers(new Set(['1/1/2']));
+      expect(restarted.ownedInstallers().length).toBe((await state()).ownedInstallers.length);
+    }
+    if (mode === 'retry') {
+      const interrupted = new UpdateCache(cacheDirectory(), 'windows-x64');
+      await interrupted.beginDownload(info);
+      const page = (await (await import('node:fs/promises')).readdir(cacheDirectory())).find(n => n.startsWith('installers-'))!;
+      const unknown = path.join(cacheDirectory(), page);
+      await writeFile(unknown, 'replaced');
+      await restarted.beginDownload(info);
+      expect(await readFile(unknown, 'utf8')).toBe('replaced');
+      await unlink(unknown);
+    } else await restarted.beginDownload(info);
+    await restarted.recordPartial('1/900/2', 'f'.repeat(32));
+    await restarted.clearJournal(true);
+    expect(lstatSync(cache.file).size).toBeLessThanOrEqual(256 * 1024);
+    const f = setup();
+    f.updater.currentVersion = { version: info.version };
+    await f.driver.checkForUpdates(true);
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await (await import('node:fs/promises')).readdir(cacheDirectory())).toEqual(['release-cache.json']);
+    await f.driver.dispose?.();
+  });
+  it('retains all installer identities when a new transfer crosses 64 entries', async () => {
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await cache.latest(false, async () => info);
+    const initial = await state();
+    initial.ownedInstallers = Array.from({ length: 64 }, (_, i) => ({
+      identity: '1/' + (i + 1) + '/3', slot: i.toString(16).padStart(32, '0'), info,
+    }));
+    await writeFile(cache.file, JSON.stringify(initial));
+    const restarted = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await restarted.beginDownload(info);
+    await restarted.recordPartial('1/65/3', 'f'.repeat(32));
+    await restarted.clearJournal(true);
+    const records = new UpdateCache(cacheDirectory(), 'windows-x64').ownedInstallers();
+    expect(records).toHaveLength(65);
+    expect(records.at(-1)?.identity).toBe('1/65/3');
+  });
+  it('isolates oversized ordinary journals without parsing them and ignores replacements', async () => {
+    await mkdir(cacheDirectory());
+    const file = path.join(cacheDirectory(), 'release-cache.json');
+    const bytes = Buffer.alloc(256 * 1024 + 1, 65);
+    await writeFile(file, bytes);
+    const stale = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await rename(file, file + '.first');
+    await writeFile(file, bytes);
+    const load = vi.fn(async () => info);
+    await expect(stale.latest(true, load)).rejects.toThrow('cache');
+    expect(await readFile(file)).toEqual(bytes);
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    await expect(cache.latest(true, load)).rejects.toThrow('cache');
+    expect(load).not.toHaveBeenCalled();
+    await expect(cache.latest(true, load)).resolves.toEqual(info);
+    const recovery = (await (await import('node:fs/promises')).readdir(cacheDirectory())).find(name => name.endsWith('.recovery'));
+    expect(await readFile(path.join(cacheDirectory(), recovery!))).toEqual(bytes);
+  });
+  it('preserves rejected metadata, then permits a separate checked retry', async () => {
+    await mkdir(cacheDirectory());
+    const file = path.join(cacheDirectory(), 'release-cache.json');
+    await writeFile(file, '{broken');
+    const cache = new UpdateCache(cacheDirectory(), 'windows-x64');
+    const load = vi.fn(async () => info);
+    await expect(cache.latest(false, load)).rejects.toThrow('cache');
+    expect(load).not.toHaveBeenCalled();
+    const [recovery] = await (await import('node:fs/promises')).readdir(cacheDirectory());
+    expect(recovery).toMatch(/^release-cache\.json\..+\.recovery$/);
+    expect(await readFile(path.join(cacheDirectory(), recovery), 'utf8')).toBe('{broken');
+    await expect(cache.latest(true, load)).resolves.toEqual(info);
+    expect(load).toHaveBeenCalledOnce();
+    expect(new UpdateCache(cacheDirectory(), 'windows-x64').info()).toEqual(info);
+  });
   it('refuses a linked cache directory without reading or replacing its target', async () => {
     const existing = new UpdateCache(cacheDirectory(), 'windows-x64');
     await existing.latest(false, async () => info);
@@ -919,6 +1023,25 @@ describe('Windows stock pending cache ownership', () => {
     expect(await readFile(baseline)).toEqual(payload);
     expect(await readFile(legacy, 'utf8')).toBe('keep');
   });
+  it.each(['signed', 'changed', 'different-stock-entry'] as const)('checks evidence before collecting a %s historical installer', async mode => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const pinned = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64');
+    const signed = { ...info, voxcueSignature: sign(null,
+      windowsUpdatePayload({ version: metadata.version, ...metadata.files[0] }), privateKey).toString('base64') };
+    const validate = (value: unknown, target: releaseModule.ReleaseTarget) =>
+      validateSignedWindowsUpdate(value, target, pinned);
+    await new UpdateCache(cacheDirectory(), 'windows-x64', validate).latest(false, async () => signed);
+    const f = setup(undefined, { validate });
+    f.updater.currentVersion = { version: metadata.version };
+    await writeComplete(f.updater, mode === 'changed' ? Buffer.alloc(payload.length) : payload);
+    const pending = f.updater.helper.cacheDirForPendingUpdate;
+    if (mode === 'different-stock-entry') await writeFile(path.join(pending, 'update-info.json'), '{}');
+    await f.driver.checkForUpdates();
+    const result = readFile(path.join(pending, name));
+    if (mode === 'signed') await expect(result).rejects.toMatchObject({ code: 'ENOENT' });
+    else expect(await result).toEqual(mode === 'changed' ? Buffer.alloc(payload.length) : payload);
+    await f.driver.dispose?.();
+  });
   it('remembers a published installer after a crash before stock metadata was written', async () => {
     const first = setup();
     await first.driver.checkForUpdates();
@@ -941,6 +1064,48 @@ describe('Windows stock pending cache ownership', () => {
     await installed.driver.checkForUpdates(true);
     await expect(readFile(published)).rejects.toMatchObject({ code: 'ENOENT' });
     for (const run of [first, next, installed]) await run.driver.dispose?.();
+  });
+  it('does not strand a stock temporary file when recording its identity fails', async () => {
+    const f = setup();
+    await f.driver.checkForUpdates();
+    vi.spyOn(UpdateCache.prototype, 'recordPartial').mockRejectedValue(Error('disk full'));
+    await expect(f.driver.downloadUpdate()).rejects.toThrow();
+    expect((await (await import('node:fs/promises')).readdir(f.updater.helper.cacheDirForPendingUpdate))
+      .filter(name => name.startsWith('temp-'))).toEqual([]);
+    await f.driver.dispose?.();
+  });
+  it('isolates an invalid archived page from current installer collection', async () => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    await first.driver.downloadUpdate();
+    const file = first.updater.installerPath!;
+    await first.driver.dispose?.();
+    const damaged = JSON.stringify([{ identity: '1/2/3', info: { ...info, path: 'invalid', selectedRelease: {} } }]);
+    const archive = path.join(cacheDirectory(), 'installers-' + createHash('sha256').update(damaged).digest('hex') + '-' + 'f'.repeat(32) + '.json');
+    await writeFile(archive, damaged);
+    const next = setup();
+    next.updater.currentVersion = { version: '1.0.1' };
+    await next.driver.checkForUpdates(true);
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(archive, 'utf8')).toBe(damaged);
+    await next.driver.dispose?.();
+  });
+  it('keeps ownership while the same pending installer has an extra link', async () => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    await first.driver.downloadUpdate();
+    const file = first.updater.installerPath!;
+    await first.driver.dispose?.();
+    await link(file, file + '.link');
+    const next = setup();
+    next.updater.currentVersion = { version: '1.0.1' };
+    await next.driver.checkForUpdates(true);
+    expect(await readFile(file)).toEqual(payload);
+    expect((await state()).ownedInstallers).toHaveLength(1);
+    await unlink(file + '.link');
+    await next.driver.checkForUpdates(true);
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    await next.driver.dispose?.();
   });
   it.each(['busy file', 'byte-identical replacement', 'modified contents'] as const)(
     'preserves a %s during installed-file collection', async condition => {

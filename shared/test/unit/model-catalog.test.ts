@@ -290,13 +290,14 @@ it('reports a selected model rejection once and rechecks the catalog before anot
 });
 
 it('maps future Copilot models, refreshes policy through RPC, and creates sessions using the exact ID', async () => {
-  let account = 'github:a';
+  let identity = { account: 'github:a', accountId: 'opaque-81' };
   let disabled = false;
   const models = vi.fn(async () => ({
-    models: [
+    list: [
       {
         id: 'claude-future-test',
         name: 'First',
+        provider: { kind: 'copilot', id: 'primary' },
         vendor: 'Synthetic Vendor',
         capabilities: { supports: { reasoningEffort: true, vision: false } },
         supportedReasoningEfforts: ['max', 'high', 'none', 'unrecognized'],
@@ -316,17 +317,31 @@ it('maps future Copilot models, refreshes policy through RPC, and creates sessio
         supportedReasoningEfforts: ['max'],
       },
       { id: 'gpt-future-test', name: 'Duplicate' },
+      { id: 'another-provider/custom-model', name: 'Registered BYOK' },
+      { id: 'internal-model', name: 'Hidden utility', utility: true },
+      { id: 'other-account', name: 'Other account', provider: { kind: 'loki', id: 'other' } },
       null,
     ],
   }));
   let onEvent: (event: unknown) => void;
+  let activeId: string | undefined;
+  const setActive = vi.fn(async ({ accountId }: { accountId: string }) => {
+    activeId = accountId;
+  });
   const createSession = vi.fn(async () => ({
     sessionId: 'session',
+    rpc: {
+      account: {
+        setActive,
+        getActive: async () => (activeId ? { accountId: activeId } : null),
+      },
+    },
     on: (handler: typeof onEvent) => {
       onEvent = handler;
       return vi.fn();
     },
     send: async () => {
+      expect(activeId).toBe(identity.accountId);
       onEvent({ type: 'assistant.message', data: { messageId: '1', content: 'Reply' } });
       onEvent({ type: 'session.idle' });
     },
@@ -334,10 +349,9 @@ it('maps future Copilot models, refreshes policy through RPC, and creates sessio
   }));
   const deleteSession = vi.fn(async () => {});
   const service = new CopilotChatService({
-    client: async () =>
-      ({ rpc: { models: { list: models } }, createSession, deleteSession }) as any,
-    control: vi.fn(),
-    access: async () => ({ account }),
+    client: async () => ({ createSession, deleteSession }) as any,
+    control: async () => ({ rpc: { model: { list: models } } }) as any,
+    access: async () => identity,
     ledger,
   });
   expect(await service.models()).toMatchObject([
@@ -360,8 +374,10 @@ it('maps future Copilot models, refreshes policy through RPC, and creates sessio
     }),
   );
   expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty('inference.reasoningEffort');
+  expect(setActive).toHaveBeenCalledExactlyOnceWith({ accountId: identity.accountId });
   expect(deleteSession).toHaveBeenCalledWith('session');
   expect(models).toHaveBeenCalledTimes(1);
+  expect(models).toHaveBeenCalledWith({ skipCache: true });
   disabled = true;
   expect((await service.models(true)).map((model) => model.id)).toEqual([
     'gemini-future-test',
@@ -370,7 +386,9 @@ it('maps future Copilot models, refreshes policy through RPC, and creates sessio
   await expect(service.stream(request('claude-future-test'), vi.fn(), signal())).rejects.toThrow(
     '模型当前不可用',
   );
-  account = 'github:b';
+  identity = { account: 'github:b', accountId: 'opaque-92' };
   await service.models();
   expect(models).toHaveBeenCalledTimes(3);
+  expect(models).toHaveBeenNthCalledWith(2, { skipCache: true });
+  expect(models).toHaveBeenNthCalledWith(3, { skipCache: true });
 });

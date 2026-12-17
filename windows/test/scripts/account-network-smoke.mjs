@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { copyFile, cp, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import workspace from '../../../shared/scripts/workspace.mjs';
 import { watchTestDesktop } from '../../../shared/test/scripts/desktop-guard.mjs';
@@ -14,18 +15,31 @@ const profile = path.join(testRoot, 'profile');
 const entry = path.join(testRoot, 'account-network.cjs');
 await mkdir(profile);
 await copyFile(new URL('../fixtures/account-network.cjs', import.meta.url), entry);
-const ts = workspace.platformRequire('typescript');
-const source = await readFile(new URL('../../electron/accountNetwork.ts', import.meta.url), 'utf8');
-await writeFile(
-  path.join(testRoot, 'accountNetwork.cjs'),
-  ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText,
-);
+await copyFile(new URL('../fixtures/network-speech-utility.cjs', import.meta.url), path.join(testRoot, 'network-speech-utility.cjs'));
+// Compile the transport and all speech dependencies from the same checkout.
+execFileSync(process.execPath, [
+  workspace.platformRequire.resolve('typescript/bin/tsc'), '-p', 'tsconfig.electron.json',
+  '--noCheck', '--outDir', testRoot,
+], { cwd: workspace.platformRoot, windowsHide: true, stdio: 'inherit' });
+for (const name of ['ws', 'sherpa-onnx-node', 'sherpa-onnx-win-x64'])
+  await cp(path.dirname(workspace.platformRequire.resolve(name + '/package.json')), path.join(testRoot, 'node_modules', name), { recursive: true });
+await copyFile(path.join(workspace.platformRoot, 'native/bin/silero_vad.onnx'), path.join(testRoot, 'silero_vad.onnx'));
+// Generate speech into this run's private file. No input or playback device.
+execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+  $ErrorActionPreference = 'Stop'
+  Add-Type -AssemblyName System.Speech
+  $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  try {
+    $voice.SetOutputToWaveFile($env:VOXCUE_WAVE_FIXTURE)
+    $voice.Speak('This is a local synthetic speech transport test.')
+  } finally { $voice.Dispose() }
+`], { windowsHide: true, timeout: 15000, env: { ...process.env, VOXCUE_WAVE_FIXTURE: path.join(testRoot, 'speech.wav') } });
+requireDesktop();
 const child = spawnTestProcess(
   workspace.platformRequire('electron'),
   [entry, '--user-data-dir=' + profile],
   {
+    cwd: workspace.platformRoot,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
     windowsHide: true,
     stdio: 'inherit',

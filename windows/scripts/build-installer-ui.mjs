@@ -4,6 +4,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export async function prepareInstallerCache(output) {
+  await mkdir(output, { recursive: true });
+  const file = path.join(output, 'VoxCue.InstallerCache.exe');
+  const compiler = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+  const result = spawnSync(compiler, [
+    '/nologo', '/optimize+', '/target:exe', '/r:System.Security.dll', '/out:' + file,
+    '/resource:' + path.join(root, 'native/installer-history.txt') + ',installer-history.txt',
+    path.join(root, 'native/InstallerCache.cs'),
+  ], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+  return file;
+}
 export async function prepareInstallerUi(output = path.join(root, '.cache/installer-ui')) {
   assert.equal(process.platform, 'win32');
   await mkdir(output, { recursive: true });
@@ -38,10 +50,11 @@ export async function prepareInstallerUi(output = path.join(root, '.cache/instal
   assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
   const logo = path.join(output, 'brand.png');
   const include = path.join(output, 'installer.nsh');
+  const cache = await prepareInstallerCache(output);
   await copyFile(path.join(root, '../shared/public/voxcue.png'), logo);
   await writeFile(
     include,
-    `!define VOXCUE_INSTALLER_FRONTEND "${exe}"\n!define VOXCUE_INSTALLER_LOGO "${logo}"\n!define VOXCUE_INSTALLER_UNINSTALL_PAGE "${path.join(root, 'scripts/installer-uninstall-page.nsh')}"\n!include "${path.join(root, 'scripts/installer.nsh')}"\n`,
+    `!define VOXCUE_INSTALLER_CACHE "${cache}"\n!define VOXCUE_INSTALLER_FRONTEND "${exe}"\n!define VOXCUE_INSTALLER_LOGO "${logo}"\n!define VOXCUE_INSTALLER_UNINSTALL_PAGE "${path.join(root, 'scripts/installer-uninstall-page.nsh')}"\n!include "${path.join(root, 'scripts/installer.nsh')}"\n`,
   );
   return { include, exe, logo };
 }

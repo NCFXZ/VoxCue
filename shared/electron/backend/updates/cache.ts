@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { UpdateInfo } from 'electron-updater';
 import { atomicFile } from '../atomicFile';
@@ -13,6 +14,8 @@ import {
 } from './releases';
 
 export const updateInterval = 60 * 60 * 1000;
+const cacheByteLimit = 256 * 1024;
+const inventoryHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface PlatformUpdateInfo extends UpdateInfo {
   selectedRelease: ReleaseCandidate;
 }
@@ -84,7 +87,7 @@ interface OwnedInstaller extends DownloadFileIdentity {
   info: PlatformUpdateInfo;
 }
 const validIdentity = (value?: DownloadFileIdentity) =>
-  typeof value?.identity === 'string' && /^\d+\/\d+\/\d+$/.test(value.identity) &&
+  typeof value?.identity === 'string' && /^\d{1,20}\/\d{1,20}\/\d{1,20}$/.test(value.identity) &&
   (value.slot === undefined || (typeof value.slot === 'string' && /^[a-f0-9]{32}$/.test(value.slot)));
 
 interface CacheState {
@@ -111,6 +114,7 @@ const validTime = (value: unknown): value is number =>
 export class UpdateCache {
   private state: CacheState;
   private fault?: Error;
+  private damaged?: { bytes?: Buffer; dev: bigint; ino: bigint; size: bigint; ctimeNs: bigint };
   private retryRead = false;
   private saving = Promise.resolve();
   private checking?: Promise<PlatformUpdateInfo>;
@@ -137,6 +141,7 @@ export class UpdateCache {
     const { target } = this;
     this.retryRead = false;
     this.fault = undefined;
+    this.damaged = undefined;
     try {
       try {
         const directory = lstatSync(this.directory);
@@ -145,10 +150,17 @@ export class UpdateCache {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      const file = lstatSync(this.file);
-      if (!file.isFile() || file.isSymbolicLink() || file.size > 256 * 1024)
+      const file = lstatSync(this.file, { bigint: true });
+      if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1n)
         throw Error('Invalid update cache file');
-      const value = JSON.parse(readFileSync(this.file, 'utf8')) as CacheState;
+      const { dev, ino, size, ctimeNs } = file;
+      if (size > cacheByteLimit) {
+        this.damaged = { dev, ino, size, ctimeNs };
+        throw Error('Oversized update cache file');
+      }
+      const bytes = readFileSync(this.file);
+      this.damaged = { bytes, dev, ino, size, ctimeNs };
+      const value = JSON.parse(bytes.toString('utf8')) as CacheState;
       if (
         value?.schemaVersion !== 1 ||
         value.target !== target ||
@@ -170,7 +182,7 @@ export class UpdateCache {
         ...(value.download && validIdentity(value.partial) ? { partial: value.partial } : {}),
         ...(value.completed ? { completed: this.validate(value.completed, target) } : {}),
       };
-      if (target === 'windows-x64' && Array.isArray(value.ownedInstallers) && value.ownedInstallers.length <= 64) {
+      if (target === 'windows-x64' && Array.isArray(value.ownedInstallers)) {
         this.state.ownedInstallers = [];
         for (const item of value.ownedInstallers) {
           if (!validIdentity(item)) continue;
@@ -179,6 +191,7 @@ export class UpdateCache {
           } catch { /* An untrusted cleanup record grants no ownership. */ }
         }
       }
+      this.damaged = undefined;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -187,9 +200,44 @@ export class UpdateCache {
       }
     }
   }
+  private async preserveDamagedCache() {
+    const damaged = this.damaged;
+    if (!damaged) return;
+    const directory = await lstat(this.directory);
+    if (!directory.isDirectory() || directory.isSymbolicLink()) return;
+    const file = await lstat(this.file, { bigint: true });
+    if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1n || !file.ino ||
+        file.dev !== damaged.dev || file.ino !== damaged.ino || file.size !== damaged.size ||
+        file.ctimeNs !== damaged.ctimeNs || (damaged.bytes && !(await readFile(this.file)).equals(damaged.bytes))) return;
+    // Preserve rejected metadata without deriving any deletion authority from it.
+    await rename(this.file, this.file + '.' + randomUUID() + '.recovery');
+    this.damaged = undefined;
+    this.fault = undefined;
+  }
+  private async archiveInventory(items: OwnedInstaller[]) {
+    const page = JSON.stringify(items);
+    if (Buffer.byteLength(page) <= cacheByteLimit) {
+      // A retry cannot assume that a previously published page still belongs to us.
+      const file = 'installers-' + inventoryHash(page) + '-' + randomUUID().replaceAll('-', '') + '.json';
+      return atomicFile(path.join(this.directory, file), page);
+    }
+    // Revalidating compact legacy metadata can expand it into several pages.
+    if (items.length < 2) throw Error('Installer receipt too large');
+    const middle = Math.floor(items.length / 2);
+    await this.archiveInventory(items.slice(0, middle));
+    await this.archiveInventory(items.slice(middle));
+  }
   private save(state = this.state) {
     if (this.fault) return Promise.reject(this.fault);
-    const value = JSON.stringify(state);
+    let value = JSON.stringify(state);
+    let archive: OwnedInstaller[] | undefined;
+    // Persist older receipts before removing them from the active journal.
+    // If interrupted, duplicates are harmless: collection checks file identity.
+    if (Buffer.byteLength(value) > cacheByteLimit && state.ownedInstallers?.length) {
+      archive = state.ownedInstallers;
+      value = JSON.stringify({ ...state, ownedInstallers: [] });
+    }
+    if (Buffer.byteLength(value) > cacheByteLimit) return Promise.reject(Error('Update cache size exceeded'));
     const job = this.saving
       .catch(() => {})
       .then(async () => {
@@ -197,7 +245,9 @@ export class UpdateCache {
         const directory = await lstat(this.directory);
         if (!directory.isDirectory() || directory.isSymbolicLink())
           throw Error('Unsafe update cache directory');
+        if (archive) await this.archiveInventory(archive);
         await atomicFile(this.file, value);
+        if (archive) state.ownedInstallers = [];
       });
     this.saving = job;
     return job;
@@ -205,7 +255,13 @@ export class UpdateCache {
   latest(force: boolean, load: () => Promise<PlatformUpdateInfo>) {
     if (this.checking) return this.checking;
     this.checking = (async () => {
-      if (this.fault) throw this.fault;
+      if (this.fault) {
+        const fault = this.fault;
+        await this.preserveDamagedCache().catch(() => {});
+        // The failed check must never start a request. A later check can create
+        // the new attempt journal only after quarantine succeeds.
+        throw fault;
+      }
       const now = Date.now();
       const attemptedAt = this.state.attemptedAt;
       if (
@@ -258,17 +314,19 @@ export class UpdateCache {
     return !this.fault && !this.state.download && Date.now() >= this.state.notBefore;
   }
   async beginDownload(info: PlatformUpdateInfo) {
-    this.state.download = this.validate(info, this.target);
-    delete this.state.partial;
-    await this.save();
+    const state = { ...this.state, download: this.validate(info, this.target) };
+    delete state.partial;
+    await this.save(state);
+    this.state = state;
   }
   partialIdentity() {
     return this.state.partial;
   }
   async recordPartial(identity: string, slot?: string) {
     if (!this.state.download) throw Error('Missing update download journal');
-    this.state.partial = { identity, slot };
-    await this.save();
+    const state = { ...this.state, partial: { identity, slot } };
+    await this.save(state);
+    this.state = state;
   }
   async deferAutomaticDownload() {
     this.state.notBefore = Math.max(this.state.notBefore, Date.now() + updateInterval);
@@ -277,11 +335,39 @@ export class UpdateCache {
   ownedInstallers(): readonly OwnedInstaller[] {
     return this.state.ownedInstallers ?? [];
   }
+  async collectArchived(signal: AbortSignal, collect: (items: OwnedInstaller[]) => Promise<Set<string>>) {
+    if (this.fault || this.target !== 'windows-x64') return;
+    const directory = await lstat(this.directory).catch(() => undefined);
+    if (!directory?.isDirectory() || directory.isSymbolicLink()) return;
+    for (const name of await readdir(this.directory)) {
+      const match = /^installers-([a-f0-9]{64})-[a-f0-9]{32}\.json$/.exec(name);
+      if (!match) continue;
+      signal.throwIfAborted();
+      try {
+        const file = path.join(this.directory, name);
+        const before = await lstat(file, { bigint: true });
+        if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || !before.ino || before.size > cacheByteLimit) continue;
+        const raw = await readFile(file, 'utf8');
+        if (inventoryHash(raw) !== match[1]) continue;
+        const rows: OwnedInstaller[] = JSON.parse(raw);
+        if (!Array.isArray(rows) || !rows.length || !rows.every(validIdentity)) continue;
+        for (const row of rows) row.info = this.validate(row.info, this.target);
+        const retired = await collect(rows);
+        if (!rows.every(row => retired.has(row.identity))) continue;
+        const after = await lstat(file, { bigint: true });
+        if (before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs &&
+            after.nlink === 1n && after.isFile() && !after.isSymbolicLink()) await unlink(file);
+      } catch {
+        signal.throwIfAborted(); // A damaged or busy page cannot invalidate other receipts.
+      }
+    }
+  }
   async forgetInstallers(retired: Set<string>) {
     if (!retired.size) return;
     const retained = this.ownedInstallers().filter(item => !retired.has(item.identity));
-    await this.save({ ...this.state, ownedInstallers: retained });
-    this.state.ownedInstallers = retained;
+    const state = { ...this.state, ownedInstallers: retained };
+    await this.save(state);
+    this.state.ownedInstallers = state.ownedInstallers;
   }
   async clearJournal(rememberInstaller = false) {
     const state = { ...this.state };
@@ -290,7 +376,7 @@ export class UpdateCache {
       const previous = this.ownedInstallers().filter(entry =>
         entry.info.path !== item.info.path || entry.slot !== item.slot);
       // Only a newly created, journaled transfer can enter this inventory.
-      if (previous.length < 64) state.ownedInstallers = [...previous, item];
+      state.ownedInstallers = [...previous, item];
     }
     delete state.download;
     delete state.partial;

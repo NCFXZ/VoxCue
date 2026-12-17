@@ -1,17 +1,57 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { recoverExportOutputs } from '../../electron/backend/accountExportOutput';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { RecordingLibrary, exportRecording } from '../../electron/backend/interview/recordings';
 import { InterviewRecording, recordingBacklog, recordingRate } from '../../electron/backend/speech/recording';
 import { RecordingChannel } from '../../electron/backend/speech/recordingChannel';
 import { recordingResponse } from '../../electron/backend/interview/recordingStream';
+import { openRecordingStage } from '../../electron/backend/recordingTransferStage';
+import { holdOperationLease } from '../../electron/backend/operationLease';
 
 let root: string;
 let library: RecordingLibrary;
 const id = randomUUID();
 const start = 1800000000000;
+it('只清理已中断的迁移暂存，保留活跃写入、发布的硬链接和身份已变化的文件', async () => {
+  const directory = library.prepare('owner', id, false);
+  const parent = path.dirname(directory);
+  const token = randomUUID().replaceAll('-', '');
+  const release = await holdOperationLease('recording-transfer', token);
+  const published = path.join(directory, 'published.wav');
+  const unknown = path.join(parent, '.' + randomUUID() + '.tmp');
+  const create = async () => {
+    const { temporary, handle } = await openRecordingStage(parent, token);
+    try { await handle.writeFile('recording'); }
+    finally { await handle.close(); }
+    return temporary;
+  };
+  let linked: string, partial: string, changed: string;
+  try {
+    linked = await create();
+    await fs.link(linked, published);
+    partial = await create();
+    changed = await create();
+    await fs.rename(changed, unknown);
+    await fs.writeFile(changed, 'new file');
+    await library.pendingRemovals('owner');
+    expect(await fs.readFile(partial, 'utf8')).toBe('recording');
+    expect(await fs.readFile(linked, 'utf8')).toBe('recording');
+  } finally { await release(); }
+  await library.pendingRemovals('other');
+  expect(await fs.readFile(linked, 'utf8')).toBe('recording');
+  await library.pendingRemovals('owner');
+  await expect(fs.lstat(linked)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fs.lstat(partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(published, 'utf8')).toBe('recording');
+  expect(await fs.readFile(unknown, 'utf8')).toBe('recording');
+  expect(await fs.readFile(changed, 'utf8')).toBe('new file');
+});
 it('原子暂存全部录音并按所有者恢复，重复收尾只清理暂存目录', async () => {
   const directory = library.prepare('first', id, false);
   const writer = new InterviewRecording(directory, start);
@@ -55,6 +95,260 @@ it('保留损坏片段的次序和身份，完好录音仍能播放，迁移拒�
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'voxcue-recording-test-'));
   library = new RecordingLibrary(path.join(root, 'recordings'));
+});
+it('已封存录音完整写入后才替换目标，读取中断保留原导出文件', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const destination = path.join(root, 'export.wav');
+  await fs.writeFile(destination, 'previous');
+  await expect(exportRecording(clip, clip.file)).rejects.toThrow('无法覆盖原录音');
+  await exportRecording(clip, destination);
+  const bytes = await fs.readFile(clip.file);
+  expect(await fs.readFile(destination)).toEqual(bytes);
+  await fs.truncate(clip.file, 45);
+  await expect(exportRecording(clip, destination)).rejects.toThrow('录音文件不完整');
+  expect(await fs.readFile(destination)).toEqual(bytes);
+  expect((await fs.readdir(root)).sort()).toEqual(['export.wav', 'recordings']);
+});
+it('多段导出发布时目标被占用，保留外部文件', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const file = path.join(root, '录音 1.wav');
+  await fs.writeFile(file, 'occupied');
+  await expect(exportRecording(clip, file, undefined, undefined, { userData: root, exclusive: true }))
+    .rejects.toMatchObject({ code: 'EEXIST' });
+  expect(await fs.readFile(file, 'utf8')).toBe('occupied');
+});
+it('不支持硬链接的导出卷仍可独占发布新录音，不覆盖既有文件', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const file = path.join(root, '录音 1.wav');
+  vi.resetModules();
+  vi.doMock('node:fs/promises', async () => ({
+    ...await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'),
+    link: async () => { throw Object.assign(Error('Unsupported'), { code: 'ENOTSUP' }); },
+  }));
+  try {
+    const { exportRecording } = await import('../../electron/backend/interview/recordings');
+    const publish = () => exportRecording(clip, file, undefined, undefined, { userData: root, exclusive: true });
+    const rollback = await publish();
+    expect(await fs.readFile(file)).toEqual(await fs.readFile(clip.file));
+    await expect(publish()).rejects.toMatchObject({ code: 'EEXIST' });
+    await rollback!();
+    await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { vi.doUnmock('node:fs/promises'); vi.resetModules(); }
+});
+it.each(['replace', 'abort', 'replace-source'])('无硬链接卷在发布与核验之间发生 %s，仅回收本次创建的录音', async action => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const file = path.join(root, 'recording.wav');
+  const other = Buffer.alloc(clip.size, 42);
+  const controller = new AbortController();
+  let changed = false;
+  vi.resetModules();
+  vi.doMock('node:fs/promises', async () => ({
+    ...await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'),
+    link: async (source: string) => {
+      if (action === 'replace-source') {
+        changed = true;
+        await fs.rename(source, file + '.moved');
+        await fs.writeFile(source, other);
+      }
+      throw Object.assign(Error('Unsupported'), { code: 'ENOTSUP' });
+    },
+    lstat: async (name: string, options: { bigint: true }) => {
+      if (name === file && !changed) {
+        changed = true;
+        if (action === 'replace') {
+          await fs.rename(file, file + '.moved');
+          await fs.writeFile(file, other);
+        } else controller.abort();
+      }
+      return fs.lstat(name, options);
+    },
+  }));
+  try {
+    const { exportRecording } = await import('../../electron/backend/interview/recordings');
+    const publish = exportRecording(clip, file, controller.signal, undefined, { userData: root, exclusive: true });
+    const result = await publish.then(rollback => rollback?.(), error => error);
+    expect(changed).toBe(true);
+    const remaining = (await fs.readdir(root)).filter(name => name.startsWith('.voxcue-export-'));
+    if (action !== 'abort') {
+      expect(remaining).toHaveLength(action === 'replace' ? 0 : 1);
+      expect(await fs.readFile(action === 'replace' ? file : path.join(root, remaining[0]))).toEqual(other);
+      expect(await fs.readFile(file + '.moved')).toEqual(await fs.readFile(clip.file));
+      expect(result).toMatchObject({ message: '临时导出路径已变化。' });
+    } else {
+      expect(result).toMatchObject({ name: 'AbortError' });
+      expect(remaining).toEqual([]);
+    }
+    if (action !== 'replace') await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readdir(path.join(root, 'pending-account-exports'))).toEqual([]);
+  } finally { vi.doUnmock('node:fs/promises'); vi.resetModules(); }
+});
+it('导出录音写入前登记临时文件，崩溃后只回收已登记的同一原件', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const journal = path.join(root, 'pending-account-exports');
+  const interrupted = path.join(root, 'interrupted');
+  const destination = path.join(root, 'export.wav');
+  const unrelated = path.join(root, '.voxcue-export-' + randomUUID() + '.tmp');
+  await fs.writeFile(unrelated, 'unrelated');
+  let marker!: string, receipt!: Buffer, file!: string;
+  await expect(exportRecording(clip, destination, undefined, () => {
+    const [entry] = readdirSync(journal);
+    marker = path.join(journal, entry);
+    file = path.join(root, '.voxcue-export-' + entry + '.tmp');
+    receipt = readFileSync(marker);
+    renameSync(file, interrupted);
+    throw Error('interrupted');
+  }, { userData: root })).rejects.toThrow('interrupted');
+  // Restore the snapshot at the point where the renderer disappeared.
+  await fs.rename(interrupted, file);
+  await fs.writeFile(marker, receipt);
+  await recoverExportOutputs(root);
+  await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(unrelated, 'utf8')).toBe('unrelated');
+  expect(await fs.readdir(journal)).toEqual([]);
+});
+it('取消和写入完成时的归属变更均阻止发布录音并清除临时文件', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const destination = path.join(root, 'old.wav');
+  await fs.writeFile(destination, 'original');
+  const controller = new AbortController();
+  const task = exportRecording(clip, destination, controller.signal);
+  controller.abort();
+  await expect(task).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(exportRecording(clip, destination, undefined, () => {
+    throw Error('owner changed');
+  })).rejects.toThrow('owner changed');
+  expect(await fs.readFile(destination, 'utf8')).toBe('original');
+  expect((await fs.readdir(root)).sort()).toEqual(['old.wav', 'recordings']);
+});
+it('多段导出中断回滚已发布的原件，保留被其他程序替换的文件', async () => {
+  const directory = library.prepare('owner', id, false);
+  for (let i = 0; i < 3; i++) {
+    const writer = new InterviewRecording(directory, start + i * 1000);
+    await writer.close(writer.startedAt + 100);
+  }
+  const clips = await library.list('owner', id);
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const call = { op: 'export', recordId: id, ids: clips.map(clip => clip.id), title: 'test' };
+  const handlers = new Map<string, (e: typeof event, input: typeof call) => Promise<unknown>>();
+  const first = path.join(root, 'VoxCue - test', '录音 1.wav');
+  const second = path.join(root, 'VoxCue - test', '录音 2.wav');
+  vi.resetModules();
+  vi.doMock('electron', () => ({
+    ipcMain: { handle: handlers.set.bind(handlers) },
+    app: { getPath: () => root }, BrowserWindow: { fromWebContents: () => ({}) },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) },
+  }));
+  try {
+    const { registerRecordings } = await import('../../electron/ipc/recordings');
+    registerRecordings({
+      owner: () => 'owner', text: key => key, requireInterview() {}, setRecording: async () => false,
+      requireMain() {
+        if (!existsSync(second)) return;
+        renameSync(first, path.join(root, 'moved.wav'));
+        writeFileSync(first, 'replacement');
+        throw Error('owner changed');
+      },
+    }, library);
+    await expect(handlers.get('history:recordings')!(event, call)).rejects.toThrow('导出失败');
+    expect(await fs.readFile(first, 'utf8')).toBe('replacement');
+    await expect(fs.stat(second)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { vi.doUnmock('electron'); vi.resetModules(); }
+});
+it('切换账号立即中止最后一段录音复制，等待清理后才能释放账号', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const filePath = path.join(root, 'export.wav');
+  await fs.writeFile(filePath, 'original');
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const call = { op: 'export', recordId: id, ids: [clip.id], title: 'test' };
+  const handlers = new Map<string, (e: typeof event, input: typeof call) => Promise<unknown>>();
+  const copying = Promise.withResolvers<void>();
+  const stream = new Readable({ read() { copying.resolve(); } });
+  vi.resetModules();
+  vi.doMock('node:fs', async () => ({
+    ...await vi.importActual<typeof import('node:fs')>('node:fs'),
+    createReadStream: () => stream,
+  }));
+  vi.doMock('electron', () => ({
+    ipcMain: { handle: handlers.set.bind(handlers) },
+    app: { getPath: () => root }, BrowserWindow: { fromWebContents: () => ({}) },
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath }) },
+  }));
+  try {
+    const { registerRecordings } = await import('../../electron/ipc/recordings');
+    const ipc = registerRecordings({
+      owner: () => 'owner', text: key => key, requireInterview() {}, requireMain() {}, setRecording: async () => false,
+    }, library);
+    const task = handlers.get('history:recordings')!(event, call).catch(e => e);
+    await copying.promise;
+    try {
+      await ipc.cancelExports();
+      expect(stream.destroyed).toBe(true);
+      expect(sender.eventNames()).toEqual([]);
+      expect(await fs.readdir(path.join(root, 'pending-account-exports'))).toEqual([]);
+      expect(await fs.readFile(filePath, 'utf8')).toBe('original');
+      expect(await task).toBeInstanceOf(Error);
+    } finally { stream.destroy(); await task; }
+  } finally { vi.doUnmock('node:fs'); vi.doUnmock('electron'); vi.resetModules(); }
+});
+it('主文档切换使旧的保存对话框失效，后续导出仍可用且不遗留监听器', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const filePath = path.join(root, 'selected.wav');
+  await fs.writeFile(filePath, 'original');
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+  const event = { sender, senderFrame: sender.mainFrame };
+  const call = { op: 'export', recordId: id, ids: [clip.id], title: 'test' };
+  const handlers = new Map<string, (e: typeof event, input: typeof call) => Promise<unknown>>();
+  let main = true;
+  let dialogs = 0;
+  vi.doMock('electron', () => ({
+    ipcMain: { handle: handlers.set.bind(handlers) },
+    app: { getPath: () => root }, BrowserWindow: { fromWebContents: () => ({}) },
+    dialog: { showSaveDialog: async () => {
+      dialogs++;
+      sender.emit('did-start-navigation', { isMainFrame: main, isSameDocument: false });
+      return { canceled: false, filePath };
+    } },
+  }));
+  try {
+    const { registerRecordings } = await import('../../electron/ipc/recordings');
+    registerRecordings({
+      owner: () => 'owner', text: key => key, requireMain() {}, requireInterview() {}, setRecording: async () => false,
+    }, library);
+    const invoke = handlers.get('history:recordings')!;
+    const inspect = vi.spyOn(library, 'inspect').mockImplementationOnce(async () => {
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      return [clip];
+    });
+    await expect(invoke(event, call)).rejects.toThrow('导出失败');
+    expect(dialogs).toBe(0);
+    expect(sender.eventNames()).toEqual([]);
+    inspect.mockRestore();
+    await expect(invoke(event, call)).rejects.toThrow('导出失败');
+    expect(await fs.readFile(filePath, 'utf8')).toBe('original');
+    expect(sender.eventNames()).toEqual([]);
+    main = false;
+    await invoke(event, call);
+    expect(await fs.readFile(filePath)).toEqual(await fs.readFile(clip.file));
+    expect(sender.eventNames()).toEqual([]);
+  } finally { vi.doUnmock('electron'); }
 });
 it('中断写入只播放和导出已提交的完整前缀，已封存 WAV 仍严格检查实际长度', async () => {
   const directory = library.prepare('first', id, false);

@@ -1,11 +1,12 @@
 import { BrowserWindow, app, dialog, protocol } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, rmdir } from 'node:fs/promises';
+import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import { handleDesktop } from './handle';
+import { handleDesktop, isMainDocumentNavigation } from './handle';
 import { recordingRecordId } from '../contracts/recordings';
 import { exportRecording, type RecordingLibrary, type LocalRecording } from '../backend/interview/recordings';
 import { recordingResponse } from '../backend/interview/recordingStream';
+import { abortable } from '../backend/cancellable';
 
 let schemeRegistered = false;
 export function registerRecordingScheme() {
@@ -36,6 +37,11 @@ export function registerRecordings(d: {
   text(key: string): string;
 }, library: RecordingLibrary) {
   const grants = new Map<string, LocalRecording>();
+  const activeExports = new Map<AbortController, Promise<void>>();
+  async function cancelExports() {
+    for (const controller of activeExports.keys()) controller.abort();
+    await Promise.all(activeExports.values());
+  }
   let reader: Electron.WebContents | undefined;
   let readerOwner: string | undefined;
   let readerRecord: string | undefined;
@@ -99,7 +105,8 @@ export function registerRecordings(d: {
       throw Error('无效的录音操作。');
     const check = () => {
       d.requireMain(event);
-      if (event.sender.isDestroyed() || d.owner() !== owner) throw Error('录音操作已取消。');
+      if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame || d.owner() !== owner)
+        throw Error('录音操作已取消。');
     };
     if (call.op === 'remove' || call.op === 'stage-remove' || call.op === 'restore-remove' || call.op === 'finish-remove') {
       if (
@@ -145,10 +152,6 @@ export function registerRecordings(d: {
       call.title.length > 200
     )
       throw Error('无效的录音操作。');
-    const clips = await library.inspect(owner, call.recordId);
-    const selected = clips.filter((clip): clip is LocalRecording => 'file' in clip && call.ids.includes(clip.id));
-    check();
-    if (selected.length !== call.ids.length) throw Error('无法读取本地录音。');
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw Error('录音操作已取消。');
     const title = call.title
@@ -156,24 +159,41 @@ export function registerRecordings(d: {
       .replace(/[. ]+$/g, '')
       .slice(0, 80);
     const name = 'VoxCue - ' + (title || d.text('面试记录'));
+    const controller = new AbortController();
+    let done!: () => void;
+    activeExports.set(controller, new Promise<void>(resolve => { done = resolve; }));
+    const cancel = () => controller.abort();
+    const navigation = (details: Electron.WebContentsDidStartNavigationEventParams) => {
+      if (isMainDocumentNavigation(details)) cancel();
+    };
+    event.sender.once('destroyed', cancel);
+    event.sender.once('render-process-gone', cancel);
+    event.sender.on('did-start-navigation', navigation);
     try {
+      const clips = await library.inspect(owner, call.recordId);
+      controller.signal.throwIfAborted();
+      check();
+      const selected = clips.filter((clip): clip is LocalRecording => 'file' in clip && call.ids.includes(clip.id));
+      if (selected.length !== call.ids.length) throw Error('无法读取本地录音。');
       if (selected.length === 1) {
-        const result = await dialog.showSaveDialog(win, {
+        const result = await abortable(dialog.showSaveDialog(win, {
           title: d.text('导出录音'),
           defaultPath: path.join(app.getPath('downloads'), name + '.wav'),
           filters: [{ name: 'WAV', extensions: ['wav'] }],
-        });
+        }), controller.signal);
         check();
-        if (!result.canceled && result.filePath) await exportRecording(selected[0], result.filePath);
+        if (!result.canceled && result.filePath)
+          await exportRecording(selected[0], result.filePath, controller.signal, check, { userData: app.getPath('userData') });
       } else {
-        const result = await dialog.showOpenDialog(win, {
+        const result = await abortable(dialog.showOpenDialog(win, {
           title: d.text('导出录音'),
           properties: ['openDirectory', 'createDirectory'],
-        });
+        }), controller.signal);
         check();
+        controller.signal.throwIfAborted();
         if (result.canceled || !result.filePaths[0]) return [];
         const directory = await createExportDirectory(result.filePaths[0], name);
-        const outputs: string[] = [];
+        const outputs: (() => Promise<void>)[] = [];
         try {
           for (const clip of selected) {
             check();
@@ -181,11 +201,14 @@ export function registerRecordings(d: {
               directory,
               d.text('录音') + ' ' + (clips.indexOf(clip) + 1) + '.wav',
             );
-            outputs.push(file);
-            await exportRecording(clip, file);
+            const rollback = await exportRecording(clip, file, controller.signal, check, {
+              userData: app.getPath('userData'), exclusive: true,
+            });
+            if (rollback) outputs.push(rollback);
+            controller.signal.throwIfAborted();
           }
         } catch (error) {
-          await Promise.allSettled(outputs.map((file) => unlink(file)));
+          await Promise.allSettled(outputs.map(rollback => rollback()));
           await rmdir(directory);
           throw error;
         }
@@ -193,7 +216,13 @@ export function registerRecordings(d: {
       return [];
     } catch {
       throw Error('导出失败，请重新选择保存位置。');
+    } finally {
+      event.sender.off('destroyed', cancel);
+      event.sender.off('render-process-gone', cancel);
+      event.sender.off('did-start-navigation', navigation);
+      activeExports.delete(controller);
+      done();
     }
   });
-  return enablePlayback;
+  return { enablePlayback, cancelExports };
 }

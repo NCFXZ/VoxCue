@@ -20,10 +20,12 @@ function pending(storage: JournalStorage): string[][] {
 }
 
 export function stageHistoryImages(storage: JournalStorage, record: InterviewRecord, replacement?: InterviewRecord) {
-  const originals = historyImageIds(record).filter(validImageId);
-  if (!originals.length) return;
   const retained = replacement && new Set(historyImageIds(replacement));
-  const ids = retained ? originals.filter(id => !retained.has(id)) : originals;
+  stageHistoryImageIds(storage, historyImageIds(record).filter(id => !retained?.has(id)));
+}
+
+export function stageHistoryImageIds(storage: JournalStorage, candidates: string[]) {
+  const ids = candidates.filter(validImageId);
   if (!ids.length) return;
   const batches = pending(storage);
   const queued = new Set(batches.flat());

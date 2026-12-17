@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants, createReadStream, mkdirSync, realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { writeExportOutput } from '../accountExportOutput';
 import { recordingRecordId, type UnavailableRecording } from '../../contracts/recordings';
 import { pendingRecordingSuffix, recordingRate, wavHeaderSize } from '../speech/recording';
+import { recoverRecordingStages } from '../recordingTransferStage';
 
 const filename = /^(\d{13})-([a-f0-9-]{36})\.wav$/;
 function recordingName(name: string) {
@@ -55,23 +56,21 @@ export function streamRecording(clip: LocalRecording, start: number, end: number
   }
   return Readable.from(checkpoint(), { objectMode: false, signal });
 }
-export async function exportRecording(clip: LocalRecording, destination: string) {
-  if (!clip.file.endsWith(pendingRecordingSuffix)) return fs.copyFile(clip.file, destination);
+export async function exportRecording(
+  clip: LocalRecording, destination: string, signal?: AbortSignal, check?: () => void,
+  options?: { userData: string; exclusive?: boolean },
+) {
+  signal?.throwIfAborted();
   if (!path.relative(clip.file, destination) ||
-      !path.relative(clip.file.slice(0, -pendingRecordingSuffix.length), destination))
+      (clip.file.endsWith(pendingRecordingSuffix) &&
+        !path.relative(clip.file.slice(0, -pendingRecordingSuffix.length), destination)))
     throw Error('无法覆盖原录音。');
   // The file may grow past its last committed header. Publish exactly the playable prefix.
-  const temporary = path.join(path.dirname(destination), '.' + randomUUID() + '.tmp');
-  const handle = await fs.open(temporary, 'wx', 0o600);
-  try {
-    await pipeline(streamRecording(clip, 0, clip.size - 1), handle.createWriteStream());
-    await fs.rename(temporary, destination);
-  } finally {
-    await handle.close();
-    await fs.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-  }
+  return writeExportOutput(() => streamRecording(clip, 0, clip.size - 1, signal),
+    destination, options?.userData, signal, size => {
+      if (size !== clip.size) throw Error('录音文件不完整。');
+      check?.();
+    }, options?.exclusive);
 }
 export function validRecordingHeader(bytes: Buffer, size: number) {
   return !(
@@ -111,7 +110,9 @@ export class RecordingLibrary {
   }
   async pendingRemovals(owner: string) {
     try {
-      const entries = await fs.readdir(await this.checkedDirectory(this.ownerDirectory(owner)), { withFileTypes: true });
+      const parent = await this.checkedDirectory(this.ownerDirectory(owner));
+      const entries = await fs.readdir(parent, { withFileTypes: true });
+      await recoverRecordingStages(parent, entries);
       return entries.filter(e => e.isDirectory() && e.name.startsWith('.deleting-'))
         .map(e => e.name.slice('.deleting-'.length)).filter(recordingRecordId);
     } catch (error) {

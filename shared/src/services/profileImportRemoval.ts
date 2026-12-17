@@ -78,6 +78,7 @@ export async function removeSourceSelection(
   source: Source,
   plan: SourceRemovalPlan,
   owner: string,
+  recoveryOnly = false,
 ): Promise<SourceRemovalResult> {
   if (owner !== 'local' && !/^account:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(owner))
     throw invalid();
@@ -96,6 +97,9 @@ export async function removeSourceSelection(
   }
   const keys = [...rows.keys()].filter((key) => !key.startsWith('file:'));
   const current = await planSourceRemoval(source, keys, true);
+  // A receipt proves a past commit only. After a restart the destination may
+  // have changed, so a live original requires another explicit selection.
+  if (recoveryOnly && current.items.length) throw stale();
   // A missing original may already have been cleared before the last process stopped.
   // A new file in a selected library or a replacement with the same ID must survive.
   for (const row of current.items) {

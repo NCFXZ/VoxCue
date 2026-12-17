@@ -69,7 +69,6 @@ interface PendingDraft {
   sessionEpoch: number;
   text?: string;
   expectedRevision?: number;
-  editRevision?: number;
   completion?: Promise<boolean>;
   resolve?: (ok: boolean) => void;
   queryDeadline?: number;
@@ -828,6 +827,12 @@ export class MobileConnection {
     this.adoptedDraftKey = key;
     this.update({ draft: base.text, draftDirty: false });
   }
+  private acknowledgeDraft(base: DraftBase) {
+    // Undoing an edit during a write may match the old base, but not the newly committed one.
+    const draftDirty = this.state.draft !== base.text;
+    if (!draftDirty) this.adoptedDraftKey = `${base.sessionId}:${base.sessionEpoch}:${base.revision}`;
+    this.update({ draftDirty });
+  }
   private acceptSharedDraft(remote: DraftBase, force = false) {
     if (this.composing) {
       this.deferredDraft = remote;
@@ -856,10 +861,7 @@ export class MobileConnection {
       remote.text === request.text;
     this.draftBase = remote;
     if (ownWrite) {
-      if (request.editRevision === this.draftRevision) {
-        this.adoptedDraftKey = `${remote.sessionId}:${remote.sessionEpoch}:${remote.revision}`;
-        this.update({ draftDirty: false });
-      }
+      this.acknowledgeDraft(remote);
       this.releaseDraft(true);
       this.save();
     } else if (force || changed) {
@@ -922,7 +924,6 @@ export class MobileConnection {
       ...base,
       text: this.state.draft,
       expectedRevision: canonical.revision,
-      editRevision: this.draftRevision,
       completion,
       resolve,
     };
@@ -997,10 +998,7 @@ export class MobileConnection {
           text: request.text,
           manual: true,
         };
-        if (request.editRevision === this.draftRevision) {
-          this.adoptedDraftKey = `${request.sessionId}:${request.sessionEpoch}:${result.inputDraftRevision}`;
-          this.update({ draftDirty: false });
-        }
+        this.acknowledgeDraft(this.draftBase);
       }
       this.releaseDraft(true);
       this.save();

@@ -1,9 +1,40 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import { sileroModel } from '../../../shared/scripts/silero-assets.mjs';
+
+it('uses a verified local Silero source even when both public copies are corrupt', async () => {
+  const root = await mkdtemp(path.join(testRoot, 'silero-repair-'));
+  const bin = path.join(root, 'native');
+  const asset = (name: string) => ({ name, bytes: name.length, sha256: createHash('sha256').update(name).digest('hex') });
+  const model = asset('silero_vad.onnx'), license = asset('LICENSE-silero.txt');
+  vi.stubEnv('LOCALAPPDATA', root);
+  vi.doMock('../../../shared/scripts/silero-assets.mjs', async importOriginal => ({
+    ...await importOriginal(), sileroModel: model, sileroLicense: license,
+  }));
+  try {
+    const { publicModelCache } = await import('../../../shared/scripts/public-model-cache.mjs');
+    const { prepareSilero } = await import('../../scripts/prepare-silero.mjs');
+    for (const file of [model, license]) {
+      await writeFile(path.join(root, file.name), file.name);
+      for (const slot of ['files', 'recovered']) {
+        await mkdir(publicModelCache(slot), { recursive: true });
+        await writeFile(publicModelCache(slot, file.sha256), 'corrupt');
+      }
+    }
+    await prepareSilero(bin, bin, [root], 'cache-only');
+    for (const file of [model, license]) {
+      expect(await readFile(path.join(bin, file.name), 'utf8')).toBe(file.name);
+      expect(await readFile(publicModelCache('recovered', file.sha256), 'utf8')).toBe('corrupt');
+    }
+  } finally {
+    vi.doUnmock('../../../shared/scripts/silero-assets.mjs');
+    vi.unstubAllEnvs();
+  }
+});
 
 it('无缓存断网可开发启动，严格准备仍拒绝相同大小的损坏资源', async () => {
   const root = await mkdtemp(path.join(testRoot, 'qwen-offline-'));

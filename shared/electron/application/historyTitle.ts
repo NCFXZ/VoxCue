@@ -10,6 +10,7 @@ export function validateTitleRequest(value: unknown): InterviewTitleRequest {
     typeof v.recordId !== 'string' ||
     !/^[\w-]{1,100}$/.test(v.recordId) ||
     !modelId(v.modelId) ||
+    (v.destination !== undefined && (typeof v.destination !== 'string' || !/^[\w:-]{1,128}$/.test(v.destination))) ||
     !Array.isArray(v.questions) ||
     !v.questions.length ||
     v.questions.length > 24 ||
@@ -17,7 +18,7 @@ export function validateTitleRequest(value: unknown): InterviewTitleRequest {
     v.questions.join('').length > 16000
   )
     throw Error('没有有效的面试问题可用于生成标题。');
-  return { recordId: v.recordId, modelId: v.modelId, questions: v.questions.map((q) => q.trim()) };
+  return { recordId: v.recordId, modelId: v.modelId, destination: v.destination, questions: v.questions.map((q) => q.trim()) };
 }
 export function validateGeneratedTitle(value: unknown): string {
   if (typeof value !== 'string') throw Error('未收到有效标题。');
@@ -33,9 +34,15 @@ export class HistoryTitleJobs {
   constructor(
     private chat: AIChatService,
     private emit: (event: InterviewTitleEvent) => void,
+    private destination?: () => string,
   ) {}
   enqueue(value: unknown) {
     const request = validateTitleRequest(value);
+    const checkDestination = () => {
+      if (this.destination && (!request.destination || this.destination() !== request.destination))
+        throw Error('回答模型已不可用，请刷新模型后重试标题生成。');
+    };
+    checkDestination();
     if (this.jobs.has(request.recordId)) return;
     if (this.jobs.size >= 20) throw Error('正在生成其他面试标题，请稍后重试。');
     const job = { request, controller: new AbortController() };
@@ -43,8 +50,10 @@ export class HistoryTitleJobs {
     const run = async () => {
       if (job.controller.signal.aborted) return;
       try {
+        checkDestination();
         const models = await this.chat.models(false, job.controller.signal);
         job.controller.signal.throwIfAborted();
+        checkDestination();
         const model = models.find((m) => m.id === request.modelId);
         if (!model) throw Error('回答模型已不可用，请刷新模型后重试标题生成。');
         const result = await this.chat.stream(
@@ -70,6 +79,13 @@ export class HistoryTitleJobs {
       }
     };
     this.tail = this.tail.then(run, run);
+  }
+  isBusy() { return this.jobs.size > 0; }
+  cancel(recordId: string) {
+    const job = this.jobs.get(recordId);
+    if (!job) return;
+    this.jobs.delete(recordId);
+    job.controller.abort();
   }
   cancelAll() {
     for (const [recordId, job] of this.jobs) {

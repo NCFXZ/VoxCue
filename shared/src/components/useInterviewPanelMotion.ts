@@ -100,6 +100,17 @@ export function useInterviewPanelMotion({
     }
   };
   const { open, fold, collapseDuration, expandDuration } = interviewPanelAnimation;
+  // The same footer sits below the panels or just below the toolbar. Change
+  // anchors at zero opacity so notices never slide across the answers.
+  const toggleCanvas = (enteringFold: boolean) =>
+    Promise.all([
+      window.desktop!.toggleInterviewCollapse(),
+      play(
+        shell.current?.querySelector('.floating-notices:not(:empty)'),
+        enteringFold ? [fold, open] : [open, fold],
+        180,
+      ),
+    ]);
   // Preserve the panels' continuous corners and shadows throughout the motion.
   // An inset(... round ...) animation adds a different, circular clipping contour.
   return {
@@ -119,11 +130,12 @@ export function useInterviewPanelMotion({
           if (disposed.current) return;
           flushSync(() => setCollapsed(true));
           clear();
-          const actual = await window.desktop!.toggleInterviewCollapse();
+          const [actual] = await toggleCanvas(true);
           if (!disposed.current) setCollapsed(actual);
         } else {
-          const actual = await window.desktop!.toggleInterviewCollapse();
+          const [actual] = await toggleCanvas(false);
           if (disposed.current) return;
+          clear();
           flushSync(() => setCollapsed(actual));
           if (!actual)
             await Promise.all([

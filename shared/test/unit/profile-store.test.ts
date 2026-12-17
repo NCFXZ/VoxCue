@@ -5,6 +5,7 @@ import { usePreparation } from '../../../shared/src/stores/preparation';
 import { useChatConnection } from '../../../shared/src/stores/chatConnection';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
 import { localChats, openChatDatabase, transferStoredChats } from '../../src/services/chats';
+import { localKnowledge, type KnowledgeBase } from '../../src/services/knowledge';
 import { recoverConfirmations } from '../../src/services/profileConfirmations';
 import { streamChat, ChatRequestError } from '../../../shared/src/services/chat';
 import { chatGPTProvider } from '../../../shared/electron/contracts/chat';
@@ -151,6 +152,23 @@ it.each(['replace', 'discard'] as const)('clears Google suggestion markup when a
   expect(reply.content).toBe(operation === 'discard' ? '' : '替换后的普通回答');
 });
 
+it('honors a terminal withdrawal when stop races the desktop reply', async () => {
+  usePreparation.setState({ chatsReady: false });
+  const actual = await vi.importActual<typeof import('../../src/services/chat')>('../../src/services/chat');
+  vi.mocked(streamChat).mockImplementationOnce(actual.streamChat);
+  let send!: Parameters<typeof streamChat>[1];
+  vi.stubGlobal('window', { desktop: {
+    onChatEvent(callback: typeof send) { send = callback; return () => {}; },
+    chatCancel: async () => {},
+    async chatSend({ id }: { id: string }) {
+      send({ id, type: 'delta', text: '待处理回答' });
+      usePreparation.getState().stop();
+      return { ok: false, error: { message: '拒绝', discardPartial: true } };
+    },
+  } });
+  await usePreparation.getState().send('合成问题');
+  expect(usePreparation.getState().messages.at(-1)).toMatchObject({ content: '', status: 'stopped' });
+});
 it('ignores Google suggestion events received after a request has stopped', async () => {
   usePreparation.setState({ chatsReady: false });
   const ready = Promise.withResolvers<void>();
@@ -293,6 +311,148 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
+it('allows closing after a failed initial read without replacing unreadable chats', async () => {
+  const state = usePreparation.getState;
+  usePreparation.setState({ chatsReady: false, chatStorageError: null });
+  const read = vi.spyOn(localChats, 'read').mockRejectedValue(Error('unreadable'));
+  const write = vi.spyOn(localChats, 'write');
+  try {
+    expect(await state().flushChats(true)).toBe(false);
+    await state().restoreChats();
+    expect(await state().flushChats()).toBe(false);
+    expect(await state().flushChats(true)).toBe(true);
+    state().setDraft('未保存内容');
+    expect(await state().flushChats(true)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    write.mockRestore();
+    usePreparation.setState({ chatStorageError: null });
+  }
+});
+it('allows clearing an unavailable knowledge base while preventing a new selection', async () => {
+  vi.stubGlobal('window', { desktop: { components: vi.fn() } });
+  usePreparation.setState({ selectedKnowledgeBaseId: 'previous' });
+  const { PersonalInfoPanel } = await import('../../src/components/PersonalInfoPanel');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createElement } = await import('react');
+  const store = await import('../../src/stores/preparation');
+  const selected = usePreparation.getState();
+  const hook = vi.spyOn(store, 'usePreparation').mockReturnValue(selected);
+  try {
+    const html = renderToStaticMarkup(createElement(PersonalInfoPanel, { open: true }));
+    const trigger = html.match(/<button[^>]+aria-label="面试知识库"[^>]*>/)?.[0];
+    expect(trigger).toBeDefined();
+    expect(trigger).not.toContain('disabled');
+  } finally { hook.mockRestore(); }
+  expect(await selected.selectKnowledgeBase('other')).toBe(false);
+  expect(await selected.selectKnowledgeBase(null)).toBe(true);
+  expect(usePreparation.getState().selectedKnowledgeBaseId).toBeNull();
+});
+it('preserves a newer clear when a previous knowledge selection finishes late', async () => {
+  const pending = Promise.withResolvers<KnowledgeBase[]>();
+  const bases = vi.spyOn(localKnowledge, 'listBases').mockReturnValueOnce(pending.promise);
+  try {
+    const selection = usePreparation.getState().selectKnowledgeBase('late');
+    expect(await usePreparation.getState().selectKnowledgeBase(null)).toBe(true);
+    pending.resolve([{ id: 'late', name: '资料', createdAt: 0 }]);
+    expect(await selection).toBe(false);
+    expect(usePreparation.getState().selectedKnowledgeBaseId).toBeNull();
+    expect(localStorage.getItem('copilot-interview-knowledge-base-v1')).toBe('null');
+  } finally { bases.mockRestore(); }
+});
+it('keeps oversized attachments editable and accepts another send after removal', async () => {
+  const state = usePreparation.getState;
+  const files = ['a.txt', 'b.txt'].map(name => new File(['test'], name));
+  files.forEach(file => Object.defineProperty(file, 'size', { value: 17 * 1024 ** 2 }));
+  state().addAttachments(files);
+  state().setDraft('合成问题');
+  await state().send('合成问题');
+  expect(state().error).toContain('32 MB');
+  expect(state().messages).toEqual([]);
+  expect(state().draft).toBe('合成问题');
+  expect(state().attachments).toHaveLength(2);
+  expect(streamChat).not.toHaveBeenCalled();
+  state().removeAttachment(state().attachments[0].id);
+  await state().send('合成问题');
+  expect(streamChat).toHaveBeenCalledTimes(1);
+});
+it('does not deliver a prepared attachment to another server with the same model', async () => {
+  const state = usePreparation.getState;
+  const data = Promise.withResolvers<ArrayBuffer>();
+  const file = new File(['synthetic'], 'test.txt');
+  vi.spyOn(file, 'arrayBuffer').mockReturnValueOnce(data.promise);
+  useChatConnection.setState({ destination: 'self-hosted:a' });
+  try {
+    state().addAttachments([file]);
+    const sending = state().send('合成问题');
+    useChatConnection.setState({ destination: 'self-hosted:b' });
+    data.resolve(new ArrayBuffer(file.size));
+    await sending;
+    expect(streamChat).not.toHaveBeenCalled();
+    expect(state().error).toContain('账户已变更');
+    await state().send('新问题');
+    expect(vi.mocked(streamChat).mock.calls[0][0].turns.map(t => [t.content, t.files?.length]))
+      .toEqual([['新问题', 0]]);
+  } finally {
+    useChatConnection.setState({ destination: undefined });
+  }
+});
+
+it('can continue an old conversation whose failed upload exceeded the context budget', async () => {
+  const attachments = [1, 2].map(n => ({ id: String(n), name: n + '.txt', size: 17 * 1024 ** 2 }));
+  usePreparation.setState({ messages: [
+    { id: 'ok', role: 'user', content: 'old' },
+    { id: 'reply', role: 'assistant', status: 'completed', content: 'ok' },
+    { id: 'upload', role: 'user', content: 'large', options: { modelId: 'test', modelLabel: 'Test', live: true, webSearch: false, attachments } },
+    { id: 'failure', role: 'assistant', status: 'failed', content: '' },
+  ] });
+  await usePreparation.getState().send('continue');
+  expect(vi.mocked(streamChat).mock.calls[0]?.[0].turns.map(t => t.content)).toEqual(['old', 'ok', 'continue']);
+  expect(usePreparation.getState().messages[2].options?.attachments).toHaveLength(2);
+});
+
+it('drops a knowledge base cleared during attachment preparation', async () => {
+  const state = usePreparation.getState;
+  usePreparation.setState({ selectedKnowledgeBaseId: 'old' });
+  const data = Promise.withResolvers<ArrayBuffer>();
+  const file = new File(['synthetic'], 'test.txt');
+  vi.spyOn(file, 'arrayBuffer').mockReturnValueOnce(data.promise);
+  state().addAttachments([file]);
+  const sending = state().send('从知识库搜索');
+  await state().selectKnowledgeBase(null);
+  data.resolve(new ArrayBuffer(file.size));
+  await sending;
+  expect(vi.mocked(streamChat).mock.calls[0][0].knowledgeBaseId).toBeNull();
+});
+
+it('does not send a removed profile after pending file reads complete', async () => {
+  const state = usePreparation.getState;
+  const data = Promise.withResolvers<ArrayBuffer>();
+  const file = new File(['synthetic'], 'test.txt');
+  vi.spyOn(file, 'arrayBuffer').mockReturnValueOnce(data.promise);
+  state().addAttachments([file]);
+  const sending = state().send('合成问题');
+  usePreparation.setState({ info: { name: '', background: '', jobDescription: '' } });
+  data.resolve(new ArrayBuffer(file.size));
+  await sending;
+  expect(streamChat).not.toHaveBeenCalled();
+  expect(state().error).toContain('输入已变化');
+});
+it('clears removed synced profile data before sending the next question', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const state = usePreparation.getState;
+  localStorage.setItem('copilot-personal-info-v1', JSON.stringify(base));
+  await state().load();
+  expect(state().info).toEqual(base);
+  localStorage.removeItem('copilot-personal-info-v1');
+  await state().load();
+  await state().send('合成问题');
+  expect(vi.mocked(streamChat).mock.calls[0][0].profile).toEqual({ name: '', background: '', jobDescription: '' });
+  await state().flushChats();
+  usePreparation.setState({ chatsReady: false });
+});
+
 it.each(['affected', 'healthy-0'])('isolates a missing historical attachment with %s initially selected and retries after its original returns', async activeConversation => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   const state = usePreparation.getState;
@@ -413,6 +573,7 @@ it('聊天写盘失败后重载，从本账号的确认记录恢复勾选项并�
     expect(state().updateInfo({}, proposal.id)).toBe(true);
     expect(write).toHaveBeenCalled();
     expect(await state().flushChats()).toBe(false);
+    expect(await state().flushChats(true)).toBe(false);
     expect((await localChats.read())!.conversations[0].messages[0].applied).toBeUndefined();
     write.mockRestore();
     // A fresh renderer reads the previously committed chat; the profile is already durable.

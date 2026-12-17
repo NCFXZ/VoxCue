@@ -2,13 +2,15 @@ import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-type Operation = 'component' | 'account-export' | 'account-export-stage';
+type Operation = 'component' | 'account-export' | 'account-export-stage' | 'recording-transfer';
 export const validLeaseToken = (token: unknown): token is string =>
   typeof token === 'string' && /^[a-f0-9]{32}$/.test(token);
 
 function endpoint(operation: Operation, token: string) {
   if (!validLeaseToken(token)) throw Error('Invalid operation lease');
-  const prefixes: Record<Operation, string> = { component: 'vcc-', 'account-export': 'vce-', 'account-export-stage': 'vcs-' };
+  const prefixes: Record<Operation, string> = {
+    component: 'vcc-', 'account-export': 'vce-', 'account-export-stage': 'vcs-', 'recording-transfer': 'vcr-',
+  };
   if (!Object.hasOwn(prefixes, operation)) throw Error('Invalid operation');
   return process.platform === 'win32'
     ? '\\\\.\\pipe\\voxcue-' + operation + '-' + token

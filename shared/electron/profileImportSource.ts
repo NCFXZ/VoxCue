@@ -224,7 +224,7 @@ export async function openProfileImportSource(owner: string, signal: AbortSignal
         if (!validRemovalPlan(plan)) throw invalid();
         return plan;
       },
-      async removeSelected(plan: SourceRemovalPlan) {
+      async removeSelected(plan: SourceRemovalPlan, recoveryOnly?: true) {
         if (!validRemovalPlan(plan)) throw invalid();
         // Electron may replace an uncaught page exception with a generic script error.
         const result = await bounded(
@@ -233,6 +233,7 @@ export async function openProfileImportSource(owner: string, signal: AbortSignal
               JSON.stringify(plan) +
               ',' +
               JSON.stringify(owner) +
+              (recoveryOnly ? ',true' : '') +
               ').catch(e => e?.message === "来源资料已改变，请重新选择。" ? "changed" : null)',
           ),
           120000,

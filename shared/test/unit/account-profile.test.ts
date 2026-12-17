@@ -98,9 +98,9 @@ it('erases only the selected profile and its recordings and leaves unassigned le
   await expect(eraseLocalAccount(root, async () => {}, '../')).rejects.toThrow();
 });
 
-function apiProfile(root: string, owner: string) {
+function apiProfile(root: string, owner: string, accountFetch?: typeof fetch) {
   return createAccountProfile(owner, {
-    root, version: 'test', ragModel: root, codexLoginStatus: undefined,
+    root, version: 'test', ragModel: root, codexLoginStatus: undefined, accountFetch,
     credentialEncryption: {
       encrypt: (text) => Buffer.from(text).reverse(), decrypt: (bytes) => Buffer.from(bytes).reverse().toString(),
     },
@@ -185,8 +185,8 @@ it('switches preparation and interview requests across saved API providers with 
   const root = await mkdtemp(path.join(os.tmpdir(), 'voxcue-api-selection-'));
   roots.push(root);
   const http = vi.fn<typeof fetch>();
-  vi.stubGlobal('fetch', http);
-  const profile = apiProfile(root, 'local');
+  vi.stubGlobal('fetch', async () => { throw Error('Unexpected direct network request'); });
+  const profile = apiProfile(root, 'local', http);
   const signal = new AbortController().signal;
   try {
     await profile.selection.ready;
@@ -195,6 +195,8 @@ it('switches preparation and interview requests across saved API providers with 
       const send = transport(provider, key);
       http.mockImplementation(send);
       expect(await profile.api.configure({ provider }, async () => key, vi.fn(), signal)).toBe(true);
+      if (provider === 'deepseek' || provider === 'kimi')
+        expect(await profile.api.balance(provider)).toHaveLength(1);
       await profile.selection.set(provider, true);
       http.mockImplementationOnce(async (url, options) => {
         const page = await (await send(url, options)).json();

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   HistoryTitleJobs,
   validateGeneratedTitle,
@@ -21,6 +21,19 @@ function setup() {
   return { stream, models, emit, jobs };
 }
 describe('面试标题后台任务', () => {
+  it('checks the destination before queueing and after the model lookup', async () => {
+    const { stream, models, emit } = setup();
+    let destination = 'chatgpt';
+    const jobs = new HistoryTitleJobs({ stream, models, usage: vi.fn(), resetUsage: vi.fn() }, emit, () => destination);
+    expect(() => jobs.enqueue(request)).toThrow();
+    models.mockImplementationOnce(async () => {
+      destination = 'copilot';
+      return [{ id: 'model', label: 'Model', description: '', reasoningEfforts: ['low' as const] }];
+    });
+    jobs.enqueue({ ...request, destination });
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
+    expect(stream).not.toHaveBeenCalled();
+  });
   it('限制输入与输出，拒绝非字符串、稀疏数组、超限与多行标题', () => {
     for (const value of [
       null,
@@ -83,6 +96,27 @@ describe('面试标题后台任务', () => {
     jobs.enqueue(request);
     await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(3));
     expect(emit.mock.calls[2][0].title).toBeTruthy();
+  });
+  it('cancels only a deleted or renamed record, including queued requests', async () => {
+    const { stream, emit, jobs } = setup();
+    const blocked = Promise.withResolvers<void>();
+    stream.mockImplementationOnce(async () => {
+      await blocked.promise;
+      return { answerText: '迟到标题', usage: null, sources: [] };
+    });
+    jobs.enqueue(request);
+    jobs.enqueue({ ...request, recordId: 'record-2' });
+    jobs.enqueue({ ...request, recordId: 'record-3' });
+    expect(jobs.isBusy()).toBe(true);
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+    jobs.cancel(request.recordId);
+    jobs.cancel('record-2');
+    expect(stream.mock.calls[0][2].aborted).toBe(true);
+    blocked.resolve();
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
+    expect(emit.mock.calls[0][0].recordId).toBe('record-3');
+    expect(jobs.isBusy()).toBe(false);
+    expect(stream).toHaveBeenCalledTimes(2);
   });
   it('退出取消运行及排队任务，迟到结果不能覆盖已停止状态', async () => {
     const { stream, emit, jobs } = setup();

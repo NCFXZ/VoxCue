@@ -531,6 +531,8 @@ try {
         status: 'ended',
         mock: false,
         titleStatus: 'failed',
+        titleDestination: 'chatgpt',
+        titleModelId: 'test-model',
         titleError: '标题生成失败，可稍后重试。',
         transcripts: [
           {

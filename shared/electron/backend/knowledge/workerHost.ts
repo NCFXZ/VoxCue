@@ -85,7 +85,7 @@ export class KnowledgeProcess {
         timer = setTimeout(expired, timeout);
       };
       const erasureProgress = (step: unknown) => {
-        if (!began || signal.aborted || (!call.init && call.op !== 'remove-base' && call.op !== 'clean-upgraded-index') ||
+        if (!began || signal.aborted || (!call.init && !removing && call.op !== 'clean-upgraded-index') ||
             typeof step !== 'number' || !Number.isSafeInteger(step) || step <= lastStep) return;
         lastStep = step;
         clearTimeout(timer);
@@ -327,7 +327,7 @@ export class LibraryKnowledgeHost implements KnowledgePort {
       this.withdrawal++;
     }
     try {
-      if (replacesTable) await this.reader.close();
+      if (replacesTable || op === 'remove') await this.reader.close();
       if (op === 'index' || op === 'begin-index-batch') {
         await this.primary.initialize();
         signal.throwIfAborted();

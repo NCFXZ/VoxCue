@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { SpeechServiceCall, SpeechEvent, SpeechStatus } from '../../contracts/speech';
 import { speechModelLabels } from '../../contracts/speechSettings';
 import { abortable } from '../cancellable';
+import { speechNetworkHost, type SpeechNetwork } from './networkHost';
 export class SpeechHost {
+  private networkHost?: ReturnType<typeof speechNetworkHost>;
   private child?: UtilityProcess;
   private ready?: Promise<any>;
   private retiring?: Promise<void>;
@@ -21,6 +23,7 @@ export class SpeechHost {
     private processFile?: string,
     private qwenDirectory?: string,
     private qwenRuntime?: string,
+    private network?: SpeechNetwork,
   ) {}
   private send(data: any): Promise<any> {
     return new Promise((resolve, reject) => {
@@ -46,7 +49,7 @@ export class SpeechHost {
       );
       this.pending.set(id, { resolve, reject, timer });
       try {
-        this.child!.postMessage({ id, ...data });
+        this.child!.postMessage({ id, ...data }, data.init && this.networkHost ? [this.networkHost.port] : []);
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -64,6 +67,7 @@ export class SpeechHost {
       { serviceName: 'VoxCue 本地语音', stdio: 'pipe' },
     );
     this.child = child;
+    const networkHost = this.networkHost = this.network && speechNetworkHost(this.network);
     // Native dependencies may write diagnostics; drain without exposing audio or paths.
     child.stdout?.resume();
     child.stderr?.resume();
@@ -90,6 +94,7 @@ export class SpeechHost {
       }
     });
     child.on('exit', () => {
+      networkHost?.close();
       if (this.child !== child) return;
       if (capturing) this.lostCaptureTail = true;
       this.child = undefined;
@@ -126,7 +131,9 @@ export class SpeechHost {
     signal?.throwIfAborted();
     if (call.op === 'recording' && call.directory) this.recordingChild = this.child;
     if (call.op !== 'stop') {
-      const response = this.send({ call });
+      const response = this.networkHost
+        ? this.networkHost.call(call, value => this.send({ call: value }))
+        : this.send({ call });
       return signal ? abortable(response, signal) : response;
     }
     try {
@@ -140,6 +147,8 @@ export class SpeechHost {
     this.lostCaptureTail = false;
     const child = this.child;
     if (!child) return;
+    this.networkHost?.close();
+    this.networkHost = undefined;
     this.child = undefined;
     this.ready = undefined;
     const pending = this.pending;

@@ -42,6 +42,7 @@ const appxBaselines = new Map([
   ['--appx-upgrade-1.5.2', ['1.5.2', 'bbba01135ca7e7dffcf82b79753bc444dfbb0de1de17917817c288dfe7aa5eac', 'store']],
   ['--appx-upgrade-1.5.3', ['1.5.3', '33eed22e63f199713d1d3f3bf1b691399fb2f571150738ac707789b6cb61fae5', 'store']],
   ['--appx-upgrade-1.5.5', ['1.5.5', '59e6f7b4aa272c85d486d58fde3d393257a4df390c4ed709614c41145def465a', 'store']],
+  ['--appx-upgrade-1.5.6', ['1.5.6', 'b727451ee4f16f44886a26dd704e8d749fc79e511525485200911b3972e6d793', 'store']],
 ]);
 const appxUpgrade = appxBaselines.has(argument);
 // Published, immutable originals used before installing the current package.
@@ -59,6 +60,7 @@ const previousVersions = new Map([
   ['--nsis-upgrade-1.5.2', ['1.5.2', '530f39812fb2e9a14f81ed040227d44959f22771337ee645a36d07025667e184', 'installer']],
   ['--nsis-upgrade-1.5.3', ['1.5.3', 'd9bd672b8f4d162539807958234e88fb84e4b4e26bae2c37ca57201c8cd2bf64', 'installer']],
   ['--nsis-upgrade-1.5.5', ['1.5.5', '90cb5b5a720d38b19bd6d3f2b2acb1ae923404b4b4031a390dc31a3c875e1571', 'baseline-1.5.5']],
+  ['--nsis-upgrade-1.5.6', ['1.5.6', 'c06d6571b5ecb3697bd6d242dff399c3f0be809d4f57e0ddf225aced483196b5', 'baseline-1.5.6']],
 ]);
 const nsisTask =
   argument === '--nsis-current' ? 'nsis-current'
@@ -95,7 +97,7 @@ const artifact = copilotVault
       : path.join(platformRoot, 'release/store', `VoxCue-Store-${version}-x64.appx`);
 const [previousVersion, previousDigest, previousDirectory = previousVersion] =
   appxBaselines.get(argument) ?? previousVersions.get(argument) ?? [];
-const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2', '1.5.3', '1.5.5'].includes(previousVersion);
+const checkCachedOffer = Boolean(nsisTask) && ['1.2.2', '1.2.3', '1.3.0', '1.3.3', '1.3.5', '1.3.6', '1.5.0', '1.5.2', '1.5.3', '1.5.5', '1.5.6'].includes(previousVersion);
 const checkRagUpgrade = checkCachedOffer || previousVersion === '1.2.0';
 let previousArtifact;
 const suppliedBaseline = process.env.VOXCUE_TEST_PREVIOUS_ARTIFACT;
@@ -347,7 +349,7 @@ async function stagePrevious() {
   return previous;
 }
 async function stageRecording(requirePlatform) {
-  if (!['1.5.2', '1.5.3', '1.5.5'].includes(previousVersion)) return undefined;
+  if (!['1.5.2', '1.5.3', '1.5.5', '1.5.6'].includes(previousVersion)) return undefined;
   await copyFile(path.join(platformRoot, 'test/scripts/store-upgrade-recording.cjs'),
     path.join(input, 'store-upgrade-recording.cjs'));
   const { InterviewRecording } = requirePlatform('./dist-electron/shared/electron/backend/speech/recording.js');
@@ -441,7 +443,7 @@ function Check-ApiKeyPaste($directory) {
   $result.apiKeyPaste = $true
 }
 function Install-UpgradeRag($profileMarker) {
-  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5')) { throw 'Unexpected upgrade component' }
+  if ($config.ragDirectory -cnotmatch '^rag-1\.0\.0-[a-f0-9]{64}$' -or $config.previous.version -notin @('1.2.0','1.2.2','1.2.3','1.3.0','1.3.2','1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5','1.5.6')) { throw 'Unexpected upgrade component' }
   $cache = Join-Path ([IO.Path]::GetDirectoryName($profileMarker)) 'component-cache'
   Assert-GuestProfilePath $cache
   if (Test-Path -LiteralPath $cache) { throw 'Upgrade fixture requires a fresh component cache' }
@@ -449,7 +451,7 @@ function Install-UpgradeRag($profileMarker) {
   Copy-Item -LiteralPath (Join-Path 'C:\VoxCueStoreInput' $config.ragDirectory) -Destination $cache -Recurse
 }
 function Check-UpgradeRecording($profileMarker, $seed) {
-  if ($config.previous.version -notin @('1.5.2','1.5.3','1.5.5')) { return }
+  if ($config.previous.version -notin @('1.5.2','1.5.3','1.5.5','1.5.6')) { return }
   $mode = if ($seed) { 'seed' } else { 'verify' }
   & 'C:\VoxCueStoreInput\tools\node.exe' 'C:\VoxCueStoreInput\store-upgrade-recording.cjs' $profileMarker $mode
   if ($LASTEXITCODE -ne 0) { throw ('Guest recording ' + $mode + ' failed') }
@@ -461,7 +463,7 @@ function Test-IndexRebuild($targetVersion) {
     ($sourceVersion -lt [version]'1.3.5' -and $target -ge [version]'1.3.5')
 }
 function Assert-UpgradeIndexLayout($profileMarker, $installedVersion) {
-  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5') -or [version]$config.version -lt [version]'1.3.5') { return }
+  if ($config.previous.version -notin @('1.3.3','1.3.5','1.3.6','1.5.0','1.5.2','1.5.3','1.5.5','1.5.6') -or [version]$config.version -lt [version]'1.3.5') { return }
   $root = [IO.Path]::GetDirectoryName($profileMarker)
   $account = Join-Path (Join-Path $root 'account-profiles') '${createHash('sha256').update('local').digest('hex')}'
   $knowledge = Join-Path $account 'knowledge-v1'
@@ -836,6 +838,23 @@ try {
       $bindings = Check-NsisRenderer $config.version 'seed' $null
     }
     $null = Check-NsisRenderer $config.version 'verify' $bindings
+    $baseline = Join-Path $env:LOCALAPPDATA 'voxcue-updater\installer.exe'
+    Assert-GuestProfilePath $baseline
+    if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash.ToLowerInvariant() -cne $config.current.sha256) {
+      throw 'Installed NSIS differential baseline missing or stale after restart'
+    }
+    $pending = Join-Path $env:LOCALAPPDATA 'voxcue-updater\pending'
+    $unowned = Join-Path $pending 'VoxCue-Setup-1.3.3-x64.exe'
+    Assert-GuestProfilePath $unowned
+    $null = New-Item -ItemType Directory -Path $pending -Force
+    if (Test-Path -LiteralPath $unowned) { throw 'Unexpected pending fixture collision' }
+    [IO.File]::WriteAllText($unowned, 'unrelated guest fixture')
+    $oldSetup = $null
+    if ($config.task -eq 'nsis-upgrade' -and $config.previous.version -eq '1.5.6') {
+      $oldSetup = Join-Path $pending 'VoxCue-Setup-1.5.6-x64.exe'
+      Assert-GuestProfilePath $oldSetup
+      [IO.File]::Copy((Join-Path 'C:\VoxCueStoreInput' $config.previous.name), $oldSetup)
+    }
     Stage 'uninstalling-current-nsis'
     $uninstaller = Join-Path $target 'Uninstall VoxCue.exe'
     Assert-GuestProfilePath $uninstaller
@@ -846,10 +865,19 @@ try {
     } finally { $uninstall.Dispose() }
     # The registered uninstaller can hand off to its temporary NSIS copy.
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    while ((Test-Path -LiteralPath $exe) -or @(Registration).Count) {
-      if ([DateTime]::UtcNow -gt $deadline) { throw 'Guest NSIS executable or registration remained after uninstall' }
+    while ($true) {
+      # A delete-pending file can deny queries until the helper closes its
+      # handle. Retry that observation, never count a denied query as absence.
+      try {
+        if (-not ((Test-Path -LiteralPath $exe) -or @(Registration).Count -or
+            (Test-Path -LiteralPath $baseline) -or ($oldSetup -and (Test-Path -LiteralPath $oldSetup)))) { break }
+      } catch [UnauthorizedAccessException] {
+        if ([DateTime]::UtcNow -gt $deadline) { throw }
+      }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'Guest NSIS application, registration or verified setup cache remained after uninstall' }
       Start-Sleep -Milliseconds 250
     }
+    if ([IO.File]::ReadAllText($unowned) -cne 'unrelated guest fixture') { throw 'Uninstall changed an unowned pending file' }
     if ((Get-FileHash -LiteralPath $profileMarker -Algorithm SHA256).Hash -cne $profileHash) { throw 'Silent NSIS uninstall lost guest profile data' }
     if ($config.ragDirectory) { Check-UpgradeRecording $profileMarker $false }
     $result.uninstalled = $true
@@ -1170,6 +1198,8 @@ public static class PackageProcess {
   }
 } catch {
   $result.error = $_.Exception.Message
+  $result.errorLine = $_.InvocationInfo.ScriptLineNumber
+  $result.errorType = $_.Exception.GetType().Name
 } finally {
   Write-OwnedJson 'result.json' $result
   & "$env:WINDIR\System32\shutdown.exe" /s /t 0 /f
@@ -1293,7 +1323,7 @@ try {
       await ordinary(manifest);
       assert.equal(
         JSON.parse(await readFile(manifest, 'utf8')).version,
-        '2.0.11',
+        '2.0.15',
         'Use the fixed Copilot SDK/runtime',
       );
     }

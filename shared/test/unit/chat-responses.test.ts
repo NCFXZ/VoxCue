@@ -1,6 +1,6 @@
 import { codexAccess } from '../fixtures/codex-access';
 import { describe, expect, it } from 'vitest';
-import { responseEvents } from '../../../shared/electron/backend/chat/responses';
+import { responseEvents, serviceJson } from '../../../shared/electron/backend/chat/responses';
 import { readEvents } from '../../../shared/electron/backend/chat/sse';
 import { advertisedEfforts } from '../../../shared/electron/backend/chat/models';
 import { apiError, publicFailure } from '../../../shared/electron/backend/chat/errors';
@@ -45,6 +45,11 @@ function chunks(text: string, contentType = 'application/octet-stream') {
   );
 }
 describe('兼容真实响应格式', () => {
+  it('classifies a socket closing during a catalog read as a transport error', async () => {
+    const response = new Response(new ReadableStream({ start(c) { c.error(Error('socket closed')); } }));
+    await expect(serviceJson(response, new AbortController().signal, () => Error('invalid catalog')))
+      .rejects.toMatchObject({ detail: { code: 'network_error' } });
+  });
   it.each(['\n\n', ''])('损坏的 SSE JSON 不把原响应片段带进公开错误（结尾 %j）', async (ending) => {
     const failure = await collect(
       chunks('data: {"密钥":"synthetic-secret",invalid}' + ending, 'text/event-stream'),
@@ -63,7 +68,7 @@ describe('兼容真实响应格式', () => {
     const body = ['id: 1', 'data: {"type":"answer",', 'data: "text":"你好"}', '', 'data: [DONE]', '', ''].join(ending);
     expect(await collect(chunks(body))).toEqual([{ type: 'answer', text: '你好' }]);
   });
-  it('完整 JSON 回答转换为内容和 completed，保留服务端状态和用量', async () => {
+  it.each(['application/json', 'text/event-stream'])('完整 JSON 回答转换为内容和 completed，保留服务端状态和用量（%s）', async type => {
     const value = {
       object: 'response',
       id: 'resp-1',
@@ -71,7 +76,7 @@ describe('兼容真实响应格式', () => {
       output: [{ content: [{ type: 'output_text', text: '连接成功' }] }],
       usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
     };
-    const events = await collect(Response.json(value));
+    const events = await collect(Response.json(value, { headers: { 'content-type': type } }));
     expect(events).toEqual([
       { type: 'response.output_item.added', output_index: 0, item: value.output[0] },
       { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '连接成功' },

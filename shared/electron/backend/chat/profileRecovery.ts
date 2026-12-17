@@ -20,6 +20,8 @@ export async function recoverApiProfileOutput(
   try {
     return await stream(request, emit, signal);
   } catch (error) {
+    // Stopping while the provider records usage must not resurrect a withdrawn draft.
+    if (error instanceof ChatServiceError && error.detail.discardPartial) throw error;
     signal.throwIfAborted();
     if (!(error instanceof ProfileOutputError)) throw error;
     const instructions = request.instructions + retryInstructions + noWebSearchInstructions;

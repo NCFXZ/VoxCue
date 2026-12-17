@@ -5,7 +5,7 @@ import { KNOWLEDGE_INDEX_VERSION, validKnowledgeId, type KnowledgeDocument, type
 import { abortable } from '../cancellable';
 import type { Catalog } from './eraseLibrary';
 import { KnowledgeError } from './errors';
-import { checkedDirectory, ensurePublishedLibrary, invalidLayout, libraryDirectory, libraryKey,
+import { checkedDirectory, checkedFile, ensurePublishedLibrary, erasureJournal, indexBatchJournal, invalidLayout, libraryDirectory, libraryKey,
   libraryPaths, ownerOf, readJson, readLayout, removeLibraryFolder } from './libraryLayout';
 import { MODEL_REVISION, type DocumentInput, type KnowledgePort, type KnowledgeSearchOptions, type PrepareKnowledgeDatabase } from './types';
 import { KnowledgeProcess, LibraryKnowledgeHost } from './workerHost';
@@ -19,6 +19,9 @@ interface LibraryWorker {
 }
 
 const emptyVersion = createHash('sha256').update('[]').digest('hex');
+const pendingRecovery = async (folder: string, catalog: Catalog) =>
+  (!!catalog.tableName && catalog.historyChecked !== true) || await checkedFile(path.join(folder, erasureJournal)) ||
+  await checkedFile(path.join(folder, indexBatchJournal));
 const removing = () => new KnowledgeError('cancelled', '这个知识库正在删除，暂时无法写入资料。');
 
 /** Routes a profile's requests to independently owned library databases. */
@@ -115,7 +118,11 @@ export class KnowledgeHost implements KnowledgePort {
 
   private async catalog(baseId: string, folder: string) {
     const catalog = await readJson(path.join(folder, 'catalog.json')) as Catalog | undefined;
-    if (catalog === undefined) return;
+    if (catalog === undefined) {
+      if (await checkedFile(path.join(folder, indexBatchJournal)))
+        return { schemaVersion: 1, modelVersion: MODEL_REVISION, documents: {} } as Catalog;
+      return;
+    }
     if (catalog?.schemaVersion !== 1 || catalog.modelVersion !== MODEL_REVISION ||
         !catalog.documents || typeof catalog.documents !== 'object' || Array.isArray(catalog.documents) ||
         (catalog.blocked !== undefined && !Array.isArray(catalog.blocked)) ||
@@ -181,8 +188,14 @@ export class KnowledgeHost implements KnowledgePort {
     // the mutation through its own worker even when disk has no entry yet.
     for (const input of this.indexWrites.values())
       if (input.documentId === documentId) libraries.add(input.baseId);
-    for (const [id, catalog] of await this.catalogs(signal))
-      if (Object.hasOwn(catalog.documents, documentId)) libraries.add(id);
+    const catalogs = await this.catalogs(signal);
+    // A live writer owns its journal. Waiting for it here would hold an
+    // unrelated deletion until the entire foreground batch finishes.
+    const writing = new Set(this.batches.values());
+    for (const input of this.indexWrites.values()) writing.add(input.baseId);
+    for (const [id, catalog] of catalogs)
+      if (Object.hasOwn(catalog.documents, documentId) || (op === 'removeDocument' && !writing.has(id) &&
+          await pendingRecovery(path.join(this.root, libraryDirectory, libraryKey(id)), catalog))) libraries.add(id);
     for (const id of libraries)
       await this.run(id, signal, (host, scope) => host[op](documentId, scope));
     return null;
@@ -212,6 +225,7 @@ export class KnowledgeHost implements KnowledgePort {
     for (const [id, catalog] of await this.catalogs()) {
       if (this.removals.has(id)) continue;
       const needCleanup = allowIndexCleanup && (!!catalog.indexUpgrade ||
+        await pendingRecovery(path.join(this.root, libraryDirectory, libraryKey(id)), catalog) ||
         Object.values(catalog.documents).some(entry => entry.document.indexVersion !== KNOWLEDGE_INDEX_VERSION));
       const worker = this.workers.get(id);
       const rows = needCleanup || (worker && !worker.scope.signal.aborted)

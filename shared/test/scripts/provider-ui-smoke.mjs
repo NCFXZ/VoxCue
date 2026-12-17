@@ -15,6 +15,7 @@ const scrollbarCheck = process.argv.includes('--scrollbars');
 const speechSaveErrorOnly = process.argv.includes('--speech-save-error');
 const speechApiOnly = process.argv.includes('--speech-api') || speechSaveErrorOnly;
 const serverListMotion = process.argv.includes('--server-list-motion');
+const serverDiscovery = process.argv.includes('--server-discovery');
 const serversOnly = process.argv.includes('--servers') || serverListMotion;
 const serverRemovalOnly = process.argv.includes('--server-removal-only');
 const profileWarningOnly = process.argv.includes('--profile-warning');
@@ -22,6 +23,8 @@ const interactivePreview = process.argv.includes('--interactive');
 const checkPreviewOnly = process.argv.includes('--check-only');
 const interviewCloseOnly = process.argv.includes('--interview-close');
 const editableServers = serversOnly && (interactivePreview || serverListMotion);
+if (serverDiscovery && (serversOnly || speechApiOnly || profileWarningOnly || interviewCloseOnly))
+  throw Error('--server-discovery requires a separate run');
 if (interactivePreview && !profileWarningOnly && !serversOnly) throw Error('--interactive requires --servers or --profile-warning');
 if (profileWarningOnly && serversOnly) throw Error('Choose either --servers or --profile-warning');
 if (checkPreviewOnly && !interactivePreview) throw Error('--check-only requires --interactive');
@@ -914,6 +917,68 @@ async function checkServerTokens(page,openSettings){
   checks.push('Both model and speech token removals require two clicks, preserve metadata/selection and the other token, then show the unset state');
   assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors,motionSummary}));
 }
+async function checkServerDiscovery(page, openSettings) {
+  const server = {
+    id: '00000000-0000-4000-8000-000000000072', kind: 'model',
+    name: '合成自动发现服务器', url: 'https://discovery.example.test/v1',
+  };
+  await app.evaluate(({ app }, { server, directory }) => {
+    if (app.isPackaged || app.getPath('userData') !== directory) throw Error('Isolated profile required');
+    const require = process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json');
+    const root = app.getAppPath() + '/dist-electron/shared/electron/backend/selfHosted/';
+    // Only the saved metadata and network are synthetic. Selection, discovery and status use the real profile.
+    const store = require(root + 'store.js').SelfHostedServerStore.prototype;
+    let selected = null;
+    store.list = async () => ({ selected, servers: [{ ...server, hasToken: false }] });
+    store.read = async id => id === server.id ? { config: server, token: '' } : null;
+    store.select = async id => {
+      if (id !== server.id) throw Error('Unexpected server selection');
+      selected = id;
+    };
+    const requests = globalThis.discoveryRequests = [];
+    const fetcher = async (url, init) => {
+      requests.push([init?.method ?? 'GET', String(url)]);
+      const data = [{ id: 'discovery-first' }];
+      if (requests.length > 1) data.push({ id: 'discovery-second' });
+      return Response.json({ data });
+    };
+    const service = require(root + 'service.js');
+    const { createServerChatService, probeServer } = service;
+    service.createServerChatService = (access, ledger) => createServerChatService(access, ledger, fetcher);
+    service.probeServer = (access, signal) => probeServer(access, signal, fetcher);
+  }, { server, directory });
+  const session = () => page.evaluate(() => window.desktop.authSession());
+  assert.equal((await session())?.mode, 'chatgpt');
+  await openSettings();
+  const settings = page.locator('.settings-dialog[open]');
+  await settings.getByRole('button', { name: 'AI 服务', exact: true }).click();
+  await settings.getByRole('radio', { name: '自建服务器', exact: true }).click();
+  const row = settings.getByRole('group', { name: server.name, exact: true });
+  const disclosure = row.locator('[aria-controls="server-settings-' + server.id + '"]');
+  const requests = () => app.evaluate(() => globalThis.discoveryRequests);
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await requests(), []);
+  await row.getByRole('button', { name: '启用', exact: true }).click();
+  await row.getByRole('button', { name: '禁用', exact: true }).waitFor();
+  const status = row.getByRole('region', { name: '服务器状态', exact: true });
+  await status.getByText('已连接', { exact: true }).waitFor();
+  await status.getByText('1', { exact: true }).waitFor();
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
+  const active = await session();
+  assert.equal(active?.mode, 'self-hosted');
+  assert.equal(active.user.id, server.id);
+  const discovery = ['GET', server.url + '/models'];
+  const activation = await requests();
+  assert.deepEqual(activation, [discovery], 'Activation and automatically opened details share discovery');
+  await status.getByRole('button', { name: '刷新状态', exact: true }).click();
+  await status.getByText('2', { exact: true }).waitFor();
+  const afterRefresh = await requests();
+  assert.deepEqual(afterRefresh, [discovery, discovery], 'Manual status refresh performs a fresh probe');
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await page.getByRole('button', { name: '聊天模型', exact: true }).getByText('discovery-first', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ activation, manualRefresh: afterRefresh.slice(activation.length), errors }));
+}
 async function checkServerRemoval(page,openSettings,alreadyOpen=false){
   const settings=page.locator('.settings-dialog[open]');
   // The authorization dialog's exit snapshot can still be visible at this point.
@@ -1397,7 +1462,8 @@ try {
       .getByRole('button', { name: '通用', exact: true })
       .click();
   };
-  if(serverListMotion){await checkServerListMotion(page,openSettings,app);assert.deepEqual(errors,[]);}
+  if(serverDiscovery){await checkServerDiscovery(page,openSettings);}
+  else if(serverListMotion){await checkServerListMotion(page,openSettings,app);assert.deepEqual(errors,[]);}
   else if(interviewCloseOnly){await checkInterviewClose(page);}
   else if(interactivePreview && serversOnly){await previewServerLists(page,openSettings);}
   else if(interactivePreview){await previewServerSwitch(page,openSettings,!checkPreviewOnly);}else if(profileWarningOnly){await checkProfileWarnings(page,openSettings);}else if(speechApiOnly){

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { mergeActivityLog, type ChatActivity } from '../../contracts/activity';
 import { GOOGLE_SEARCH_SUGGESTIONS_LIMIT, type ChatEvent, type ChatRequest, type ChatSource, type ModelProvider, type ReasoningEffort, type TokenUsage } from '../../contracts/chat';
 import { abortable } from '../cancellable';
-import { boundedJson } from '../boundedJson';
 import { chatCompletionWarnings, ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
 import { base64Chunks, noWebSearchInstructions, publicWebSearchInstructions, prepareResponseInput } from '../chat/input';
 import { ModelCatalog } from '../chat/modelCatalog';
@@ -12,7 +11,7 @@ import { ProfilePreviews } from '../chat/profilePreviews';
 import { recoverApiProfileOutput } from '../chat/profileRecovery';
 import type { ChatUsageObserver } from '../chat/ports';
 import { verifySkillProposal } from '../chat/proposal';
-import { readErrorResponse, requestResponse, responseEvents } from '../chat/responses';
+import { readErrorResponse, requestResponse, responseEvents, serviceJson } from '../chat/responses';
 import { sourceKey, validSource, validateRequest } from '../chat/validation';
 import type { UsageLedger } from '../chat/usage';
 import type { ApiChatService, ApiCredential, ApiModel } from './types';
@@ -207,10 +206,7 @@ export function createGeminiChatService(
         const response = await send(fetcher, url.href, {
           headers: { 'x-goog-api-key': secret.key }, cache: 'no-store', redirect: 'error',
         }, deadline);
-        const payload = record(await boundedJson(response, 4 * 1024 * 1024, deadline).catch(() => {
-          deadline.throwIfAborted();
-          throw invalidCatalog();
-        }));
+        const payload = record(await serviceJson(response, deadline, invalidCatalog));
         if (!Array.isArray(payload?.models)) throw invalidCatalog();
         for (const value of payload.models) {
           const model = parseModel(value, provider);
@@ -285,16 +281,18 @@ export function createGeminiChatService(
     let completedSearch = false;
     let googleSearchSuggestions: string | undefined;
     try {
-      for await (const event of responseEvents(response, signal)) {
+      for await (const event of responseEvents(response, signal, undefined, 'gemini')) {
+        const candidate = Array.isArray(event.candidates) ? event.candidates.find((value: any) => !value.index) : undefined;
+        if (event.promptFeedback?.blockReason ||
+            ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY'].includes(candidate?.finishReason))
+          blocked = true;
         if (event.error) {
           streamFailure = geminiFailure(typeof event.error.code === 'number' ? event.error.code : undefined, event);
           break;
         }
         if (typeof event.responseId === 'string' && /^[\w.:-]{1,200}$/.test(event.responseId)) responseId = event.responseId;
         usage = tokenUsage(event.usageMetadata) ?? usage;
-        if (event.promptFeedback?.blockReason) blocked = true;
-        const candidate = Array.isArray(event.candidates) ? event.candidates.find((value: any) => !value.index) : undefined;
-        if (!candidate) continue;
+        if (blocked || !candidate) continue;
         const grounding = searched && record(candidate.groundingMetadata);
         if (grounding) {
           const html = record(grounding.searchEntryPoint)?.renderedContent;
@@ -337,23 +335,21 @@ export function createGeminiChatService(
     } catch (error) {
       streamFailure = error;
     }
-    signal.throwIfAborted();
     let warning: string | undefined;
-    if (usage) {
+    if (usage && !signal.aborted) {
       observer?.tokens(responseId, usage);
       try { await ledger.add(accountOf(secret), responseId, usage); }
       catch { warning = chatCompletionWarnings.usageWrite; }
     }
     if (webSearch && !searched) warning ??= chatCompletionWarnings.searchUnavailable;
+    if (blocked)
+      throw new ChatServiceError({ code: 'content_filter', message: '模型服务拒绝了这次请求。', discardPartial: true });
     signal.throwIfAborted();
     if (completedSearch && !googleSearchSuggestions)
       throw new ChatServiceError({ code: 'grounding_suggestions_missing', message: 'Google 搜索建议未完整返回，请重试。', discardPartial: true });
     if (streamFailure) throw streamFailure;
-    if (blocked) finishReason = 'SAFETY';
     if (finishReason && finishReason !== 'STOP') {
       if (finishReason === 'MAX_TOKENS') throw new ChatServiceError({ code: 'length', message: '模型的回答达到输出长度上限，请缩短请求后重试。' });
-      if (['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY'].includes(finishReason))
-        throw new ChatServiceError({ code: 'content_filter', message: '模型服务拒绝了这次请求。', discardPartial: true });
       throw new ChatServiceError({ code: 'incomplete_response', message: '回答未完整返回，已保留收到的内容，请重试。' });
     }
     if (!finishReason) throw new ChatServiceError({ code: 'connection_closed', message: '回答连接提前中断，已保留接收内容；用量可能尚未返回。' });

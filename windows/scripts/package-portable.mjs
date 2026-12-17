@@ -7,6 +7,7 @@ import os from 'node:os';
 import { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { prepareVcRuntime } from './vc-runtime.mjs';
 import { prepareSilero } from './prepare-silero.mjs';
+import { prepareInstallerCache } from './build-installer-ui.mjs';
 const root = process.cwd();
 const require = createRequire(import.meta.url);
 const yaml = createRequire(require.resolve('electron-updater/package.json'))('js-yaml');
@@ -272,6 +273,7 @@ const paths = await packager({
         path.join(licenses, runtime.license.name),
       );
       await mkdir(path.join(buildPath, 'resources/native'), { recursive: true });
+      if (store) await prepareInstallerCache(path.join(buildPath, 'resources/native'));
       await prepareSilero(path.join(buildPath, 'resources/native'), licenses, [sileroCache]);
       await cp(
         path.resolve('native/bin/VoxCue.Audio.exe'),

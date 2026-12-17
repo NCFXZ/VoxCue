@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useInterview } from '../../../shared/src/stores/interview';
+import { recoverLocalHistoryImages } from '../../src/services/history';
 import type { SpeechEvent } from '../../../shared/electron/contracts/speech';
 import type { ChatEvent } from '../../../shared/electron/contracts/chat';
 let emit: (event: SpeechEvent) => void;
@@ -233,7 +234,65 @@ it('捕获串行，结束或重置丢弃迟到图像；未发送的截图不归�
   expect(screenshot.mock.calls.some(([call]) => call.op === 'archive')).toBe(false);
 });
 
+  it('失败结果补齐迟到的正文且不重复追加', async () => {
+    answer.mockImplementationOnce(async ({ id }) => {
+      emitChat({ type: 'delta', id, text: '合成' });
+      return { ok: false, error: { message: '断线' }, partial: { answerText: '合成片段' } };
+    });
+    await useInterview.getState().ask('合成问题');
+    expect(useInterview.getState().answers.at(-1)).toMatchObject({ status: 'failed', content: '合成片段' });
+  });
+it('停止与终审拒绝同时到达仍撤回当前回答，保留停止状态', async () => {
+  answer.mockImplementationOnce(async ({ id }) => {
+    emitChat({ type: 'delta', id, text: '合成片段' });
+    emitChat({ type: 'reasoning-summary', id, text: '合成摘要' });
+    emitChat({ type: 'activity', id, activity: { phase: 'writing', detail: '合成活动' } });
+    useInterview.getState().stopAnswer();
+    return { ok: false, error: { message: '终审拒绝', discardPartial: true } };
+  });
+  await useInterview.getState().ask('合成问题');
+  const row = useInterview.getState().answers.at(-1)!;
+  expect(row).toMatchObject({ status: 'stopped', content: '' });
+  expect(row.reasoningSummary).toBeFalsy();
+  expect(row.activity?.detail).toBeUndefined();
+});
+  it('终审拒绝后清空已输出的正文、摘要与活动详情', async () => {
+  answer.mockImplementationOnce(async ({ id }) => {
+    emitChat({ type: 'delta', id, text: '合成片段' });
+    emitChat({ type: 'reasoning-summary', id, text: '合成摘要' });
+    emitChat({ type: 'activity', id, activity: { phase: 'writing', detail: '合成活动' } });
+    return { ok: false, error: { message: '终审拒绝', discardPartial: true } };
+  });
+  await useInterview.getState().ask('合成问题');
+  const row = useInterview.getState().answers.at(-1)!;
+  expect(row).toMatchObject({ status: 'failed', content: '', error: '终审拒绝' });
+  expect(row.reasoningSummary).toBeFalsy();
+  expect(row.activity?.detail).toBeUndefined();
+});
+it('截图落盘后停止，主窗口仅清理没有被重试记录引用的图片', async () => {
+  const rows = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => rows.get(key) ?? null,
+    setItem: (key: string, value: string) => rows.set(key, value),
+    removeItem: (key: string) => rows.delete(key),
+  });
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  useInterview.setState({ screenshots: ids.map(id => ({ id, preview: 'data:image/jpeg;base64,fixture' })) });
+  const remove = vi.fn(async () => ({ ok: true }));
+  Object.assign(window.desktop!, { interviewImage: remove });
+  screenshot.mockImplementationOnce(async () => {
+    useInterview.getState().stopAnswer();
+    return { ok: true, images: ids.map(id => ({ id })) };
+  });
+  await useInterview.getState().ask('带图问题', [], ids);
+  expect(answer).not.toHaveBeenCalled();
+  await useInterview.getState().ask('重试一张', [], [ids[1]]);
+  await recoverLocalHistoryImages();
+  expect(remove).toHaveBeenCalledExactlyOnceWith({ op: 'remove', ids: [ids[0]] });
+});
 it('原图保存失败不发送模型请求，保留待发送图片和明确错误', async () => {
+  const writes = vi.fn();
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: writes });
   await useInterview.getState().captureScreenshot();
   screenshot.mockImplementation(async (call) =>
     call.op === 'archive' ? { ok: false, error: { message: '截图保存失败' } } : { ok: true },
@@ -245,6 +304,10 @@ it('原图保存失败不发送模型请求，保留待发送图片和明确错�
     status: 'failed',
     error: '截图保存失败',
   });
+  expect(await useInterview.getState().archive('ended')).toBe(true);
+  const saved = JSON.parse(writes.mock.calls.at(-1)![1])[0];
+  expect(saved.answers[0].images).toBeUndefined();
+  expect(useInterview.getState().answers[0].images?.[0].preview).toContain('data:image/');
 });
 
 it('已发送图在实时回答中保留缩略图，归档仅写ID；未发送图不进入记录', async () => {

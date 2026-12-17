@@ -2,7 +2,7 @@
 // free of Electron and chat dependencies.
 import { randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { WebSocket } from 'ws';
+import { connectServer, maximumQueuedBytes, maximumResponseBytes, nodeSpeechSocket, type ConnectSpeech, type SpeechSocket } from './socket';
 import type { SpeechServerAccess, SpeechTransferSample } from '../../contracts/speech';
 import { speechHttpFailure, speechTransportError, transcribeSentence } from '../selfHosted/transcription';
 
@@ -16,7 +16,7 @@ export interface RemoteStream {
 type Partial = (text: string) => void;
 export interface RemoteSpeechUsage { id: string; audioMs: number }
 type Usage = ((usage: RemoteSpeechUsage) => void) & { transfer?: (sample: SpeechTransferSample) => void };
-const maximumResponseBytes = 4 * 1024 * 1024;
+type StreamAccess = SpeechServerAccess & { connect?: ConnectSpeech };
 function transcriptText(...parts: string[]) {
   if (parts.reduce((size, text) => size + Buffer.byteLength(text, 'utf8'), 0) > maximumResponseBytes)
     throw Error('语音服务返回的数据过大。');
@@ -46,7 +46,7 @@ function providerFailure(code: unknown) {
 
 /** A protocol session: `start` runs once the socket opens; `deliver` sends a batch of PCM16. */
 abstract class SocketStream implements RemoteStream {
-  protected socket: WebSocket;
+  protected socket: SpeechSocket;
   protected ready = false;
   private queued: Buffer[] = [];
   private pending = Buffer.alloc(0);
@@ -67,19 +67,15 @@ abstract class SocketStream implements RemoteStream {
     this.reject = reject;
   });
   constructor(
-    url: string,
-    headers: Record<string, string>,
+    access: StreamAccess,
     protected readonly partial: Partial,
     private readonly chunkBytes: number,
     private readonly signal: AbortSignal,
-    subprotocol?: string,
     private readonly usage?: Usage,
   ) {
     void this.result.catch(() => {});
     signal.throwIfAborted();
-    this.socket = new WebSocket(url, subprotocol ? [subprotocol] : [], {
-      headers, handshakeTimeout: 10000, followRedirects: false, maxPayload: maximumResponseBytes,
-    });
+    this.socket = connectServer(access, access.connect ?? nodeSpeechSocket);
     if (usage?.transfer) {
       this.transferMinute = Math.floor(Date.now() / 60000) * 60000;
       this.transferRequests = 1;
@@ -130,6 +126,8 @@ abstract class SocketStream implements RemoteStream {
   }
   push(samples: Float32Array) {
     if (this.ended || this.settled) return;
+    if (!this.ready && this.queued.length * this.chunkBytes + this.pending.length + samples.length * 2 > maximumQueuedBytes)
+      return this.fail(speechTransportError('无法连接到语音服务，请检查地址和网络。', 'network'));
     this.pending = Buffer.concat([this.pending, pcm16(samples)]);
     if (!this.ready) {
       while (this.pending.length >= this.chunkBytes) {
@@ -151,13 +149,22 @@ abstract class SocketStream implements RemoteStream {
     return this.result;
   }
   protected send(data: Buffer | string) {
-    if (this.socket.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(data);
-    return true;
+    if (this.socket.readyState !== 1) return false;
+    try {
+      this.socket.send(data);
+      return !this.settled;
+    } catch {
+      this.fail(speechTransportError('无法连接到语音服务，请检查地址和网络。', 'network'));
+      return false;
+    }
   }
   protected sendAudio(data: Buffer | string, pcm: Buffer, rate = 16000) {
-    if (!this.send(data)) return;
     const duration = pcm.length / (rate * 2) * 1000;
+    if (this.socket.readyState !== 1) return;
+    if (this.socket.sendTracked) return this.socket.sendTracked(data, () => this.acceptAudio(duration));
+    if (this.send(data)) this.acceptAudio(duration);
+  }
+  private acceptAudio(duration: number) {
     this.sentAudioMs += duration;
     if (!this.usage?.transfer || !duration) return;
     const minute = Math.floor(Date.now() / 60000) * 60000;
@@ -201,7 +208,15 @@ abstract class SocketStream implements RemoteStream {
     this.pending = Buffer.alloc(0);
   }
   abort() {
-    this.fail(Error('语音识别已取消。'));
+    if (this.settled) return;
+    const error = Error('语音识别已取消。');
+    const pending = this.usage && this.socket.cancelPending?.();
+    if (!pending) return this.fail(error);
+    this.settled = true;
+    void pending.then(() => {
+      this.release();
+      this.reject(error);
+    });
   }
 }
 
@@ -216,8 +231,8 @@ class OpenAiStream extends SocketStream {
   private readonly completed = new Map<string, string | null>();
   private completedBytes = 0;
   private readonly configurationTimer: NodeJS.Timeout;
-  constructor(private access: SpeechServerAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
-    super(access.url, { authorization: 'Bearer ' + access.token }, partial, 4800, signal, undefined, usage);
+  constructor(private access: StreamAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
+    super(access, partial, 4800, signal, usage);
     this.configurationTimer = setTimeout(() => this.fail(speechTransportError('无法连接到语音服务，请检查地址和网络。', 'timeout')), 10000);
     void this.result.finally(() => {
       clearTimeout(this.configurationTimer);
@@ -326,9 +341,9 @@ class FunAsrStream extends SocketStream {
   private online = '';
   private finalText?: string;
   private idle?: NodeJS.Timeout;
-  constructor(access: SpeechServerAccess, partial: Partial, signal: AbortSignal) {
+  constructor(access: StreamAccess, partial: Partial, signal: AbortSignal) {
     // 60 ms per send, as in FunASR's reference client for chunk_size [5, 10, 5].
-    super(access.url, access.token ? { authorization: 'Bearer ' + access.token } : {}, partial, 1920, signal, 'binary');
+    super(access, partial, 1920, signal);
     void this.result.finally(() => clearTimeout(this.idle)).catch(() => {});
   }
   protected start() {
@@ -379,8 +394,8 @@ class DashScopeStream extends SocketStream {
   private readonly task = randomUUID().replaceAll('-', '');
   private committed = '';
   private current = '';
-  constructor(private access: SpeechServerAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
-    super(access.url, { authorization: 'bearer ' + access.token }, partial, 3200, signal, undefined, usage);
+  constructor(private access: StreamAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
+    super(access, partial, 3200, signal, usage);
   }
   protected start() {
     this.send(JSON.stringify({
@@ -420,14 +435,8 @@ class DashScopeStream extends SocketStream {
 /** Volcengine big-model streaming recognition: 4-byte header, big-endian sizes, gzip payloads. */
 class VolcengineStream extends SocketStream {
   private text = '';
-  constructor(access: SpeechServerAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
-    const requestId = randomUUID();
-    super(access.url, {
-      'X-Api-Key': access.token,
-      'X-Api-Resource-Id': access.model ?? 'volc.seedasr.sauc.duration',
-      'X-Api-Request-Id': requestId,
-      'X-Api-Connect-Id': requestId,
-    }, partial, 6400, signal, undefined, usage);
+  constructor(access: StreamAccess, partial: Partial, signal: AbortSignal, usage?: Usage) {
+    super(access, partial, 6400, signal, usage);
   }
   private frame(type: number, flags: number, serialization: number, payload: Buffer) {
     const body = gzipSync(payload);
@@ -476,7 +485,7 @@ class VolcengineStream extends SocketStream {
   }
 }
 
-export function openRemoteStream(access: SpeechServerAccess, partial: Partial, signal: AbortSignal, usage?: Usage): RemoteStream {
+export function openRemoteStream(access: StreamAccess, partial: Partial, signal: AbortSignal, usage?: Usage): RemoteStream {
   if (access.protocol === 'openai') return new OpenAiStream(access, partial, signal, usage);
   if (access.protocol === 'funasr') return new FunAsrStream(access, partial, signal);
   if (access.protocol === 'dashscope') return new DashScopeStream(access, partial, signal, usage);
@@ -485,10 +494,10 @@ export function openRemoteStream(access: SpeechServerAccess, partial: Partial, s
 }
 
 /** A sentence of silence proves the endpoint, protocol and credentials without content. */
-export async function verifyRemoteSpeech(access: SpeechServerAccess, signal: AbortSignal) {
+export async function verifyRemoteSpeech(access: StreamAccess, signal: AbortSignal, fetcher?: typeof fetch) {
   const silence = new Float32Array(8000);
   if (access.protocol === 'sentence')
-    return void await transcribeSentence({ url: access.url, token: access.token, model: access.model }, silence, signal);
+    return void await transcribeSentence(access, silence, signal, fetcher);
   // An idle FunASR server may not answer silence at all; the handshake shows it is reachable.
   if (access.protocol === 'funasr') return verifyRemoteSpeechHandshake(access, signal);
   const stream = openRemoteStream(access, () => {}, signal);
@@ -503,13 +512,11 @@ export async function verifyRemoteSpeech(access: SpeechServerAccess, signal: Abo
 }
 
 /** Checks WebSocket reachability and its token without sending audio or creating a task. */
-export function verifyRemoteSpeechHandshake(access: Pick<SpeechServerAccess, 'url' | 'token'>, signal: AbortSignal) {
+export function verifyRemoteSpeechHandshake(access: Pick<StreamAccess, 'url' | 'token' | 'connect'>, signal: AbortSignal) {
   signal.throwIfAborted();
   return new Promise<void>((resolve, reject) => {
-    const socket = new WebSocket(access.url, 'binary', {
-      headers: access.token ? { authorization: 'Bearer ' + access.token } : {},
-      handshakeTimeout: 10000, followRedirects: false,
-    });
+    const socket = (access.connect ?? nodeSpeechSocket)(access.url,
+      access.token ? { authorization: 'Bearer ' + access.token } : {}, 'binary');
     let settled = false;
     const abort = () => settle(Error('语音识别已取消。'));
     const settle = (error?: Error) => {

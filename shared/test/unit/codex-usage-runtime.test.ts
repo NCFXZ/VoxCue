@@ -107,6 +107,7 @@ it('只有官方账户RPC、独立home和keyring，无环境令牌或任意服�
   vi.stubEnv('CODEX_HOME', 'synthetic-other-app');
   const launch = vi.fn((_command: any, args: any, options: any) => {
     expect(args).toContain('cli_auth_credentials_store="keyring"');
+    expect(args).toContain('features.respect_system_proxy=true');
     expect(options.env.CODEX_HOME).toBe(directory);
     expect(options.env.OPENAI_API_KEY).toBeUndefined();
     expect(options.env.RUST_LOG).toBe('codex_keyring_store=trace,codex_login::auth::storage=warn');
@@ -147,7 +148,7 @@ it('只有官方账户RPC、独立home和keyring，无环境令牌或任意服�
   expect(child.kill).toHaveBeenCalled();
 });
 
-async function credentialFixture(signedIn: boolean) {
+async function credentialFixture(signedIn: boolean, resolveProxy?: (url: string) => Promise<string>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-usage-runtime-'));
   roots.push(directory);
   const child = Object.assign(new EventEmitter(), {
@@ -180,7 +181,7 @@ async function credentialFixture(signedIn: boolean) {
       _signal: AbortSignal,
     ): Promise<'signed-in' | 'empty'> => (signedIn ? 'signed-in' : 'empty'),
   );
-  const runtime = new CodexUsageRuntime(directory, launch as any, 'synthetic', status);
+  const runtime = new CodexUsageRuntime(directory, launch as any, 'synthetic', status, resolveProxy);
   const respond = (id: number, result: unknown) =>
     child.stdout.write(JSON.stringify({ id, result }) + '\n');
   return {
@@ -196,6 +197,62 @@ async function credentialFixture(signedIn: boolean) {
   };
 }
 
+it.each([
+  ['PROXY 127.0.0.1:7890', 'PROXY 127.0.0.1:7890', 'http://127.0.0.1:7890'],
+  ['DIRECT', 'DIRECT', undefined],
+  ['DIRECT', 'PROXY proxy.example:8080', undefined],
+])('Codex proxy fallback respects %s and %s', async (auth, usage, expected) => {
+  vi.stubEnv('HTTPS_PROXY', 'http://other.example');
+  vi.stubEnv('NO_PROXY', '*');
+  const f = await credentialFixture(true, async url => url.includes('auth.openai.com') ? auth : usage);
+  try {
+    await f.runtime.limits();
+    const env = f.status.mock.calls[0][1].env;
+    expect(env.HTTPS_PROXY).toBe(expected);
+    expect(env.NO_PROXY).toBeUndefined();
+  } finally { await f.runtime.stop(); }
+});
+it('rotates an idle Codex runtime only when the system routes change', async () => {
+  let route = 'PROXY 127.0.0.1:7890';
+  const f = await credentialFixture(true, async () => route);
+  const next = await credentialFixture(true);
+  try {
+    await f.runtime.limits();
+    await f.runtime.limits();
+    expect(f.launch).toHaveBeenCalledOnce();
+    expect(f.child.kill).not.toHaveBeenCalled();
+    route = 'DIRECT';
+    f.launch.mockReturnValueOnce(next.child);
+    await f.runtime.limits();
+    expect(f.launch).toHaveBeenCalledTimes(2);
+    expect(f.child.kill).toHaveBeenCalledOnce();
+    expect(f.status.mock.calls[1][1].env.HTTPS_PROXY).toBeUndefined();
+    expect(next.requests.at(-1)?.method).toBe('account/rateLimits/read');
+  } finally { await f.runtime.stop(); }
+});
+it('does not pin a uniform proxy across distinct authorization and token routes', async () => {
+  const f = await credentialFixture(true, async url => url.includes('/authorize') ? 'DIRECT' : 'PROXY 127.0.0.1:7890');
+  try {
+    await f.runtime.limits();
+    expect(f.status.mock.calls[0][1].env.HTTPS_PROXY).toBeUndefined();
+  } finally { await f.runtime.stop(); }
+});
+it('recovers a transient route failure before reusing an idle child without resending the RPC', async () => {
+  const resolve = vi.fn(async () => 'PROXY 127.0.0.1:7890');
+  const f = await credentialFixture(true, resolve);
+  try {
+    await f.runtime.limits();
+    resolve.mockRejectedValueOnce(Error('network change'));
+    await f.runtime.limits();
+    expect(f.launch).toHaveBeenCalledOnce();
+    expect(f.requests.filter(r => r.method === 'account/rateLimits/read')).toHaveLength(2);
+  } finally { await f.runtime.stop(); }
+});
+it('does not fall through to direct access on proxy discovery failure', async () => {
+  const f = await credentialFixture(true, async () => { throw Error('unavailable'); });
+  await expect(f.runtime.limits()).rejects.toThrow('暂不可用');
+  expect(f.launch).not.toHaveBeenCalled();
+});
 it.each([
   'startup stderr',
   'RPC',
@@ -467,6 +524,10 @@ it.each([
     const results = Promise.allSettled([request, f.runtime.account()]);
     await hanging;
     await vi.advanceTimersByTimeAsync(15000);
+    if (method !== 'account/rateLimits/read') {
+      expect(f.child.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15000);
+    }
     const [first, queued] = await results;
     if (method === 'account/rateLimits/read') {
       expect(first).toMatchObject({ status: 'rejected', reason: expect.any(Error) });
@@ -496,4 +557,20 @@ it.each([
     vi.useRealTimers();
     await f.runtime.stop();
   }
+});
+
+it('accepts a slow renewal after a successful native keychain check without a second prompt', async () => {
+  const f = await credentialFixture(true);
+  const pending = Promise.withResolvers<number>();
+  f.onRequest(({ id, method }) => method === 'account/read' ? pending.resolve(id) : f.respond(id, {}));
+  vi.useFakeTimers();
+  try {
+    const read = f.runtime.account();
+    const id = await pending.promise;
+    await vi.advanceTimersByTimeAsync(16000);
+    f.respond(id, { account: { type: 'chatgpt', email: 'synthetic@example.test', planType: 'plus' } });
+    await expect(read).resolves.toMatchObject({ planType: 'plus' });
+    expect(f.status).toHaveBeenCalledOnce();
+    expect(f.child.kill).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); await f.runtime.stop(); }
 });

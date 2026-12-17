@@ -126,6 +126,7 @@ for (const name of [
   'app/resources/native/VoxCue.Screenshot.exe',
   'app/resources/native/VoxCue.WindowMotion.exe',
   'app/resources/native/VoxCue.ApiKeyPrompt.exe',
+  'app/resources/native/VoxCue.InstallerCache.exe',
   'app/resources/voxcue-components.json',
 ])
   assert.ok(entries.has(name), name);

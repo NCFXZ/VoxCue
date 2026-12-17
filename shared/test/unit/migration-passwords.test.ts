@@ -98,8 +98,10 @@ function accounts(supportsVerification = false) {
     vault: cloud,
     fetcher,
     migrationPasswords: records.passwords,
-    forgetMigrationPasswordForEmail: async (email) => {
-      if (email === bob.email) await records.passwords.forget(bob.id);
+    forgetMigrationPasswordForEmail: async (email, rejected) => {
+      if (email !== bob.email) return;
+      if (rejected) await records.passwords.forgetIfRejected(bob, rejected, origin);
+      else await records.passwords.forget(bob.id);
     },
   });
   async function entry(user: typeof alice) {
@@ -127,6 +129,30 @@ function accounts(supportsVerification = false) {
   };
 }
 
+it('retires only the rejected old migration password after an ordinary login failure', async () => {
+  const f = accounts();
+  await f.entry(bob);
+  await f.account.call({ action: 'logout' });
+  f.serverPasswords.set(bob.email, 'new-server-password');
+  const login = (password: string) => f.account.call({ action: 'login', email: bob.email, password });
+  expect((await login('mistyped-password')).ok).toBe(false);
+  await f.passwords.verify(bob, password, origin, signal());
+  expect((await login(password)).ok).toBe(false);
+  await expect(f.passwords.verify(bob, password, origin, signal())).rejects.toThrow('尚未');
+});
+it('forgets the disabled account on a status check without revoking other owners', async () => {
+  const f = accounts();
+  await f.entry(bob);
+  await f.passwords.remember(alice, 'synthetic-A-password', origin);
+  const account = new CloudAccountClient({
+    origin, deviceLabel: 'test', migrationPasswords: f.passwords,
+    vault: { read: async () => f.current(), clear: async () => {}, write: async () => {} },
+    fetcher: async () => json({ error: { code: 'account_disabled' } }, 403),
+  });
+  expect((await account.call({ action: 'status' })).state.user).toBeNull();
+  expect(f.files.has(alice.id)).toBe(true);
+  await expect(f.passwords.verify(bob, password, origin, signal())).rejects.toThrow('尚未');
+});
 it('verifies a local source with its last online password when the connection drops, retaining the active account and never querying backup data', async () => {
   const f = accounts();
   await f.entry(bob);

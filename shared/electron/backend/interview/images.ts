@@ -86,8 +86,8 @@ export class InterviewImageStore {
       });
     }
   }
-  save(images: { id: string; preview: string; file: ChatFile }[]): Promise<InterviewImage[]> {
-    return this.store(images);
+  save(images: { id: string; preview: string; file: ChatFile }[], check?: () => void): Promise<InterviewImage[]> {
+    return this.store(images, undefined, check);
   }
   async saveImported(id: string, preview: string, bytes: Uint8Array) {
     const created: string[] = [];
@@ -103,6 +103,7 @@ export class InterviewImageStore {
   private store(
     images: { id: string; preview: string; file: ChatFile }[],
     added?: string[],
+    check?: () => void,
   ): Promise<InterviewImage[]> {
     return this.serial(async () => {
       if (
@@ -153,6 +154,7 @@ export class InterviewImageStore {
             created.push(previewFile);
           }
         }
+        check?.();
         added?.push(...created);
         return images.map(({ id, preview }) => ({ id, preview }));
       } catch (error) {
@@ -240,7 +242,9 @@ export class InterviewImageStore {
       if (failure) throw failure;
     });
   }
-  async checkOrRemoveMoved(id: string, hash: string, previewHash: string | null, remove: boolean) {
+  async checkOrRemoveMoved(
+    id: string, hash: string, previewHash: string | null, remove: boolean, checkCopy?: () => Promise<void>,
+  ) {
     await this.serial(async () => {
       const files: string[] = [];
       for (const [preview, expected] of [[false, hash], [true, previewHash]] as const) {
@@ -255,7 +259,8 @@ export class InterviewImageStore {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
       }
-      if (remove) {
+      if (remove && files.length) {
+        await checkCopy?.();
         this.syncDigests.delete(id);
         for (const file of files) await unlink(file);
       }

@@ -17,6 +17,7 @@ import { aiErrorCategory } from '../contracts/telemetryAi';
 
 interface Dependencies {
   chat: AIChatService;
+  destination?(): string;
   requireMain(event: Electron.IpcMainInvokeEvent): void;
   requireLinkWindow(event: Electron.IpcMainInvokeEvent): void;
   isDemo(): boolean;
@@ -54,9 +55,11 @@ export function registerChatIpc(dependencies: Dependencies) {
     if (dependencies.isDemo()) return { ok: true, models: [] };
     try {
       const signal = catalogRequests.signal;
+      const destination = dependencies.destination?.();
       const models = await chat.models(force, signal);
       signal.throwIfAborted();
-      return { ok: true, models };
+      if (destination !== dependencies.destination?.()) throw Error('账户已变更，请重新刷新模型列表。');
+      return { ok: true, models, destination };
     } catch (error) {
       return { ok: false, error: publicFailure(error) };
     }
@@ -101,12 +104,14 @@ export function registerChatIpc(dependencies: Dependencies) {
       resettingUsage = false;
     }
   });
-  handleDesktop('chat:send', async (event, request: unknown): Promise<ChatResult> => {
+  handleDesktop('chat:send', async (event, request: unknown, destination?: unknown, ...extra): Promise<ChatResult> => {
     requireMain(event);
     if (dependencies.isDemo())
       return { ok: false, error: { message: '请先登录模型服务后调用真实模型。' } };
     let validated: ChatRequest;
     try {
+      if (extra.length || destination !== dependencies.destination?.())
+        throw Error('账户已变更，请重新刷新模型列表。');
       validated = validateRequest(request);
     } catch (error) {
       return { ok: false, error: publicFailure(error) };

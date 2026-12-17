@@ -6,7 +6,8 @@ import type { Answer, Transcript } from '../services/contracts';
 import { mockAI, createMockSpeech } from '../services/mock';
 import { useHistory } from './history';
 import type { InterviewRecord } from '../services/history';
-import { startInterviewDraft } from '../services/interviewDraft';
+import { stageHistoryImageIds } from '../services/historyImageRemoval';
+import { interruptedAnswer, startInterviewDraft } from '../services/interviewDraft';
 import type {
   SpeechOptions,
   SpeechStatus,
@@ -20,6 +21,7 @@ import {
   AutomaticQuestionGate,
   QuestionBuffer,
   interviewAnswer,
+  WithdrawnAnswer,
   isAutomaticQuestionFiller,
 } from '../services/speech';
 import type { ChatModel, ReasoningEffort } from '../../electron/contracts/chat';
@@ -48,7 +50,8 @@ interface InterviewState {
   hadRecording: boolean;
   setRecording(enabled: boolean): Promise<void>;
   knowledgeBaseName?: string;
-  initialize(configuration: InterviewConfiguration, inputState?: InterviewInputState): void;
+  destination?: string;
+  initialize(configuration: InterviewConfiguration, inputState?: InterviewInputState, destination?: string): void;
   pendingQuestion: string;
   draftQuestion: string;
   inputDraft: string | null;
@@ -143,9 +146,24 @@ const questions = new QuestionBuffer();
 // A manual retry can reuse the archived array after ask has consumed this one-shot association.
 const automaticSubmissions = new WeakMap<string[], string | null>();
 const answerScreenshots = new Map<string, string[]>();
+// A live preview can precede the main process committing its original.
+const unarchivedPreviews = new WeakSet<NonNullable<Answer['images']>>();
+function titleBinding({ aiEnabled, destination, modelId }: InterviewState) {
+  return aiEnabled && destination && modelId ? { titleDestination: destination, titleModelId: modelId } : {};
+}
+function archivedAnswer(answer: Answer, destination?: string): Answer {
+  if (answer.status === 'streaming' && destination === 'gemini')
+    answer = { ...answer, content: '', reasoningSummary: undefined, activity: undefined };
+  if (!answer.images?.length) return answer;
+  return { ...answer, images: unarchivedPreviews.has(answer.images)
+    ? undefined : answer.images.map(({ id }) => ({ id })) };
+}
 const pendingScreenshotRemovals = new Set<string>();
 let screenshotEpoch = 0;
 const submittedInterim = new Set<string>();
+function retireInterim(rows: Transcript[]) {
+  for (const row of rows) if (!row.final) submittedInterim.add(row.id);
+}
 const transcriptPositions = new Map<string, number>();
 function transcriptPosition(id: string) {
   let position = transcriptPositions.get(id);
@@ -224,7 +242,7 @@ async function changeInput(value: InterviewInputState, action: 'mode' | 'microph
       questions.clear();
       // Retired interim fragments remain in the record but cannot be reused
       // when switching back to their previous question source.
-      for (const row of current.transcripts) if (!row.final) submittedInterim.add(row.id);
+      retireInterim(current.transcripts);
     }
     if (value.microphoneMuted)
       for (const row of current.transcripts)
@@ -286,10 +304,11 @@ export const useInterview = create<InterviewState>((set, get) => ({
       if (get().sessionId === sessionId) set({ recordingBusy: false });
     }
   },
-  initialize(configuration, inputState) {
+  initialize(configuration, inputState, destination) {
     if (get().configurationLocked) return;
     set({
       ...structuredClone(configuration),
+      destination,
       inputMode: inputState?.inputMode ?? configuration.inputMode ?? 'remote',
       microphoneMuted:
         inputState?.microphoneMuted ?? !configuration.options.sources.includes('microphone'),
@@ -386,6 +405,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }
   },
   async submitTranscript(editedQuestion, includeScreenshots = false, automatic = false) {
+    if (finishingSession || get().status === 'ended') return;
     try {
       const screenshotIds = includeScreenshots || automatic
         ? get().screenshots
@@ -456,7 +476,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
   speechSwitchError: null,
   updatingModel: false,
   async updateModel(modelId, effort, models) {
-    if (get().updatingModel || get().status === 'ended') return false;
+    if (finishingSession || get().updatingModel || get().status === 'ended') return false;
     const session = get().sessionId;
     set({ updatingModel: true });
     try {
@@ -502,6 +522,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }
   },
   async reconnectAudio(options) {
+    if (finishingSession) return false;
     const replacingLoad = get().speech.state === 'loading' && get().options.speechModel === 'qwen' &&
       options?.speechModel === 'paraformer' && sameAudioCapture(get().options, options);
     if (
@@ -546,8 +567,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }
     automaticQuestion.reset();
     automaticQuestionReady = false;
+    retireInterim(get().transcripts);
     set({
       reconnecting: true,
+      draftQuestion: get().pendingQuestion,
       speechSwitchError: null,
       status: 'paused',
       speechError: null,
@@ -561,6 +584,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
       if (result.state !== 'running')
         throw Error(result.error ?? '音频连接失败，请检查设备后重试。');
       questions.clear();
+      // The previous recognizer can emit its last partial while stopping.
+      retireInterim(get().transcripts);
       set({
         speech: result,
         status: 'running',
@@ -627,6 +652,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
   screenshots: [],
   capturingScreenshot: false,
   async captureScreenshot() {
+    if (finishingSession || get().status === 'ended') return;
     if (get().capturingScreenshot || get().generating || get().screenshots.length >= 5) return;
     const epoch = screenshotEpoch;
     set({ capturingScreenshot: true, error: null });
@@ -694,6 +720,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     const record: InterviewRecord = {
       id: state.sessionId,
       title: state.knowledgeBaseName ? `「${state.knowledgeBaseName}」面试记录` : '面试记录',
+      ...titleBinding(state),
       ...(state.knowledgeBaseName ? { knowledgeBaseName: state.knowledgeBaseName } : {}),
       startedAt: state.startedAt,
       endedAt: state.endedAt ?? Date.now(),
@@ -701,16 +728,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       ...(state.transcriptTailIncomplete ? { transcriptTailIncomplete: true } : {}),
       ...(state.recordingError ? { recordingError: state.recordingError } : {}),
       transcripts: structuredClone(state.transcripts),
-      answers: structuredClone(
-        state.answers.map((answer) =>
-          answer.images?.length
-            ? {
-                ...answer,
-                images: answer.images.map(({ id }) => ({ id })),
-              }
-            : answer,
-        ),
-      ),
+      answers: structuredClone(state.answers.map(answer => interruptedAnswer(archivedAnswer(answer, state.destination)))),
       mock: state.mode === 'mock',
     };
     const draft = durableDraft;
@@ -841,6 +859,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
           return;
         }
         if (event.type === 'status') {
+          if (event.status.state === 'error') {
+            retireInterim(get().transcripts);
+            set({ draftQuestion: get().pendingQuestion });
+          }
           const restartingRecording = event.status.state === 'running' && get().speech.state !== 'running' && get().recordingWanted;
           if (event.status.state !== 'running') {
             automaticQuestion.reset();
@@ -900,6 +922,8 @@ export const useInterview = create<InterviewState>((set, get) => ({
           const position = transcriptPosition(segment.id);
           const row = {
             ...segment,
+            inputMode: existing?.inputMode ?? get().inputMode,
+            speechModel: segment.speechModel ?? existing?.speechModel ?? get().options.speechModel ?? 'paraformer',
             time: new Date(segment.startMs).toLocaleTimeString('zh-CN', { hour12: false }),
           };
           set((s) => ({
@@ -1072,12 +1096,12 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }
     const policy = { ...options };
     const promise = (async () => {
+      finishingSession = sessionId;
       get().clearScreenshots();
       ++startAttempt;
       stop();
       get().stopAnswer();
       if (get().mode === 'local') {
-        finishingSession = sessionId;
         set({
           status: 'paused',
           generating: false,
@@ -1186,9 +1210,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     const automaticTranscriptId = automaticSubmissions.get(sourceTranscriptIds);
     automaticSubmissions.delete(sourceTranscriptIds);
     if (get().updatingModel || (!question.trim() && !screenshotIds.length)) return;
-    if (get().status === 'ended') {
-      get().reset();
-    }
+    if (finishingSession || get().status === 'ended') return;
     if (!get().sessionId)
       set({ sessionId: crypto.randomUUID(), startedAt: Date.now(), endedAt: null });
     const screenshotMode = screenshotIds.length ? (question.trim() ? 'attach' : 'only') : undefined;
@@ -1207,6 +1229,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     const sentImages = get()
       .screenshots.filter((shot) => screenshotIds.includes(shot.id))
       .map((shot) => ({ ...shot }));
+    if (sentImages.length) unarchivedPreviews.add(sentImages);
     if (screenshotIds.length) answerScreenshots.set(answerId, screenshotIds);
     set((state) => ({
       answers: [
@@ -1228,6 +1251,16 @@ export const useInterview = create<InterviewState>((set, get) => ({
       generating: true,
       error: null,
     }));
+    // Persist the question before the first answer chunk arrives.
+    const rows = get().answers;
+    const position = rows.length - 1;
+    const saveAnswer = () => {
+      const row = get().answers[position];
+      if (get().sessionId === answerSession && row?.id === answerId)
+        void durableDraft?.put(position, { answer: archivedAnswer(row) });
+    };
+    saveAnswer();
+    let nextDraftAt = 0, delayedDraft: ReturnType<typeof setTimeout> | undefined;
     try {
       if (screenshotMode && !get().aiEnabled) throw Error('截图回答需要先连接模型服务。');
       if (get().aiEnabled) {
@@ -1237,6 +1270,9 @@ export const useInterview = create<InterviewState>((set, get) => ({
             op: 'archive',
             ids: screenshotIds,
           });
+          // A stopped request may already have files on disk. Main checks all
+          // durable references before removing them, including successful retries.
+          if (saved.ok && controller.signal.aborted) stageHistoryImageIds(localStorage, screenshotIds);
           controller.signal.throwIfAborted();
           if (!saved.ok) throw Error(saved.error.message);
           if (
@@ -1258,12 +1294,22 @@ export const useInterview = create<InterviewState>((set, get) => ({
           get().modelId,
           get().effort,
           (text, final) => {
-            if (!controller.signal.aborted)
-              set((state) => ({
-                answers: state.answers.map((a) =>
-                  a.id === answerId ? { ...a, content: final ? text : a.content + text } : a,
-                ),
-              }));
+            if (controller.signal.aborted) return;
+            set((state) => ({
+              answers: state.answers.map((a) =>
+                a.id === answerId ? { ...a, content: final ? text : a.content + text } : a,
+              ),
+            }));
+            // Gemini can withdraw the entire answer during terminal review.
+            if (!durableDraft || get().destination === 'gemini' || delayedDraft) return;
+            const checkpoint = () => {
+              delayedDraft = undefined;
+              nextDraftAt = Date.now() + 500;
+              if (!controller.signal.aborted) saveAnswer();
+            };
+            const delay = nextDraftAt - Date.now();
+            if (delay > 0) delayedDraft = setTimeout(checkpoint, delay);
+            else checkpoint();
           },
           controller.signal,
           (reasoningSummary) => {
@@ -1367,18 +1413,18 @@ export const useInterview = create<InterviewState>((set, get) => ({
         ...(answerController === controller && message ? { error: message } : {}),
         answers: state.answers.map((a) =>
           a.id === answerId
-            ? { ...a, status: stopped ? ('stopped' as const) : ('failed' as const), error: message }
+            ? {
+                ...a,
+                ...(error instanceof WithdrawnAnswer ? { content: '', reasoningSummary: undefined, activity: undefined } : {}),
+                status: stopped ? ('stopped' as const) : ('failed' as const), error: message,
+              }
             : a,
         ),
       }));
     } finally {
+      clearTimeout(delayedDraft);
       if (restoreScreenshots) controller.signal.removeEventListener('abort', restoreScreenshots);
-      if (get().sessionId === answerSession) {
-        const index = get().answers.findIndex(answer => answer.id === answerId);
-        const answer = get().answers[index];
-        if (answer && answer.status !== 'streaming')
-          void durableDraft?.put(index, { answer: { ...answer, images: answer.images?.map(({ id }) => ({ id })) } });
-      }
+      saveAnswer();
       if (answerController === controller) {
         answerController = undefined;
         set({ generating: false });
@@ -1418,6 +1464,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     }));
   },
   async retryAnswer(id) {
+    if (finishingSession || get().status === 'ended') return;
     const answer = get().answers.find((a) => a.id === id);
     if (!answer || get().generating || !['failed', 'stopped'].includes(answer.status ?? '')) return;
     const screenshotIds = answerScreenshots.get(answer.id) ?? [];
@@ -1453,6 +1500,7 @@ const stopInterviewCheckpoint = useInterview.subscribe((state, previous) => {
     if (state.mode === 'local' && state.sessionId && state.startedAt !== null) {
       const sessionId = state.sessionId;
       durableDraft = startInterviewDraft({
+        ...titleBinding(state),
         id: sessionId, startedAt: state.startedAt, knowledgeBaseName: state.knowledgeBaseName,
         title: state.knowledgeBaseName ? `「${state.knowledgeBaseName}」面试记录` : '面试记录',
       }, () => {

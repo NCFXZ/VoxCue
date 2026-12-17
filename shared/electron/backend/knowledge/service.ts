@@ -26,9 +26,10 @@ import {
 } from './types';
 import { GroundingIndex, cleanGroundingQuery, isGroundingFollowUp, selectHistory, unitVector, type GroundQuery, type GroundRow } from './grounding';
 import { knowledgeItemId, parseText, searchUnits, sha } from './chunks';
-import { eraseLibrary, recoverLibraryErasure, indexText, tableExists, type Catalog } from './eraseLibrary';
+import { eraseLibrary, recoverLibraryErasure, retireWithdrawnHistory, indexText, tableExists, type Catalog, type ErasureScope } from './eraseLibrary';
+import { libraryDirectory, ownerOf } from './libraryLayout';
 import { finishIndexUpgrade, legacyDocumentIds, legacyTable, supportedIndexVersion } from './indexUpgrade';
-import { clearBatchMarker, recoverIndexBatch, reserveBatch, reservedRevision, reservedTable, type BatchReservation } from './indexBatch';
+import { clearBatchMarker, recoverIndexBatch, reserveBatch, reservedRevision, reservedTable, rollbackMerges, type BatchReservation } from './indexBatch';
 interface Revision {
   baseId?: string;
   items: KnowledgeItem[];
@@ -116,7 +117,7 @@ export class KnowledgeService implements KnowledgePort {
   private connection?: lance.Connection;
   private stage?: IndexStage;
   private table?: lance.Table;
-  private catalog: Catalog = { schemaVersion: 1, modelVersion: MODEL_REVISION, documents: {} };
+  private catalog: Catalog = { schemaVersion: 1, modelVersion: MODEL_REVISION, documents: {}, historyChecked: true };
   private initialized?: Promise<void>;
   private cleanupPending = false;
   private tail: Promise<unknown> = Promise.resolve();
@@ -313,16 +314,25 @@ export class KnowledgeService implements KnowledgePort {
   private async discardStage(stage = this.stage) {
     if (!stage) return;
     stage.revoked = true;
-    stage.table?.close();
-    stage.table = undefined;
-    // Even a failed native create may have allocated the reserved directory.
-    const name = stage.reservation?.createsTable ? reservedTable(stage.reservation) : stage.tableName;
-    if (name && name !== this.catalog.tableName && await tableExists(this.directory, name))
-      await this.connection!.dropTable(name);
-    for (const name of stage.revisions)
-      await rm(path.join(this.directory, 'revisions', name), { force: true });
-    if (stage.reservation) await clearBatchMarker(this.directory);
     if (this.stage === stage) this.stage = undefined;
+    try {
+      try {
+        if (stage.table && stage.reservation?.source) await rollbackMerges(stage.table, stage.reservation);
+      } finally { stage.table?.close(); }
+      // Even a failed native create may have allocated the reserved directory.
+      const name = stage.reservation?.createsTable ? reservedTable(stage.reservation) : stage.tableName;
+      if (name && name !== this.catalog.tableName && await tableExists(this.directory, name))
+        await this.connection!.dropTable(name);
+      for (const name of stage.revisions)
+        await rm(path.join(this.directory, 'revisions', name), { force: true });
+      if (stage.reservation) await clearBatchMarker(this.directory);
+    } catch (error) {
+      // Retry from the durable reservation, never from a closed table handle.
+      this.table?.close();
+      this.connection?.close();
+      this.table = this.connection = this.initialized = undefined;
+      throw error;
+    }
   }
   beginIndexBatch(id: string, baseId: string, documentIds: string[], signal: AbortSignal) {
     return this.enqueue(signal, async () => {
@@ -333,7 +343,7 @@ export class KnowledgeService implements KnowledgePort {
         throw new KnowledgeError('invalid_request', '无效的知识库导入批次。');
       await this.discardStage();
       const stage = indexStage(id, baseId, documentIds);
-      stage.reservation = await reserveBatch(this.directory, baseId, documentIds, !this.catalog.tableName);
+      stage.reservation = await reserveBatch(this.directory, baseId, documentIds, this.catalog, this.connection!);
       this.stage = stage;
     });
   }
@@ -436,6 +446,7 @@ export class KnowledgeService implements KnowledgePort {
         const document = await this.stageDocument(input, stage, signal);
         if (!input.batchId) {
           await this.publishStage(stage, signal);
+          if (stage.reservation) await clearBatchMarker(this.directory);
         } else if (stage.entries.size < stage.members.size && !signal.aborted) {
           this.progress({
             documentId: document.documentId, phase: 'waiting-to-write',
@@ -530,7 +541,8 @@ export class KnowledgeService implements KnowledgePort {
     }
     signal.throwIfAborted();
     if (!input.batchId) publish('indexing', 0, rows.length);
-    const revision = stage.reservation ? reservedRevision(stage.reservation, input.documentId) : `rev-${randomUUID()}.json`;
+    stage.reservation ??= await reserveBatch(this.directory, input.baseId, [input.documentId], this.catalog, this.connection!);
+    const revision = reservedRevision(stage.reservation, input.documentId);
     const handle = await open(path.join(this.directory, 'revisions', revision), 'wx');
     stage.revisions.add(revision);
     try {
@@ -562,7 +574,7 @@ export class KnowledgeService implements KnowledgePort {
       await this.writable(stage.table);
     }
     if (!stage.table) {
-      const name = stage.reservation ? reservedTable(stage.reservation) : `chunks_${randomUUID().replaceAll('-', '')}`;
+      const name = reservedTable(stage.reservation);
       stage.tableName = name;
       stage.table = await this.connection!.createTable(name, rows);
     } else {
@@ -592,64 +604,53 @@ export class KnowledgeService implements KnowledgePort {
       return null;
     });
   }
-  removeDocument(id: string, signal: AbortSignal) {
+  removeDocument(id: string, signal: AbortSignal, progressed?: () => void) {
     return this.enqueue(signal, async () => {
       this.requireCleanIndex();
-      if (!validId(id)) throw new KnowledgeError('invalid_request', '无效文档 ID。');
+      if (!validId(id) || this.snapshotReader) throw new KnowledgeError('invalid_request', '无效文档 ID。');
       await this.discardStage();
-      if (!this.catalog.documents[id]) return null;
-      const documents = { ...this.catalog.documents };
-      delete documents[id];
-      try {
-        await this.writable();
-        await this.table!.delete(`documentId = '${id}'`);
-        await indexText(this.table!);
-        await this.commit(
-          {
-            ...this.catalog,
-            documents,
-            blocked: (this.catalog.blocked ?? []).filter((blocked) => blocked !== id),
-            tableVersion: await this.table!.version(),
-          },
-          signal,
-        );
-        await this.table!.checkout(this.catalog.tableVersion!);
-        return null;
-      } catch (error) {
-        await this.table?.checkout(this.catalog.tableVersion!);
-        throw error;
-      }
-    });
+      const baseId = this.catalog.documents[id]?.document.baseId ??
+        (this.historyPending ? await ownerOf(this.directory) : undefined);
+      if (baseId) await this.erase({ baseId, documentId: id }, signal, progressed);
+      await this.initialize(progressed);
+      return null;
+    }, progressed);
   }
   removeBase(baseId: string, signal: AbortSignal, progressed?: () => void, deleting?: (event: OldIndexDeletion) => void): Promise<null> {
     return this.enqueue(signal, async () => {
       if (!validId(baseId) || baseId === 'personal-resume' || this.snapshotReader)
         throw new KnowledgeError('invalid_request', '无效知识库 ID。');
       await this.discardStage();
-      this.table?.close();
-      this.table = undefined;
-      try {
-        if (this.needsIndexCleanup) {
-          await this.finishUpgrade(signal, progressed, deleting);
-        }
-        await eraseLibrary(this.directory, this.connection!, baseId, signal, progressed);
-      } catch (error) {
-        // An interrupted rewrite must retire its private table before opening
-        // another snapshot. The receipt also covers interruption by process exit.
-        if (signal.aborted && error === signal.reason)
-          await recoverLibraryErasure(this.directory, this.connection!, false, progressed);
-        throw error;
-      } finally {
-        this.connection?.close();
-        this.connection = undefined;
-        this.revisions.clear();
-        this.cachedBytes = 0;
-        this.failedRevisions.clear();
-        this.grounding = undefined;
-        this.initialized = undefined;
-      }
+      await this.erase({ baseId }, signal, progressed, deleting);
       return null;
     }, progressed);
+  }
+  private async erase(scope: ErasureScope, signal: AbortSignal,
+    progressed?: () => void, deleting?: (event: OldIndexDeletion) => void) {
+    this.table?.close();
+    this.table = undefined;
+    let complete = false;
+    try {
+      if (this.cleanupPending) await this.finishUpgrade(signal, progressed, deleting);
+      await eraseLibrary(this.directory, this.connection!, scope, signal, progressed);
+      complete = true;
+    } catch (error) {
+      // An interrupted rewrite must retire its private table before opening
+      // another snapshot. The receipt also covers interruption by process exit.
+      if (signal.aborted && error === signal.reason)
+        await recoverLibraryErasure(this.directory, this.connection!, false, progressed);
+      throw error;
+    } finally {
+      this.connection?.close();
+      this.connection = undefined;
+      if (!complete || !scope.documentId) {
+        this.revisions.clear();
+        this.cachedBytes = 0;
+      }
+      this.failedRevisions.clear();
+      this.grounding = undefined;
+      this.initialized = undefined;
+    }
   }
   listDocuments() {
     return this.enqueue(new AbortController().signal, async () =>
@@ -659,7 +660,11 @@ export class KnowledgeService implements KnowledgePort {
       })),
     );
   }
-  get needsIndexCleanup() { return !this.snapshotReader && !this.stage && this.cleanupPending; }
+  private get historyPending() {
+    return !!this.catalog.tableName && this.catalog.historyChecked !== true &&
+      path.basename(path.dirname(this.directory)) === libraryDirectory;
+  }
+  get needsIndexCleanup() { return !this.snapshotReader && !this.stage && (this.cleanupPending || this.historyPending); }
   private requireCleanIndex() {
     if (this.cleanupPending) throw new KnowledgeError('unavailable', '旧索引清理尚未完成，请重试。');
   }
@@ -688,7 +693,8 @@ export class KnowledgeService implements KnowledgePort {
       this.table?.close();
       this.table = undefined;
       try {
-        await this.finishUpgrade(signal, progressed, deleting);
+        if (this.cleanupPending) await this.finishUpgrade(signal, progressed, deleting);
+        if (this.historyPending) await retireWithdrawnHistory(this.directory, this.connection!, signal, progressed);
         this.cleanupPending = false;
       } finally {
         this.connection?.close();

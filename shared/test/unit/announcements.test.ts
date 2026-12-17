@@ -115,12 +115,13 @@ it('falls back to version 1 only if the new endpoint is absent', async () => {
   service.dispose();
 });
 
-it('prefetches audience-matched future announcements and retains a valid schedule when temporarily offline', async () => {
+it.each([new TypeError('Synthetic interrupted response'), Error('net::ERR_CONTENT_LENGTH_MISMATCH')])(
+  'prefetches audience-matched future announcements and retains a valid schedule when temporarily offline (%s)', async (failure) => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
   const start = '2026-11-23T00:30:00Z';
   const interrupted = new Response(new ReadableStream<Uint8Array>({
     start(controller) { controller.enqueue(new TextEncoder().encode('{"schemaVersion":2,')); },
-    pull(controller) { controller.error(new TypeError('Synthetic interrupted response')); },
+    pull(controller) { controller.error(failure); },
   }), { headers: { 'content-type': 'application/json' } });
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(response(scheduledFeed([notice({ startsAt: start, audience: 'signed-out' })])))

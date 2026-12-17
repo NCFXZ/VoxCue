@@ -201,15 +201,17 @@ describe('model server adapter', () => {
     const fetcher = vi.fn<typeof fetch>(async () => { throw TypeError('fetch failed'); });
     expect(await probeServer(access(), new AbortController().signal, fetcher)).toEqual({ reachable: false });
   });
-  it('releases the reachability response before fetching a model catalog', async () => {
-    const cancel = vi.fn();
-    const fetcher = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
-      .mockImplementationOnce(async () => {
-        expect(cancel).toHaveBeenCalledOnce();
-        return Response.json({ data: [{ id: 'one-model' }] });
-      });
+  it('reads the probe catalog only once and releases an interrupted body', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: 'one-model' }] }));
     expect(await probeServer(access(), new AbortController().signal, fetcher)).toMatchObject({ reachable: true, models: 1 });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const cancel = vi.fn();
+    const controller = new AbortController();
+    fetcher.mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
+    const pending = probeServer(access(), controller.signal, fetcher);
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(cancel).toHaveBeenCalledOnce();
   });
   it('verifies a manually named model through one synthetic completion without requiring a catalog', async () => {
@@ -273,6 +275,10 @@ describe('model server adapter', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+  it.each([401, 403, 407, 429, 502, 504])('does not mark HTTP %i as connected', async status => {
+    const fetcher = async () => new Response(null, { status });
+    expect((await probeServer(access(), new AbortController().signal, fetcher)).reachable).toBe(false);
   });
   it('checks HTTP transcription reachability without uploading a sentence', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 405 }));
@@ -516,6 +522,20 @@ describe('profile servers', () => {
     const saved = (await servers.list()).servers.find((server) => server.protocol === 'sentence')!;
     expect(await servers.speech(saved.id)).toEqual({ protocol: 'sentence', url: speechInput.url, token: 'token', name: '合成语音' });
   });
+  it('binds chat and title requests to the server address without exposing its URL', async () => {
+    const { servers, store, ports } = setup();
+    await run(servers, 'model', modelInput, '');
+    const [saved] = (await servers.list()).servers;
+    await servers.select(saved.id);
+    const original = servers.destination;
+    expect(original).not.toContain(saved.url);
+    const next = { ...modelInput, id: saved.id, url: 'https://other.example.test/v1' };
+    expect(await run(servers, 'model', next, 'synthetic-new')).toBe(true);
+    expect(servers.destination).not.toBe(original);
+    const reopened = new ProfileSelfHostedServers(store, ports);
+    await reopened.session();
+    expect(reopened.destination).toBe(servers.destination);
+  });
   it('creates a session for the selected model server only', async () => {
     const { servers } = setup();
     expect(await servers.session()).toBeNull();
@@ -580,6 +600,22 @@ describe('profile servers', () => {
     pending.resolve({ ...snapshot, selected: null });
     await cancelled;
     expect(servers.selectedId).toBe(id);
+  });
+  it('reuses discovery for the first expanded status after activation, then probes on refresh', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: 'first' }] }));
+    const { servers } = setup({
+      chat: access => createServerChatService(access, {} as UsageLedger, fetcher),
+      probe: (access, signal) => probeServer(access, signal, fetcher),
+    });
+    await run(servers, 'model', modelInput, '');
+    const [active] = (await servers.list()).servers;
+    await servers.select(active.id);
+    await servers.chat().models();
+    expect(await servers.status(active.id)).toMatchObject({ reachable: true, models: 1 });
+    expect(fetcher).toHaveBeenCalledOnce();
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 502 }));
+    expect((await servers.status(active.id)).reachable).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it('keeps an active LLM answer alive while unrelated servers are saved and removed', async () => {
     const response = Promise.withResolvers<Response>();

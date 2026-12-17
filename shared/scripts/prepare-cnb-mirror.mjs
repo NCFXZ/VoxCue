@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import workspace from './workspace.mjs';
+import { assertFormalCnbVersion, verifyMacManifest, verifyWindowsManifest } from './cnb-validation.mjs';
 
 // Preparation only. Upload the generated public workflow to the release-only
 // CNB repository; its official attachments plugin uses CNB's own CI identity.
@@ -53,10 +54,7 @@ if (components) {
   );
   for (const target of platform ? [platform] : platforms) {
     for (const candidate of releaseCandidates([release], target)) {
-      assert.ok(
-        compareVersions(candidate.version, '1.3.3') >= 0,
-        'Formal CNB installers start at 1.3.3',
-      );
+      assertFormalCnbVersion(candidate, compareVersions);
       const raw = await readPublicText(
         fetch,
         downloadUrl('github', tag, candidate.manifest),
@@ -64,6 +62,7 @@ if (components) {
         128 * 1024,
       );
       const info = yaml.load(raw);
+      if (target === 'windows-x64') verifyWindowsManifest(candidate, info);
       const file = manifestFile(info, candidate);
       assets.set(candidate.manifest, {
         name: candidate.manifest,
@@ -84,16 +83,10 @@ if (components) {
           typeof dmg.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(dmg.digest),
         'Missing public Mac DMG with a trusted digest');
         assets.set(name, { name, bytes: dmg.size, algorithm: 'sha256', digest: dmg.digest.slice('sha256:'.length) });
-        let authenticated;
-        if (workspace.platformName === 'macos') {
-          const { signedMacUpdate } = require(path.join(workspace.platformRoot, 'dist-electron/macos/electron/updates/manifest.js'));
-          const { protocol, publicKey } = require(path.join(workspace.platformRoot, 'update-public-key.json'));
-          assert.equal(protocol, 1);
-          authenticated = signedMacUpdate(info, candidate, publicKey);
-        }
+        const authenticated = await verifyMacManifest(candidate, info);
         for (const field of ['delta', 'olderDelta']) {
           const delta = macDeltaFile(info, candidate, field);
-          if (authenticated) assert.deepEqual(authenticated[field], delta, `Untrusted Mac ${field} signature`);
+          assert.deepEqual(authenticated[field], delta, `Untrusted Mac ${field} signature`);
           if (delta) assets.set(delta.url, {
             name: delta.url,
             bytes: delta.size,

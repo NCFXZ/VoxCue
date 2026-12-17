@@ -14,17 +14,17 @@
 
 - 面试明确结束、原始记录保存成功后，向主进程排队提交标题请求；浮窗不等待 AI 完成即可关闭。主窗口常驻订阅在其他页面也保存结果，标题生成不占用/取消准备聊天的请求槽。
 - 使用本场确认的账户模型，支持时使用 low；模型不可用不静默替换。任务只使用系统转录与已提交的问题，均匀采样至多 24 条、每条 600 字；不读取麦克风回答、个人资料、知识库或附件，不联网搜索。
-- 原始记录先保存默认标题，随后 pending/ready/failed 更新；失败可在详情重试。查看旧记录会为有问题且尚未生成标题的记录排队。无问题时保留“面试记录”。标题请求/结果有长度和单行校验、每记录去重、队列上限与超时；退出登录/退出应用取消任务。
+- 原始记录先保存默认标题，随后 pending/ready/failed 更新，失败可在详情重试。查看记录时仅在原服务和原模型均可确认时重新排队。旧记录缺少来源信息时保持原题，不自动向当前服务发送问题。自建服务通过配置 ID 和地址的摘要核对，无需在历史中保存地址。无问题时保留“面试记录”。标题请求/结果有长度和单行校验、每记录去重、队列上限与超时。退出登录/退出应用取消任务。
 - 晚到归档不覆盖已生成标题；删除后迟到结果不会复活记录。重新打开 pending 详情可重试未完成的任务。
 
 ## Logo
 
 用户提供的 Desktop/voxcue_logo.png 原字节复制到 public/voxcue-source.png；不修改原文件。Electron nativeImage 仅进行尺寸/格式转换：512 PNG 与 16/24/32/48/64/128/256 ICO。界面 AppLogo、静态首帧/React 启动等待、登录品牌、标题栏、侧栏、浮窗、favicon 与原生 Windows 窗口均使用新资源；便携包脚本指定新 ICO。ChatGPT 服务图标独立保留。
 
-复现：
+如需重建图标，在 Windows 的 `windows/` 目录使用原始 PNG 文件。以下示例使用当前用户桌面上的文件。
 
 ```powershell
-pnpm exec electron scripts/update-app-icons.cjs C:\Users\fengk\Desktop\voxcue_logo.png
+pnpm exec electron ../shared/scripts/update-app-icons.cjs (Join-Path ([Environment]::GetFolderPath('Desktop')) 'voxcue_logo.png')
 pnpm build
 pnpm test:history
 ```

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { speechComponent } from '../../electron/contracts/speechSettings';
 import type { SpeechModelId } from '../../electron/contracts/speech';
 
 const roots: string[] = [];
+vi.mock('node:crypto', { spy: true });
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 const server = { protocol: 'funasr' as const, url: 'ws://127.0.0.1:1', token: '', name: 'Synthetic server' };
 
@@ -37,6 +39,24 @@ it('rejects a missing or corrupt endpoint model instead of allowing an unchecked
   await expect(loadEndpointModel([missing])).rejects.toThrow('缺少语音断句模型');
   await writeFile(corrupt, Buffer.alloc(643854));
   await expect(loadEndpointModel([missing, corrupt])).rejects.toThrow('语音断句模型校验失败');
+});
+
+it('checks the next endpoint model after a corrupt first candidate', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-remote-vad-'));
+  roots.push(directory);
+  const first = path.join(directory, 'corrupt.onnx'), second = path.join(directory, 'valid.onnx');
+  await writeFile(first, Buffer.alloc(643854));
+  await writeFile(second, Buffer.alloc(643854, 1));
+  const digest = vi.fn().mockReturnValueOnce('0'.repeat(64))
+    .mockReturnValueOnce('9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6');
+  const update = vi.fn(() => ({ digest }));
+  vi.mocked(createHash).mockReturnValue({ update } as unknown as ReturnType<typeof createHash>);
+  try {
+    await expect(loadEndpointModel([first, second])).resolves.toBe(second);
+    expect(digest).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.mocked(createHash).mockReset();
+  }
 });
 
 function worker() {

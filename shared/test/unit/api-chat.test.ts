@@ -48,6 +48,119 @@ function fixture(provider: ApiProvider, fetcher: typeof fetch, secret: ApiCreden
 }
 
 describe('API key providers', () => {
+  it.each(['deepseek', 'gemini'] as const)('retains a %s withdrawal without starting usage writes after stop', async provider => {
+    const controller = new AbortController();
+    const gemini = provider === 'gemini';
+    const catalog = gemini
+      ? { models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }
+      : { data: [deepModel] };
+    const payload = await sse(gemini ? [
+      { candidates: [{ content: { parts: [{ text: 'partial' }] } }] },
+      { candidates: [{ finishReason: 'SAFETY' }], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 } },
+    ] : [
+      chunk({ content: 'partial' }),
+      { ...chunk({}, 'content_filter'), usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } },
+    ]).text();
+    // Deliver both events in the same chunk and leave the trailing stream open.
+    const body = new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode(payload)); } });
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(catalog))
+      .mockResolvedValueOnce(new Response(body));
+    const { service, usage } = fixture(provider, http);
+    const emit = vi.fn();
+    const pending = service.stream(request(gemini ? 'gemini-2.5-flash' : 'sample'), emit, controller.signal);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' })));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(usage.add).not.toHaveBeenCalled();
+  });
+  it('retains the Chat Completions withdrawal when stopping during usage persistence', async () => {
+    const controller = new AbortController();
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] }))
+      .mockResolvedValueOnce(sse([chunk({ content: 'partial' }), {
+        ...chunk({}, 'content_filter'), usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      }]));
+    const { service, usage } = fixture('deepseek', http);
+    usage.add.mockImplementationOnce(() => controller.abort());
+    await expect(service.stream(request('sample'), vi.fn(), controller.signal)).rejects
+      .toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(controller.signal.aborted).toBe(true);
+  });
+  it('does not replay the text of a buffered, already filtered Responses object', async () => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-5' }] }))
+      .mockResolvedValueOnce(Response.json({
+        object: 'response', id: 'response-id', status: 'incomplete', incomplete_details: { reason: 'content_filter' },
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'withheld' }] }],
+      }));
+    const { service } = fixture('openai', http);
+    const emit = vi.fn();
+    const pending = service.stream(request('gpt-5'), emit, new AbortController().signal);
+    await expect(pending).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta' }));
+  });
+  it.each(['content_filter', 'max_output_tokens'])('honours the Responses incomplete reason %s after streaming text', async reason => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-5' }] }))
+      .mockResolvedValueOnce(sse([
+        { type: 'response.output_text.delta', delta: 'partial' },
+        { type: 'response.incomplete', response: {
+          id: 'response-id', status: 'incomplete', incomplete_details: { reason }, output: [],
+          usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+        } },
+      ]));
+    const { service, usage } = fixture('openai', http);
+    const emit = vi.fn();
+    const pending = service.stream(request('gpt-5'), emit, new AbortController().signal);
+    if (reason === 'content_filter')
+      await expect(pending).rejects.toMatchObject({ detail: { code: reason, discardPartial: true } });
+    else await expect(pending).rejects.toThrow('回答未完成');
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' }));
+    expect(usage.add).toHaveBeenCalledOnce();
+  });
+  it.each(['content_filter', 'sensitive', 'refusal'])('withdraws a non-search answer after explicit %s and meters the final usage', async reason => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] }))
+      .mockResolvedValueOnce(sse([
+        chunk({ content: 'partial' }), chunk({ content: 'withheld' }, reason),
+        { id: 'response-id', choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } },
+      ]));
+    const { service, usage } = fixture('deepseek', http);
+    const emit = vi.fn();
+    await expect(service.stream(request('sample'), emit, new AbortController().signal)).rejects
+      .toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'withheld' }));
+    expect(usage.add).toHaveBeenCalledOnce();
+  });
+  it.each([true, false])('keeps the correct status after a malformed chat trailer (filtered=%s)', async filtered => {
+    const events = [chunk({ content: 'partial' }), {
+      ...chunk({}, filtered ? 'content_filter' : 'stop'), usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+    }];
+    const broken = new Response(await sse(events).text() + 'data: {\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] })).mockResolvedValueOnce(broken);
+    const { service, usage } = fixture('deepseek', http);
+    const emit = vi.fn();
+    const pending = service.stream(request('sample'), emit, new AbortController().signal);
+    if (filtered) {
+      await expect(pending).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+      expect(usage.add).toHaveBeenCalledOnce();
+    } else {
+      await expect(pending).rejects.toThrow('JSON 不完整');
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' }));
+    }
+  });
+  it('keeps a normal answer containing refusal text when the provider reports a normal stop', async () => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] }))
+      .mockResolvedValueOnce(sse([chunk({ content: '我不能回答这个问题。' }, 'stop')]));
+    await expect(fixture('deepseek', http).service.stream(request('sample'), vi.fn(), new AbortController().signal))
+      .resolves.toMatchObject({ answerText: '我不能回答这个问题。' });
+  });
+  it('reads a buffered chat completion under a streaming content type', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [deepModel] }))
+      .mockResolvedValueOnce(Response.json({
+        id: 'single', choices: [{ message: { role: 'assistant', content: 'complete' }, finish_reason: 'stop' }],
+      }, { headers: { 'content-type': 'text/event-stream' } }));
+    const { service } = fixture('deepseek', fetcher);
+    await expect(service.stream(request(deepModel.id), vi.fn(), new AbortController().signal))
+      .resolves.toMatchObject({ answerText: 'complete' });
+  });
   it.each([
     { provider: 'deepseek', accepted: ['deepseek-future'], excluded: [], extra: { effort: { supported_levels: [] } } },
   ] as const)('streams newly catalogued $provider models on automatic without inventing manual levels', async row => {

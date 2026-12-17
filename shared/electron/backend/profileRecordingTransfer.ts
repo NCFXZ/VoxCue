@@ -7,6 +7,8 @@ import { pendingRecordingSuffix, wavHeaderSize } from './speech/recording';
 import { maxRestoreItems } from '../contracts/restoreData';
 import { recordingRecordId } from '../contracts/recordings';
 import type { MovedClip } from './profileMoveReceipt';
+import { holdOperationLease } from './operationLease';
+import { openRecordingStage, removeRecordingStage } from './recordingTransferStage';
 
 const partSize = 4 * 1024 ** 2;
 const invalid = () => Error('来源账号的面试录音无效或不完整。');
@@ -63,6 +65,8 @@ export async function copyProfileRecordings(
   const added: { file: string; dev: bigint; ino: bigint }[] = [];
   const createdDirs = new Set<string>();
   const copied: MovedClip[] = [];
+  const token = randomUUID().replaceAll('-', '');
+  let releaseLease: (() => Promise<void>) | undefined;
   const rollback = async () => {
     for (const item of added) {
       try {
@@ -109,8 +113,8 @@ export async function copyProfileRecordings(
           copied.push({ recordId, id: clip.id, startedAt: clip.startedAt, ...digest });
           continue;
         }
-        const temporary = path.join(path.dirname(directory), '.' + randomUUID() + '.tmp');
-        const handle = await open(temporary, 'wx', 0o600);
+        releaseLease ??= await holdOperationLease('recording-transfer', token);
+        const { temporary, handle, dev, ino } = await openRecordingStage(path.dirname(directory), token);
         try {
           try {
             const digest = await readOriginal(clip, signal, (bytes) => handle.writeFile(bytes));
@@ -120,7 +124,8 @@ export async function copyProfileRecordings(
             await handle.close();
           }
           signal.throwIfAborted();
-          const { dev, ino } = await lstat(temporary, { bigint: true });
+          const current = await lstat(temporary, { bigint: true });
+          if (!current.isFile() || current.dev !== dev || current.ino !== ino) throw conflict();
           const file = path.join(directory, clip.startedAt + '-' + clip.id + '.wav');
           await link(temporary, file).catch((error: NodeJS.ErrnoException) => {
             if (error.code === 'EEXIST') throw conflict();
@@ -128,7 +133,7 @@ export async function copyProfileRecordings(
           });
           added.push({ file, dev, ino });
         } finally {
-          await unlink(temporary);
+          await removeRecordingStage(temporary, token);
         }
       }
     }
@@ -136,7 +141,7 @@ export async function copyProfileRecordings(
   } catch (error) {
     await rollback();
     throw error;
-  }
+  } finally { await releaseLease?.(); }
 }
 
 /** Delete only individual source WAVs that were actually copied and still match their digest. */
@@ -145,6 +150,7 @@ export async function removeMovedRecordings(
   source: string,
   copied: MovedClip[],
   signal: AbortSignal,
+  recoveryTarget?: string,
 ) {
   const byRecord = new Map<string, Map<string, MovedClip>>();
   for (const clip of copied) {
@@ -154,11 +160,17 @@ export async function removeMovedRecordings(
   }
   for (const [recordId, group] of byRecord) {
     signal.throwIfAborted();
+    const target = recoveryTarget && await library.list(recoveryTarget, recordId);
     for (const current of await library.list(source, recordId)) {
       const moved = group.get(current.id);
       if (!moved || current.startedAt !== moved.startedAt) continue;
       const digest = await readOriginal(current, signal);
       if (digest.hash !== moved.hash || digest.sourceHash !== moved.sourceHash) continue;
+      if (target) {
+        const copy = target.find(c => c.id === moved.id && c.startedAt === moved.startedAt);
+        if (!copy || (await readOriginal(copy, signal)).hash !== moved.hash)
+          throw Error('来源资料已改变，请重新选择。');
+      }
       signal.throwIfAborted();
       await unlink(current.file);
     }

@@ -37,6 +37,28 @@ const nsis = (await readdir(nsisRoot, { withFileTypes: true })).find((entry) =>
 );
 assert.ok(nsis, 'Prepare the existing pinned NSIS compiler first');
 const makensis = path.join(nsisRoot, nsis.name, 'Bin/makensis.exe');
+// A cold Builder cache can register StdUtils after our include. Compile the
+// production uninstall hook in that order, without running either executable.
+const uninstall = spawnSync(makensis, ['/V2', '/INPUTCHARSET', 'UTF8', '-'], {
+  encoding: 'utf8', windowsHide: true, timeout: 30_000,
+  input: `
+Unicode true
+Name "Uninstall hook fixture"
+OutFile "${path.join(testRoot, 'HookFixture.exe')}"
+!define VERSION "1.0.0"
+!define APP_ID "com.voxcue.desktop"
+!define BUILD_UNINSTALLER
+!include "${frontend.include}"
+!define isUpdated "1 == 1"
+!insertmacro customHeader
+Section
+  WriteUninstaller "$TEMP\\Fixture.exe"
+SectionEnd
+Section "Uninstall"
+SectionEnd
+`,
+});
+assert.equal(uninstall.status, 0, uninstall.error?.message ?? uninstall.stdout + uninstall.stderr);
 const guid = randomUUID();
 const key = `Software\\VoxCue-InstallerPathFixture-${guid}`;
 const installer = path.join(testRoot, 'PathFixture.exe');
@@ -77,6 +99,12 @@ Function .onInit
   ${nsisMacro('IfNot')} ${nsisMacro('Errors')}
     WriteRegStr HKCU "${key}\\Install" InstallLocation "$VoxCueRegisteredDirectory"
     WriteRegStr HKCU "${key}\\Uninstall" UninstallString '$\\"$VoxCueRegisteredDirectory\\Uninstall Fixture.exe$\\" /currentuser'
+  ${nsisMacro('EndIf')}
+  ClearErrors
+  ${nsisMacro('GetOptions')} $0 "/INTERRUPTED" $1
+  ${nsisMacro('IfNot')} ${nsisMacro('Errors')}
+    WriteRegStr HKCU "${key}\\Install" VoxCueRepairLocation "$VoxCueRegisteredDirectory"
+    DeleteRegKey HKCU "${key}\\Uninstall"
   ${nsisMacro('EndIf')}
   ClearErrors
   ${nsisMacro('GetOptions')} $0 "/LEGACY" $1
@@ -216,6 +244,7 @@ try {
   run(installer, ['/S', '/UPGRADE=' + dirty, '/D=' + dirty], 2);
   run(installer, ['/S', '/UPGRADE=' + absent, '/D=' + absent], 0);
   run(installer, ['/S', '/UPGRADE=' + absent, '/LEGACY', '/D=' + absent], 0);
+  run(installer, ['/S', '/UPGRADE=' + absent, '/INTERRUPTED', '/D=' + absent], 0);
   run(installer, ['/S', '/UPGRADE=' + absent, '/BADLEGACY', '/D=' + absent], 2);
   run(installer, ['/S', '/UPGRADE=' + empty, '/D=' + empty], 2);
   const repairRace = path.join(testRoot, 'repair-race', 'VoxCue');

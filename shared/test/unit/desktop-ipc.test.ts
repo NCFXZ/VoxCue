@@ -1030,6 +1030,15 @@ describe('完整面试问题通过既有 AI 接口', () => {
     question: 'Explain ROS2 scheduling?',
     modelId: 'test',
   };
+  it.each([['回答已接收，但本机用量保存失败。', 1], ['未知故障', 0]] as const)(
+    '只将明确的非致命提示对应的完整回答纳入上下文 %s', async (warning, saved) => {
+      const { call, chat, context } = interviewSetup();
+      const answer = vi.spyOn(context, 'answer');
+      chat.stream.mockResolvedValueOnce({ ...completion, warning });
+      expect(await call('interview:answer', question)).toMatchObject({ ok: true, warning });
+      expect(answer).toHaveBeenCalledTimes(saved);
+    },
+  );
   it('面试额度仅允许已确认 AI 面试的本窗口主 frame 零参数读取', async () => {
     const { call, chat, sender } = interviewSetup();
     expect(await call('interview:account-usage')).toEqual({ ok: true, usage: null });
@@ -1092,6 +1101,39 @@ describe('完整面试问题通过既有 AI 接口', () => {
     expect(await pending).toMatchObject({ ok: false, error: { code: 'cancelled' } });
     expect(configuration.modelId).toBe('test');
     expect(chat.models).toHaveBeenCalledWith(false, expect.objectContaining({ aborted: true }));
+  });
+  it('does not automatically resubmit a question after receiving answer text', async () => {
+    const { call, chat } = interviewSetup();
+    chat.stream.mockImplementation(async (_request, emit) => {
+      emit({ id: question.id, type: 'delta', text: '部分回答' });
+      throw new ChatServiceError({ message: '连接中断', code: 'network_error' });
+    });
+    expect(await call('interview:answer', question)).toMatchObject({
+      ok: false, error: { code: 'network_error' }, partial: { answerText: '部分回答' },
+    });
+    expect(chat.stream).toHaveBeenCalledOnce();
+  });
+  it('keeps the withdrawal flag when cancellation races a terminal rejection', async () => {
+    const { call, chat } = interviewSetup();
+    chat.stream.mockImplementation(async (_request, emit) => {
+      emit({ id: question.id, type: 'delta', text: '已显示' });
+      await call('interview:cancel', question.id);
+      throw new ChatServiceError({ message: '拒绝', code: 'content_filter', discardPartial: true });
+    });
+    expect(await call('interview:answer', question)).toMatchObject({ ok: false, error: { discardPartial: true } });
+  });
+  it('omits withdrawn interview text from both the pending batch and the failure result', async () => {
+    const { call, chat, sender } = interviewSetup();
+    chat.stream.mockImplementation(async (_request, emit) => {
+      emit({ id: question.id, type: 'delta', text: '已显示' });
+      emit({ id: question.id, type: 'delta', text: '待发送' });
+      throw new ChatServiceError({ message: '拒绝', code: 'content_filter', discardPartial: true });
+    });
+    const result = await call('interview:answer', question);
+    expect(result).toMatchObject({ ok: false, error: { discardPartial: true } });
+    expect(result).not.toHaveProperty('partial');
+    expect(JSON.stringify(sender.send.mock.calls)).not.toContain('待发送');
+    expect(chat.stream).toHaveBeenCalledOnce();
   });
   it('失败后最多自动重试三次，复用问题快照并丢弃旧尝试的迟到事件', async () => {
     vi.useFakeTimers();
@@ -1572,6 +1614,7 @@ describe('受控 preload 契约', () => {
         'history:generate-title',
         [{ recordId: 'r', modelId: 'test', questions: ['why'] }],
       ],
+      ['cancelInterviewTitle', 'history:cancel-title', ['r']],
       ['exportHistory', 'history:export', [{ title: 'title', text: 'text' }]],
       ['interviewModels', 'interview:models', [true]],
       ['interviewAccountUsage', 'interview:account-usage', []],
@@ -1843,7 +1886,7 @@ const request = {
   turns: [{ role: 'user' as const, content: 'question' }],
 };
 const completion: ChatCompletion = { usage: null, sources: [], answerText: 'answer' };
-function setup(demo = false) {
+function setup(demo = false, destination?: () => string) {
   const sender = { mainFrame: {}, isDestroyed: () => false, send: vi.fn() };
   const interviewSender = { ...sender, mainFrame: {} };
   const event = { sender, senderFrame: sender.mainFrame };
@@ -1858,6 +1901,7 @@ function setup(demo = false) {
   const accountUsage = vi.fn(async (_service: 'chatgpt' | 'copilot') => null);
   const lifecycle = registerChatIpc({
     chat,
+    destination,
     accountUsage,
     openLink,
     isDemo: () => demo,
@@ -1873,6 +1917,16 @@ function setup(demo = false) {
   return { chat, openLink, accountUsage, lifecycle, call, sender, interviewSender };
 }
 describe('聊天 IPC 与应用层边界', () => {
+  it('checks the catalog destination again before dispatch', async () => {
+    let current = 'self-hosted:a';
+    const { chat, call } = setup(false, () => current);
+    const catalog = await call('chat:models');
+    current = 'self-hosted:b';
+    expect(await call('chat:send', request, catalog.destination)).toMatchObject({ ok: false });
+    expect(await call('chat:send', request)).toMatchObject({ ok: false });
+    expect(chat.stream).not.toHaveBeenCalled();
+    expect(await call('chat:send', request, current)).toMatchObject({ ok: true });
+  });
   it.each([false, true])('keeps Google suggestions paired with the current failed draft (replaced=%s)', async replaced => {
     const { chat, call } = setup();
     const html = '<div>Google suggestions</div>';
@@ -2110,6 +2164,9 @@ describe('记录标题与导出 IPC', () => {
       },
     });
     const title = bridge.handlers.get('history:generate-title')!;
+    const cancel = bridge.handlers.get('history:cancel-title')!;
+    for (const args of [[event, '../r'], [{ ...event, senderFrame: {} }, 'r'], [event, 'r', 1], [{ sender: {} }, 'r']])
+      await expect(Promise.resolve().then(() => cancel(...args))).rejects.toThrow();
     const save = bridge.handlers.get('history:export')!;
     const value = { recordId: 'r', modelId: 'test', questions: ['有效问题'] };
     for (const payload of [
@@ -2134,6 +2191,9 @@ describe('记录标题与导出 IPC', () => {
     expect(exportFile).not.toHaveBeenCalled();
     expect(await save(event, { title: 'x', text: 'x' })).toBe(false);
     expect(exportFile).toHaveBeenCalledTimes(1);
+    title(event, value);
+    cancel(event, value.recordId);
+    expect(jobs.isBusy()).toBe(false);
     title(event, value);
     await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
     jobs.cancelAll();

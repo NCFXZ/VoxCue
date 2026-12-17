@@ -27,6 +27,8 @@ export interface InterviewRecord {
   answers: Answer[];
   mock: boolean;
   titleStatus?: 'pending' | 'ready' | 'failed';
+  titleDestination?: string;
+  titleModelId?: string;
   titleError?: string;
   titleSource?: 'manual' | 'generated';
 }
@@ -80,6 +82,8 @@ export function validHistoryRecord(record: unknown): record is InterviewRecord {
     typeof record.mock === 'boolean' &&
     optionalString(record.knowledgeBaseName) &&
     optionalString(record.titleError) &&
+    optionalString(record.titleDestination) &&
+    optionalString(record.titleModelId) &&
     (record.titleStatus === undefined ||
       ['pending', 'ready', 'failed'].includes(record.titleStatus)) &&
     (record.titleSource === undefined ||

@@ -575,7 +575,7 @@ export class Telemetry {
         : Math.max(60000, retryAfter(response, this.now()));
       return this.now() + delay;
     }
-    return validCapabilities(await boundedJson(response), version) ? 0 : this.now() + 86400000;
+    return validCapabilities(await boundedJson(response, undefined, signal), version) ? 0 : this.now() + 86400000;
   }
   private async negotiate() {
     if (this.capabilities) return;
@@ -612,8 +612,10 @@ export class Telemetry {
       const proof = identityRef && this.proofs?.proof(identityRef, event.occurredAt);
       if (event.accountMode === 'account' && !proof) {
         if (identityRef && isDeferredOwnerRef(identityRef)) {
-          if (this.proofs?.readable && identityRef === currentDeferred && event.occurredAt >= this.now() - 300000)
-            warmCurrent = true;
+          if (this.proofs?.readable) {
+            if (!this.proofs.canResolveDeferred(identityRef, event.occurredAt)) unusable.add(event.id);
+            else if (identityRef === currentDeferred) warmCurrent = true;
+          }
         } else if (this.proofs?.readable) unusable.add(event.id);
         continue;
       }
@@ -710,7 +712,7 @@ export class Telemetry {
         void response.body?.cancel().catch(() => {});
         throw Error('Unavailable');
       }
-      const { accepted, rejected } = receiptIds(await boundedJson(response), events, queue.version);
+      const { accepted, rejected } = receiptIds(await boundedJson(response, undefined, controller.signal), events, queue.version);
       if (this.closed || this.stopping) return;
       const present = new Set(queue.events.map((e) => e.id));
       queue.removeIds(new Set([...accepted, ...rejected]));

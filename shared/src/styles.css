@@ -951,7 +951,8 @@ p {
 .sidebar.collapsed .user-button {
   width: var(--sidebar-compact-button-size);
   height: var(--sidebar-compact-button-size);
-  padding: 0 calc((var(--sidebar-compact-button-size) - var(--account-avatar-size)) / 2 - 1px);
+  /* Keep the auto height's vertical padding stable throughout the height transition. */
+  padding-inline: calc((var(--sidebar-compact-button-size) - var(--account-avatar-size)) / 2 - 1px);
 }
 .user-button:hover,
 .user-button:focus-visible,
@@ -2174,6 +2175,9 @@ p {
   width: 100vw;
   height: var(--interview-height, 100dvh);
   overflow: hidden;
+}
+.floating-viewport:has(.is-collapsed > .floating-notices:not(:empty)) {
+  min-height: var(--folded-notices-height);
 }
 .floating-shell {
   width: var(--interview-width, 100vw);
@@ -4964,6 +4968,8 @@ details[open] > summary > .disclosure-chevron {
 }
 .floating-shell.is-collapsed {
   justify-content: flex-start;
+  /* Keep the scrollport stable while the native layout is still expanded. */
+  max-height: var(--folded-notices-height);
   padding-bottom: 12px;
 }
 .floating-toolbar {
@@ -8109,6 +8115,7 @@ small {
   :is(.floating-viewport, .floating-shell, .floating-panels, .floating-notices) {
   pointer-events: none;
 }
+.mouse-passthrough-ui .floating-notices[data-scrollbar-hit],
 .mouse-passthrough-ui
   :is(.floating-toolbar, .floating-panel, .floating-resize, .floating-notice, dialog[open]) {
   pointer-events: auto;

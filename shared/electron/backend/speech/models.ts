@@ -5,22 +5,26 @@ import { open } from 'node:fs/promises';
 
 /** The small endpoint model ships beside the audio helper, independent of ASR components. */
 export async function loadEndpointModel(files: string[] = []) {
+  let invalid = false;
   for (const file of files) {
     const fd = await open(file, 'r').catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });
     if (!fd) continue;
     try {
-      if ((await fd.stat()).size !== 643854 ||
+      const stat = await fd.stat();
+      if (!stat.isFile() || stat.size !== 643854 ||
         createHash('sha256').update(await fd.readFile()).digest('hex') !==
-          '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6')
-        throw Error('语音断句模型校验失败。');
+          '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6') {
+        invalid = true;
+        continue;
+      }
       return file;
     } finally {
       await fd.close();
     }
   }
-  throw Error('缺少语音断句模型，请修复或重新安装应用。');
+  throw Error(invalid ? '语音断句模型校验失败。' : '缺少语音断句模型，请修复或重新安装应用。');
 }
 
 export const paraformerFiles = [

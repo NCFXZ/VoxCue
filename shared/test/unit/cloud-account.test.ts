@@ -43,6 +43,50 @@ function vault(initial: unknown = null) {
 const json = (value: unknown, status = 200, headers = {}) =>
   new Response(JSON.stringify(value), { status, headers });
 describe('independent cloud account client', () => {
+  it.each([[401, 'invalid_credentials'], [403, 'account_disabled']] as const)(
+    'revokes offline login on HTTP %i even when session storage fails',
+    async (status, code) => {
+      const response = json({ error: { code } }, status);
+      const forget = vi.fn(async () => {});
+      const client = new CloudAccountClient({
+        origin, deviceLabel: 'Synthetic', fetcher: async () => response,
+        vault: { ...vault().port, clear: async () => { throw Error('locked'); } },
+        forgetMigrationPasswordForEmail: forget,
+      });
+      const login = { action: 'login', email: result().user.email, password: 'synthetic' } as const;
+      expect((await client.call(login)).ok).toBe(false);
+      if (status === 401) expect(forget).toHaveBeenCalledExactlyOnceWith(login.email, login.password);
+      else expect(forget).toHaveBeenCalledExactlyOnceWith(login.email);
+      expect(response.bodyUsed).toBe(true);
+    },
+  );
+  it.each(['json', 'binary', 'refresh'])('preserves a %s HTTP 401 when a second vault removal would fail', async mode => {
+    const credentials = result();
+    if (mode === 'refresh') credentials.expiresAt = Date.now() - 1;
+    const saved = vault({ origin, credentials });
+    const clear = vi.fn(async () => {
+      if (!saved.read()) throw Error('already removed');
+      await saved.port.clear();
+    });
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: { ...saved.port, clear },
+      fetcher: async () => json({ error: { code: 'unauthorized' } }, 401),
+    });
+    await expect(client.api('/v1/backups', 'GET', undefined, mode === 'binary')).rejects.toMatchObject({ status: 401 });
+    expect(client.snapshot().user).toBeNull();
+    expect(saved.read()).toBeNull();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('releases unauthorized sync bodies when vault cleanup fails (binary=%s)', async binary => {
+    const response = json({ error: { code: 'unauthorized' } }, 401);
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', fetcher: async () => response,
+      vault: { ...vault({ origin, credentials: result() }).port, clear: async () => { throw Error('locked'); } },
+    });
+    await expect(client.api('/v1/backups', 'GET', undefined, binary)).rejects.toThrow();
+    expect(response.bodyUsed).toBe(true);
+    expect(client.snapshot().user).toBeNull();
+  });
   it.each(['status', 'refresh'])(
     'rejects a new owner returned by an existing session during %s',
     async (operation) => {
@@ -436,6 +480,22 @@ describe('independent cloud account client', () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(client.snapshot().user?.id).toBe(result().user.id);
   });
+  it.each([false, true])('aborts a stalled response body and releases its transfer lock (binary=%s)', async binary => {
+    const owner = { userId: result().user.id, syncId: '33333333-3333-4333-8333-333333333333' };
+    const reading = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: vault({ origin, credentials: result() }).port,
+      fetcher: async url => String(url).endsWith('/account') ? json({ user: result().user })
+        : new Response(new ReadableStream({ pull() { reading.resolve(); }, cancel }, { highWaterMark: 0 })),
+    });
+    const transfer = client.api('/v1/backups', 'GET', undefined, binary, owner);
+    await reading.promise;
+    client.cancelTransfers(owner.userId, owner.syncId);
+    await expect(transfer).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect((await client.call({ action: 'status' })).ok).toBe(true);
+  });
   it('allows a slow full chunk to finish beyond the metadata deadline', async () => {
     vi.useFakeTimers();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
@@ -472,6 +532,45 @@ describe('independent cloud account client', () => {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
+  });
+  it('persists a rotated token before honoring cancellation of the requesting transfer', async () => {
+    const owner = { userId: result().user.id, syncId: '33333333-3333-4333-8333-333333333333' };
+    const initial = { ...result(), expiresAt: 1 };
+    const rotated = { ...result(), refreshToken: 'c'.repeat(43) };
+    const storage = vault({ origin, credentials: initial });
+    const routes: string[] = [];
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: storage.port,
+      fetcher: async (url) => {
+        routes.push(String(url).slice(origin.length));
+        if (String(url).endsWith('/refresh')) {
+          client.cancelTransfers(owner.userId, owner.syncId);
+          return json(rotated);
+        }
+        return json({ user: rotated.user });
+      },
+    });
+    await expect(client.api('/v1/backups', 'GET', undefined, false, owner)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(storage.read()).toEqual({ origin, credentials: rotated });
+    expect((await client.call({ action: 'status' })).ok).toBe(true);
+    expect(routes).toEqual(['/v1/auth/refresh', '/v1/account']);
+  });
+  it('finishes an outstanding authorization rejection before an interview can acquire its owner', async () => {
+    const response = Promise.withResolvers<Response>();
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: vault({ origin, credentials: result() }).port,
+      fetcher: async url => String(url).endsWith('/account') ? json({ user: result().user }) : response.promise,
+    });
+    await client.call({ action: 'status' });
+    const sync = new CloudSyncClient(client);
+    const transfer = sync.call({ action: 'list', userId: result().user.id });
+    const check = vi.fn(() => client.snapshot().user);
+    const opening = sync.settleForInterview(new AbortController().signal).then(check);
+    await Promise.resolve();
+    expect(check).not.toHaveBeenCalled();
+    response.resolve(json({ error: { code: 'unauthorized' } }, 401));
+    expect(await transfer).toMatchObject({ ok: false, status: 401 });
+    expect(await opening).toBeNull();
   });
   it('cancels only the matching sync engine and releases both transfer locks before logout', async () => {
     const syncId = '33333333-3333-4333-8333-333333333333';

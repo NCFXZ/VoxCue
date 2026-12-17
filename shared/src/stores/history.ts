@@ -35,13 +35,12 @@ export const useHistory = create<HistoryState>((set, get) => ({
   error: null,
   async generateTitle(id, modelId) {
     if (generating.has(id) || !window.desktop?.generateInterviewTitle) return;
-    const model = modelId || useChatConnection.getState().models[0]?.id;
-    if (!model) return;
     generating.add(id);
     let record: InterviewRecord | undefined;
     try {
       record = await historyRepository.updateTitle(id, (current) => {
         if (current.mock || current.titleStatus === 'ready' || !titleQuestions(current).length) return;
+        if (!modelId && (!current.titleDestination || !current.titleModelId)) return;
         return { ...current, titleStatus: 'pending', titleError: undefined };
       });
     } catch {
@@ -50,7 +49,21 @@ export const useHistory = create<HistoryState>((set, get) => ({
     if (!record) { generating.delete(id); return; }
     await get().load();
     try {
-      await window.desktop.generateInterviewTitle({ recordId: id, modelId: model, questions: titleQuestions(record) });
+      // A focus refresh can supersede this list read. Check the persisted
+      // title target before sending the questions from the original record.
+      const pending = await historyRepository.summary(id);
+      if (!generating.has(id) || pending?.titleStatus !== 'pending' ||
+          pending.titleDestination !== record.titleDestination || pending.titleModelId !== record.titleModelId) {
+        generating.delete(id);
+        return;
+      }
+      const model = modelId || record.titleModelId;
+      const connection = useChatConnection.getState();
+      if (!model || (!modelId && (connection.destination !== record.titleDestination ||
+          !connection.models.some((entry) => entry.id === model)))) throw Error();
+      await window.desktop.generateInterviewTitle({
+        recordId: id, modelId: model, destination: record.titleDestination, questions: titleQuestions(record),
+      });
     } catch {
       await get().applyTitle({ recordId: id, error: '标题生成失败，可稍后重试。' });
     }
@@ -76,13 +89,25 @@ export const useHistory = create<HistoryState>((set, get) => ({
     const revision = ++loadRevision;
     try {
       const records = await historyRepository.summaries();
-      if (revision === loadRevision) set({ records, error: null });
+      if (revision === loadRevision) {
+        // A failed cloud removal may have cancelled the job outside this store.
+        if (generating.size) for (const row of records) {
+          if (row.titleStatus === 'failed') generating.delete(row.id);
+        }
+        set({ records, error: null });
+      }
     } catch {
       if (revision === loadRevision) set({ error: '无法读取本地记录，原始数据已保留。' });
     }
   },
   async getRecord(id) {
-    try { return await historyRepository.get(id); }
+    try {
+      const record = await historyRepository.get(id);
+      // A legacy failure has no safe retry target. Preserve the stored record.
+      if (record?.titleStatus === 'failed' && (!record.titleDestination || !record.titleModelId))
+        return { ...record, titleStatus: undefined, titleError: undefined };
+      return record;
+    }
     catch { set({ error: '无法读取本地记录，原始数据已保留。' }); }
   },
   recoverDrafts() {
@@ -112,14 +137,15 @@ export const useHistory = create<HistoryState>((set, get) => ({
   async remove(id) {
     try {
       if (await historyRepository.summary(id)) {
-        const cleanupWarning = await removeHistoryRecord(id);
         generating.delete(id);
+        const cleanupWarning = await removeHistoryRecord(id);
         await get().load();
         if (cleanupWarning) set({ error: cleanupWarning });
       }
       await retryImageCleanup();
       return true;
     } catch (error) {
+      await get().load();
       set({ error: error instanceof HistoryRemovalError ? error.message : '删除失败，本地记录未更改。' });
       return false;
     }
@@ -128,6 +154,12 @@ export const useHistory = create<HistoryState>((set, get) => ({
     try {
       await historyRepository.rename(id, title);
       generating.delete(id);
+      // The manual title is already committed and rejects late generated titles.
+      if (/^[\w-]{1,100}$/.test(id) && window.desktop?.cancelInterviewTitle) {
+        const desktop = window.desktop;
+        try { await desktop.cancelInterviewTitle(id); }
+        catch { await desktop.cancelInterviewTitle(id).catch(() => {}); }
+      }
       await get().load();
       return true;
     } catch (error) {

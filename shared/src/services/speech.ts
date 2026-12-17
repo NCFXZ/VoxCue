@@ -122,6 +122,8 @@ export class AutomaticQuestionGate {
     this.pending = true;
   }
 }
+export class WithdrawnAnswer extends Error {}
+
 export async function interviewAnswer(
   question: string,
   modelId: string,
@@ -165,8 +167,12 @@ export async function interviewAnswer(
       modelId,
       ...(effort === 'auto' ? {} : { effort }),
     });
+    if (!result.ok && result.error.discardPartial) throw new WithdrawnAnswer(result.error.message);
     signal.throwIfAborted();
-    if (!result.ok) throw Error(result.error.message);
+    if (!result.ok) {
+      if (result.partial?.answerText) onText(result.partial.answerText, true);
+      throw Error(result.error.message);
+    }
     if (result.reasoningSummary !== undefined) onSummary?.(result.reasoningSummary);
     if (result.answerText !== undefined) onText(result.answerText, true);
     return result.provider;

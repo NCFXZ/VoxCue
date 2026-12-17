@@ -156,9 +156,26 @@ async function main() {
     assert.equal(identity.authType, 'user');
     assert.equal(identity.host, 'https://github.com');
     assert.equal(identity.login, login);
+    stage = 'verify-sdk-account-selection';
+    const saved = (await app.rpc.account.list()).filter((entry) =>
+      entry.kind === 'gitHub' && entry.host === identity.host && entry.login === login && entry.supportsInference,
+    );
+    assert.equal(saved.length, 1);
+    const { accountId } = saved[0];
+    assert.ok(accountId);
+    await control.rpc.account.setActive({ accountId });
+    assert.equal((await control.rpc.account.getActive())?.accountId, accountId);
+    assert.equal((await control.rpc.gitHubAuth.getStatus()).login, login);
+    stage = 'verify-sdk-flow-owner';
+    // begin only allocates a connection-owned flow. Do not authorize or open a browser.
+    const { flowId } = await app.rpc.account.authenticate.begin({ kind: 'gitHub', method: 'web' });
+    assert.ok(flowId);
+    await app.rpc.account.authenticate.cancel({ flowId });
     stage = 'logout-voxcue';
-    // The v2 response indicates whether another signed-in account remains.
-    assert.equal(await control.rpc.accounts.logout(), false);
+    // Session logout returns void. Verify that no fallback account took over.
+    await control.rpc.account.logout();
+    assert.equal(await control.rpc.account.getActive(), null);
+    assert.equal((await control.rpc.gitHubAuth.getStatus()).isAuthenticated, false);
     await stop(app);
     stage = 'read-cli-after-other-logout';
     cli = await start('system-cli');
@@ -195,6 +212,10 @@ async function main() {
         write: async (value) => {
           localSession = value;
         },
+      },
+      client: async () => {
+        runtimeTouched = true;
+        throw Error('Client access forbidden on local logout');
       },
       control: async () => {
         runtimeTouched = true;

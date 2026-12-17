@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBObjectStore, IDBIndex } from 'fake-indexeddb';
-import { historyRepository, historyStorageKey } from '../../src/services/history';
+import { historyRepository } from '../../src/services/history';
 import { buildImportPlan, prepareImportWrites } from '../../src/services/accountImportPlan';
 import {
   applyCloudItem,
@@ -51,6 +51,21 @@ describe('cloud data restoration boundary', () => {
     expect(JSON.parse(values.get(profileKey)!)).toHaveProperty('name', 'Newer');
     await removeLocalSyncItem('profile:main', await hash('profile:main'), () => {}, 'profile:main');
     expect(values.has(profileKey)).toBe(false);
+  });
+
+  it('reconciles the surviving résumé when sync deletion is cancelled after the index was removed', async () => {
+    await localKnowledge.importDocuments('personal-resume', [new File(['local'], 'kept.txt')]);
+    const source = await localCloudItem('profile', 'resume:main');
+    const hash = await digestCloudBlob(await source!.blob());
+    const recover = vi.fn(), remove = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('window', { desktop: { knowledge: remove }, dispatchEvent: () => true });
+    await expect(removeLocalSyncItem('resume:main', hash, () => {
+      if (remove.mock.calls.length) throw Error('cancelled');
+    }, 'profile:main', recover)).rejects.toThrow('cancelled');
+    expect(remove).toHaveBeenCalledWith(expect.objectContaining({ op: 'remove' }));
+    expect(recover).toHaveBeenCalledExactlyOnceWith('personal-resume');
+    const [kept] = await localKnowledge.listDocuments('personal-resume');
+    expect(await kept.blob.text()).toBe('local');
   });
 
   it('replaces a manual interview title only on explicit version selection and keeps a shared screenshot intact', async () => {
@@ -329,6 +344,32 @@ describe('cloud data restoration boundary', () => {
     expect((await content.text()).includes('localRevision')).toBe(false);
     expect((await content.text()).includes(current.localRevision!)).toBe(false);
   });
+  it('does not invalidate a new local résumé installed after reviewing an empty profile', async () => {
+    await localKnowledge.importDocuments('personal-resume', [new File(['current'], 'current.txt')]);
+    const stale = vi.spyOn(localKnowledge, 'listDocuments').mockResolvedValueOnce([]);
+    const invalidate = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('window', { desktop: { knowledge: invalidate }, dispatchEvent: () => true });
+    const incoming = packCloudItem('resume:main', 'cloud',
+      { id: 'incoming', baseId: 'personal-resume', name: 'cv.txt', size: 5, type: 'text/plain', createdAt: 1 });
+    try {
+      await expect(applyCloudItem('resume:main', incoming)).rejects.toBeInstanceOf(CloudDataConflict);
+      expect(invalidate).not.toHaveBeenCalled();
+      const [kept] = await localKnowledge.listDocuments('personal-resume');
+      expect(await kept.blob.text()).toBe('current');
+    } finally { stale.mockRestore(); }
+  });
+  it('does not invalidate an existing résumé if its owner changed while reading originals', async () => {
+    await localKnowledge.importDocuments('personal-resume', [new File(['current'], 'current.txt')]);
+    const [current] = await localKnowledge.listDocuments('personal-resume');
+    const invalidate = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('window', { desktop: { knowledge: invalidate }, dispatchEvent: () => true });
+    let active = true;
+    const restore = restoreSyncedDocument({ ...current, blob: new Blob(['incoming']) }, documentRevision(current),
+      () => { if (!active) throw Error('retired owner'); });
+    active = false;
+    await expect(restore).rejects.toThrow('retired owner');
+    expect(invalidate).not.toHaveBeenCalled();
+  });
   it.each(['before', 'during'] as const)('preserves both originals when a resume ID is claimed %s restoration', async when => {
     await localKnowledge.saveBase({ id: 'books', name: 'Synthetic', createdAt: 1 });
     await localKnowledge.importDocuments('personal-resume', [new File(['original resume'], 'old.txt')]);
@@ -344,7 +385,10 @@ describe('cloud data restoration boundary', () => {
     });
     vi.stubGlobal('window', { desktop: { knowledge: invalidate }, dispatchEvent: () => true });
     const incoming = packCloudItem('resume:main', 'cloud', { ...metadata, baseId: 'personal-resume' });
-    await expect(applyCloudItem('resume:main', incoming, hash)).rejects.toBeInstanceOf(CloudDataConflict);
+    const recoverIndex = vi.fn();
+    await expect(applyCloudItem('resume:main', incoming, hash, undefined, undefined, undefined, undefined,
+      undefined, recoverIndex)).rejects.toBeInstanceOf(CloudDataConflict);
+    expect(recoverIndex).toHaveBeenCalledExactlyOnceWith('personal-resume');
     expect(invalidate).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
     const [kept] = await localKnowledge.listDocuments('personal-resume');
     expect(kept.id).toBe(resume.id);

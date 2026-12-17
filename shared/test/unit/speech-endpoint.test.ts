@@ -225,6 +225,17 @@ it('四句提交保留continuation，安全上限不制造静音或模型交接�
   expect(f.engine.canSwitch('system')).toBe(false);
 });
 
+it.each([false, true])('allows handoff only after new quiet frames following a native safety cut (resumed=%s)', async resumed => {
+  const f = qwen(500);
+  await f.feed(1, .25);
+  f.receive('system', { type: 'tail_final', reason: 'safety_limit', text: '切段', window_start_ms: 0, audio_ms: 32 });
+  await f.feed(15);
+  expect(f.engine.canSwitch('system')).toBe(false);
+  if (resumed) f.receive('system', { type: 'speech_start' });
+  await f.feed(1, resumed ? .25 : 0);
+  expect(f.engine.canSwitch('system')).toBe(!resumed);
+  expect(f.finals().map(segment => segment.reason)).toEqual(['limit']);
+});
 it('检测器强制切出长片段时，短暂的非活动状态和持续讲话不会造成500ms静音', () => {
   let frames = 0;
   let queued = false;

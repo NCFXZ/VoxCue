@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { decodeJwt } from 'jose';
 import { unpackedExecutablePath } from '../unpackedExecutablePath';
+import { abortable } from '../cancellable';
 import {
   ProviderCredentialAccess,
   ProviderCredentialUnavailable,
@@ -41,7 +42,7 @@ function partialKeyringError(text: string) {
   return partial;
 }
 const requirePackage = createRequire(__filename);
-export const codexRuntimeVersion = '0.177.1';
+export const codexRuntimeVersion = '0.178.0';
 export function codexUsageExecutable() {
   const target =
     process.platform === 'darwin' && process.arch === 'arm64'
@@ -124,6 +125,7 @@ export class CodexUsageRuntime implements CodexUsagePort {
   });
   private startupCheck?: AbortController;
   private checkedSignedIn = false;
+  private routes?: string;
   private sequence = 0;
   private generation = 0;
   private pending = new Map<
@@ -142,12 +144,42 @@ export class CodexUsageRuntime implements CodexUsagePort {
       options: { cwd: string; env: NodeJS.ProcessEnv },
       signal: AbortSignal,
     ) => Promise<'signed-in' | 'empty'>,
+    private readonly resolveProxy?: (url: string) => Promise<string>,
   ) {}
   // All starts run inside the credential queue. The standalone status command
   // can report keyring denial before app-server gets to load its AuthManager.
   private async start(method: string, signal?: AbortSignal) {
-    if (this.child) return true;
     const generation = this.generation;
+    let proxy: string | undefined;
+    if (this.resolveProxy && !this.loginId && method !== 'account/logout') {
+      const resolve = this.resolveProxy;
+      const discover = () => {
+        const timeout = AbortSignal.timeout(5000);
+        const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        return abortable(Promise.all([
+          resolve('https://auth.openai.com/oauth/authorize'),
+          resolve('https://auth.openai.com/oauth/token'),
+          resolve('https://chatgpt.com/backend-api/wham/usage'),
+        ]), deadline);
+      };
+      const routes = await discover().catch(() => {
+        signal?.throwIfAborted();
+        if (!this.child || generation !== this.generation) throw unavailable();
+        return discover().catch(() => { signal?.throwIfAborted(); throw unavailable(); });
+      });
+      if (generation !== this.generation || routes.some(route => !route.trim())) throw unavailable();
+      // Retire stale native proxy caches only between RPCs, never during browser login.
+      const key = JSON.stringify(routes);
+      if (this.child && key !== this.routes) await this.retireChild();
+      if (generation !== this.generation) throw unavailable();
+      this.routes = key;
+      // Only a uniform, explicit proxy can safely be used for the SDK's
+      // environment fallback. Native resolution owns PAC and bypass rules.
+      const match = routes.every(route => route === routes[0]) && /^(PROXY|HTTPS) (\[[\da-f:]+\]|[\w.-]+):(\d{1,5})$/i.exec(routes[0]);
+      if (match && +match[3] > 0 && +match[3] <= 65535)
+        proxy = (match[1].toUpperCase() === 'HTTPS' ? 'https://' : 'http://') + match[2] + ':' + match[3];
+    }
+    if (this.child) return true;
     const workingDirectory = path.join(this.directory, 'workspace');
     await mkdir(workingDirectory, { recursive: true });
     if (generation !== this.generation) throw unavailable();
@@ -155,7 +187,9 @@ export class CodexUsageRuntime implements CodexUsagePort {
     this.credentials.check();
     const env = { ...process.env };
     for (const key of Object.keys(env))
-      if (/^(?:CODEX_|OPENAI_|AZURE_OPENAI_|OTEL_)/i.test(key)) delete env[key];
+      if (/^(?:CODEX_|OPENAI_|AZURE_OPENAI_|OTEL_)/i.test(key) ||
+          (this.resolveProxy && /^(HTTP|HTTPS|ALL|NO)_PROXY$/i.test(key))) delete env[key];
+    if (proxy) env.HTTPS_PROXY = proxy;
     env.CODEX_HOME = this.directory;
     // These exact upstream targets emit operation outcomes, never values.
     env.RUST_LOG = 'codex_keyring_store=trace,codex_login::auth::storage=warn';
@@ -192,6 +226,8 @@ export class CodexUsageRuntime implements CodexUsagePort {
         'stdio://',
         '-c',
         'cli_auth_credentials_store="keyring"',
+        '-c',
+        'features.respect_system_proxy=true',
         '-c',
         'approval_policy="never"',
         '-c',
@@ -326,19 +362,16 @@ export class CodexUsageRuntime implements CodexUsagePort {
   private call(method: string, params?: unknown): Promise<any> {
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
+      // Native prompting and token renewal may overlap. A real denial still
+      // blocks immediately on stderr.
+      const credentialTimeout = this.loginStatus &&
+        ['initialize', 'account/read', 'getAuthStatus', 'account/login/start', 'account/logout'].includes(method);
       const timer = setTimeout(() => {
         this.pending.delete(id);
         // A credential operation that stops replying may still own a system
         // prompt. Stop this provider before the next queued RPC can run.
-        const credentialTimeout =
-          this.loginStatus &&
-          (method === 'initialize' ||
-            method === 'account/read' ||
-            method === 'getAuthStatus' ||
-            method === 'account/login/start' ||
-            method === 'account/logout');
         reject(credentialTimeout ? this.credentials.block() : unavailable());
-      }, 15000);
+      }, credentialTimeout ? 30000 : 15000);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.write({ id, method, ...(params === undefined ? {} : { params }) });
@@ -465,6 +498,9 @@ export class CodexUsageRuntime implements CodexUsagePort {
   async stop() {
     ++this.generation;
     this.startupCheck?.abort();
+    await this.retireChild();
+  }
+  private async retireChild() {
     const child = this.child;
     if (child) {
       child.kill();

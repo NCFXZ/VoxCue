@@ -291,10 +291,12 @@ export class KnowledgeCoordinator {
             await this.cancelBatch(false);
           for (const a of this.active.values())
             if (a.documentId === call.documentId) a.controller.abort();
-          if (call.op === 'invalidate')
-            return await this.core.invalidateDocument(call.documentId, signal);
-          await this.core.removeDocument(call.documentId, signal);
-          this.tasks.delete(call.documentId);
+          if (call.op === 'invalidate') {
+            await this.core.invalidateDocument(call.documentId, signal);
+          } else {
+            await this.core.removeDocument(call.documentId, signal);
+            this.tasks.delete(call.documentId);
+          }
           this.changeVersion++;
           return null;
         case 'remove-base': {

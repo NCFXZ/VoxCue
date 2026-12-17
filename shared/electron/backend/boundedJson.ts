@@ -1,5 +1,12 @@
 import { abortable } from './cancellable';
 
+// Chromium also reports interruptions after the response headers have arrived.
+export function isFetchTransportError(error: unknown) {
+  return error instanceof TypeError || (error instanceof Error &&
+    (/^(?:net::ERR_|(?:socket|connection) (?:closed|reset)\b)/i.test(error.message) ||
+      /^(?:ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_SOCKET)$/.test((error as NodeJS.ErrnoException).code ?? '')));
+}
+
 /** Bound response allocation even when Content-Length is missing or dishonest. */
 export async function boundedText(
   response: Response,

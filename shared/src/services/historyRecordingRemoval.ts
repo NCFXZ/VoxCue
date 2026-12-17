@@ -43,7 +43,12 @@ export async function removeHistoryRecord(recordId: string, options?: Parameters
   const desktop = window.desktop;
   if (inProgress.has(recordId)) throw new HistoryRemovalError('面试记录正在处理，请稍后重试。');
   inProgress.add(recordId);
+  let cancelledTitle = false;
   try {
+    if (/^[\w-]{1,100}$/.test(recordId) && desktop?.cancelInterviewTitle) {
+      await desktop.cancelInterviewTitle(recordId);
+      cancelledTitle = true;
+    }
     if (typeof indexedDB !== 'undefined') {
       try { await recoverInterviewDrafts(new Set([recordId])); }
       catch (error) {
@@ -71,6 +76,13 @@ export async function removeHistoryRecord(recordId: string, options?: Parameters
     }
     try { await desktop.recordings({ recordId, op: 'finish-remove' }); }
     catch { return cleanupPending; }
+  } catch (error) {
+    if (cancelledTitle) await historyRepository.updateTitle(recordId, record =>
+      record.titleStatus === 'pending'
+        ? { ...record, titleStatus: 'failed', titleError: '标题生成已停止，可重新生成。' }
+        : undefined,
+    ).catch(() => {});
+    throw error;
   } finally {
     inProgress.delete(recordId);
   }

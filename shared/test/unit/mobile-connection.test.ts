@@ -755,6 +755,25 @@ it('adopts PC drafts and debounces phone text including an explicit clear withou
   });
 });
 
+it.each(['result', 'snapshot'])('keeps an undo made while a draft write awaits its %s', async order => {
+  autoDraftAck = false;
+  const { controller, socket } = await connect(snapshot({ inputDraft: { text: 'A', manual: true, revision: 1 } }));
+  controller.setDraft('B');
+  await vi.advanceTimersByTimeAsync(400);
+  const sent = socket.sent.at(-1)!;
+  if (sent.type !== 'command') throw Error('Missing draft');
+  controller.setDraft('A');
+  const ack = { type: 'result', result: { requestId: sent.command.requestId, ok: true, inputDraftRevision: 2 } };
+  if (order === 'result') socket.receive(ack);
+  socket.receive({ type: 'snapshot', sequence: 2, snapshot: snapshot({
+    revision: 2, inputDraft: { text: 'B', manual: true, revision: 2 },
+  }) });
+  if (order === 'snapshot') socket.receive(ack);
+  expect(controller.getState()).toMatchObject({ draft: 'A', draftDirty: true });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.sent.at(-1)).toMatchObject({ command: { action: 'set-draft', text: 'A', expectedRevision: 2 } });
+});
+
 it('takes PC changes immediately while unrelated same-version snapshots do not swallow typing', async () => {
   const { controller, socket } = await connect(
     snapshot({ inputDraft: { text: 'PC first', revision: 1, manual: true } }),

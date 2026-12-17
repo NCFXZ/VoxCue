@@ -138,9 +138,12 @@ describe('官方账户额度边界', () => {
   });
   it('额度调用不调用推理或本机账本，检查身份并屏蔽原始错误', async () => {
     const refresh = vi.fn(async () => ({ providerQuotas: [observation()] }));
-    const access = vi.fn(async () => ({ account: 'synthetic' }));
+    const identity = { account: 'synthetic', accountId: 'opaque-17' };
+    const access = vi.fn(async () => identity);
     const ledger = { get: vi.fn(), add: vi.fn(), reset: vi.fn() };
-    const client = vi.fn();
+    const resetDate = '2026-12-01T00:00:00Z';
+    const getQuota = vi.fn(async () => ({ quotaSnapshots: { ai_credits: { resetDate } } }));
+    const client = vi.fn(async () => ({ rpc: { account: { getQuota } } }) as any);
     const service = new CopilotChatService({
       access,
       client,
@@ -151,13 +154,20 @@ describe('官方账户额度边界', () => {
     expect(access).toHaveBeenCalledTimes(2);
     expect(client).not.toHaveBeenCalled();
     expect(ledger.get).not.toHaveBeenCalled();
+    refresh.mockResolvedValueOnce({
+      providerQuotas: [observation({ budgetMetadata: { entitlement: 100, consumed: 25.5 } })],
+    });
+    expect((await service.accountUsage()).quotas[0].resetAt).toBe(Date.parse(resetDate));
+    expect(getQuota).toHaveBeenCalledExactlyOnceWith({ accountId: identity.accountId });
     refresh.mockRejectedValueOnce(Error('token=private-secret'));
     await expect(service.accountUsage()).rejects.toThrow('账户额度暂不可用');
     access.mockRejectedValueOnce(Error('account changed'));
     const calls = refresh.mock.calls.length;
     await expect(service.accountUsage()).rejects.toThrow('账户额度暂不可用');
     expect(refresh.mock.calls).toHaveLength(calls);
-    access.mockResolvedValueOnce({ account: 'first' }).mockResolvedValueOnce({ account: 'second' });
+    access
+      .mockResolvedValueOnce({ account: 'first', accountId: 'opaque-28' })
+      .mockResolvedValueOnce({ account: 'second', accountId: 'opaque-39' });
     await expect(service.accountUsage()).rejects.toThrow('账户额度暂不可用');
     const router = new SelectedChatService(() => service);
     expect((await router.accountUsage())?.provider).toBe('copilot');

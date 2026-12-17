@@ -11,6 +11,46 @@ import { holdOperationLease, operationLeaseAbsent, validLeaseToken } from './ope
 
 const stagePrefix = 'voxcue-account-export-';
 
+async function stageIdentity(root: string) {
+  const stat = await fs.lstat(root, { bigint: true });
+  if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root) !== root ||
+      (process.getuid && stat.uid !== BigInt(process.getuid())))
+    throw Error('临时导出路径已变化。');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+}
+async function stageOwner(root: string) {
+  const marker = path.join(root, '.owner'), info = await fs.lstat(marker);
+  if (!info.isFile() || info.nlink !== 1 || info.size > 256 || (process.getuid && info.uid !== process.getuid()))
+    throw Error('临时导出路径已变化。');
+  return JSON.parse(await fs.readFile(marker, 'utf8'));
+}
+function matchesOwner(owner: Record<string, unknown>, stage: string, identity: string, allowV2: boolean) {
+  return owner?.kind === 'voxcue-account-export' && owner.stage === stage &&
+    owner.token === stage.slice(stagePrefix.length) &&
+    ((allowV2 && owner.version === 2 && Object.keys(owner).length === 4) ||
+      (owner.version === 3 && owner.identity === identity && Object.keys(owner).length === 5));
+}
+async function checkLiveStage({ root, identity }: { root: string; identity: string }) {
+  try {
+    if (await stageIdentity(root) === identity && matchesOwner(await stageOwner(root), path.basename(root), identity, false))
+      return;
+  } catch { /* Do not expose a path or invalid marker bytes in the IPC error. */ }
+  throw Error('临时导出路径已变化。');
+}
+
+async function removeExportStage(root: string) {
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  if (entries.some(entry => entry.isDirectory()
+    ? !['data', 'images', 'moved-images'].includes(entry.name)
+    : !entry.isFile() || !['.owner', '资料.zip'].includes(entry.name)))
+    throw Error('临时导出路径已变化。');
+  // Leave the marker for startup recovery if any plaintext is still busy.
+  for (const entry of entries)
+    if (entry.name !== '.owner') await fs.rm(path.join(root, entry.name), { recursive: entry.isDirectory(), force: true });
+  await fs.rm(path.join(root, '.owner'), { force: true });
+  await fs.rmdir(root);
+}
+
 export async function recoverAccountExports(temporary = os.tmpdir()) {
   const parent = await fs.realpath(temporary);
   for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
@@ -20,14 +60,8 @@ export async function recoverAccountExports(temporary = os.tmpdir()) {
     if (!legacy && !validLeaseToken(token)) continue;
     const root = path.join(parent, entry.name);
     try {
-      const stat = await fs.lstat(root);
-      if (await fs.realpath(root) !== root || (process.getuid && stat.uid !== process.getuid())) continue;
-      const marker = path.join(root, '.owner');
-      const info = await fs.lstat(marker);
-      if (!info.isFile() || info.size > 256 || info.uid !== stat.uid) continue;
-      const owner = JSON.parse(await fs.readFile(marker, 'utf8'));
-      if (!(await fs.readdir(root)).every(name =>
-        ['.owner', 'data', 'images', '资料.zip', 'moved-images'].includes(name))) continue;
+      const identity = await stageIdentity(root);
+      const owner = await stageOwner(root);
       if (legacy) {
         const pid = typeof owner === 'number' ? owner :
           owner?.kind === 'voxcue-account-export' && owner.stage === entry.name &&
@@ -37,11 +71,11 @@ export async function recoverAccountExports(temporary = os.tmpdir()) {
           if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
         }
       } else {
-        if (owner?.version !== 2 || owner.kind !== 'voxcue-account-export' || owner.stage !== entry.name ||
-            owner.token !== token || Object.keys(owner).length !== 4 ||
+        if (!matchesOwner(owner, entry.name, identity, true) ||
             !(await operationLeaseAbsent('account-export-stage', token))) continue;
       }
-      await fs.rm(root, { recursive: true, force: true });
+      if (await stageIdentity(root) !== identity) continue;
+      await removeExportStage(root);
     } catch { /* Preserve unknown, inaccessible and concurrently removed directories. */ }
   }
 }
@@ -120,6 +154,7 @@ export class AccountArchive {
     token: string;
     owner: string;
     root: string;
+    identity: string;
     destination: string;
     remaining: number;
     personal: boolean;
@@ -169,10 +204,8 @@ export class AccountArchive {
     if (!active) return;
     try {
       await active.file?.handle.close();
-      const real = await fs.realpath(active.root);
-      if (real !== active.root || !path.basename(real).startsWith(stagePrefix))
-        throw Error('临时导出路径已变化。');
-      await fs.rm(real, { recursive: true, force: true });
+      await checkLiveStage(active);
+      await removeExportStage(active.root);
     } finally {
       await active.releaseLease();
     }
@@ -209,6 +242,7 @@ export class AccountArchive {
       return { ok: false, error: '无效的导出请求。' };
     if (this.closed) return { ok: false, error: '资料导出已关闭。' };
     if (this.busy || this.cancelling) return { ok: false, error: '资料正在导出，请稍候。' };
+    if (call.action === 'begin' && this.active) return { ok: false, error: '已有资料正在导出。' };
     this.busy = true;
     const generation = this.generation;
     try {
@@ -216,7 +250,6 @@ export class AccountArchive {
       if (call.action === 'begin') {
         if (!Number.isSafeInteger(call.files) || call.files < 1 || call.files > 100000)
           throw Error('导出文件数量无效。');
-        if (this.active) throw Error('已有资料正在导出。');
         const destination = await this.ports.choose();
         if (generation !== this.generation || this.closed) throw Error('导出已取消或账号已变化。');
         if (!destination) return { ok: true, canceled: true };
@@ -231,8 +264,10 @@ export class AccountArchive {
         const stageId = randomUUID().replaceAll('-', '');
         const root = path.join(await fs.realpath(os.tmpdir()), stagePrefix + stageId);
         const releaseLease = await holdOperationLease('account-export-stage', stageId);
+        let identity: string;
         try {
           await fs.mkdir(root, { mode: 0o700 });
+          identity = await stageIdentity(root);
           if (generation !== this.generation || this.closed) {
             await fs.rmdir(root);
             throw Error('导出已取消或账号已变化。');
@@ -248,6 +283,7 @@ export class AccountArchive {
           owner,
           token: randomUUID(),
           root,
+          identity,
           destination: path.join(parent, path.basename(destination)),
           remaining: call.files,
           personal: false,
@@ -259,7 +295,7 @@ export class AccountArchive {
           releaseLease,
         };
         await fs.writeFile(path.join(root, '.owner'), JSON.stringify({
-          kind: 'voxcue-account-export', version: 2, stage: path.basename(root), token: stageId,
+          kind: 'voxcue-account-export', version: 3, stage: path.basename(root), token: stageId, identity,
         }), { mode: 0o600, flag: 'wx' });
         for (const folder of ['个人信息', '面试记录', '知识库'])
           await fs.mkdir(path.join(root, 'data', folder), { recursive: true, mode: 0o700 });
@@ -269,11 +305,12 @@ export class AccountArchive {
       const a = this.active;
       if (!a || a.owner !== owner || a.token !== call.token)
         throw Error('导出已取消或账号已变化。');
-      a.timer.refresh();
       if (call.action === 'cancel') {
         await this.cancelCurrent();
         return { ok: true, canceled: true };
       }
+      if (call.action !== 'chunk' && call.action !== 'end') await checkLiveStage(a);
+      if (this.active !== a) throw Error('导出已取消或账号已变化。');
       if (call.action === 'stageImage') {
         if (a.file || !validImageId(call.id) || a.stagedImages.has(call.id) || a.stagedImages.size >= 8192 ||
           !(call.bytes instanceof Uint8Array) || call.bytes.byteLength > 8 * 1024 ** 2)
@@ -402,6 +439,7 @@ export class AccountArchive {
         const zip = path.join(a.root, '资料.zip');
         await (this.ports.zip ?? zipDirectory)(path.join(a.root, 'data'), zip, a.controller.signal);
         await this.outputRecovery;
+        await checkLiveStage(a);
         if (await fs.realpath(path.dirname(a.destination)) !== path.dirname(a.destination)) throw Error('临时导出路径已变化。');
         if (this.active !== a) throw Error('导出已取消或账号已变化。');
         try {
@@ -424,6 +462,9 @@ export class AccountArchive {
       return { ok: false, error: error instanceof Error ? error.message : '资料导出失败。' };
     } finally {
       this.busy = false;
+      // Count inactivity from completion, including a timer that fired while busy.
+      if (this.active?.owner === owner && (call.action === 'begin' || this.active.token === call.token))
+        this.active.timer.refresh();
       for (const resolve of this.idleWaiters.splice(0)) resolve();
     }
   }

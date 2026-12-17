@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +63,27 @@ test('same-size corrupt cache files are rejected and preserved', async () => {
   await expect(cachedPublicFile(sha256, populate)).rejects.toThrow('SHA-256 mismatch');
   expect(populate).not.toHaveBeenCalled();
   expect(await readFile(file)).toEqual(corrupt);
+});
+
+test('an opt-in recovery verifies a separate copy and reuses it offline', async () => {
+  const file = publicModelCache('files', sha256);
+  await mkdir(path.dirname(file), { recursive: true });
+  const corrupt = Buffer.alloc(content.length, 1);
+  await writeFile(file, corrupt);
+  const recovery = { recoverCorrupt: true };
+  expect(await cachedPublicFile(sha256, undefined, recovery)).toBeUndefined();
+  await expect(cachedPublicFile(sha256, (temp: string) => writeFile(temp, corrupt), recovery))
+    .rejects.toThrow('SHA-256 mismatch');
+  const recovered = await cachedPublicFile(sha256, (temp: string) => writeFile(temp, content), recovery);
+  expect(recovered).not.toBe(file);
+  expect(await readFile(recovered)).toEqual(content);
+  expect(await cachedPublicFile(sha256, undefined, recovery)).toBe(recovered);
+  expect(await readFile(file)).toEqual(corrupt);
+  await unlink(file);
+  expect(await cachedPublicFile(sha256, undefined, recovery)).toBe(recovered);
+  const populate = vi.fn();
+  expect(await cachedPublicFile(sha256, populate, recovery)).toBe(recovered);
+  expect(populate).not.toHaveBeenCalled();
 });
 
 test('failed validation cleans partial files and allows a verified retry', async () => {

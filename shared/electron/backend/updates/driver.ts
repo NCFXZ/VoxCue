@@ -204,33 +204,60 @@ export function configurePlatformUpdates(
     return { file, identity: observed, fileId: partialIdentity(stat) };
   }
   async function collectInstalledFiles() {
-    if (!cache || !cache.ownedInstallers().length || target !== 'windows-x64') return;
+    if (!cache || target !== 'windows-x64') return;
+    const items = [...cache.ownedInstallers()];
+    await cache.collectArchived(lifetime.signal, async rows => retireInstallers(rows, await pendingDirectory()));
+    const prior = cache.info();
+    // Earlier signed downloads used the exact public name in pending. Only
+    // migrate that stock slot when both the signed journal and Builder agree.
+    const legacy = prior && options.validate && 'voxcueSignature' in prior &&
+      compareVersions(prior.version, updater.currentVersion.version) <= 0 &&
+      !items.some(item => item.info.path === prior.path && !item.slot) ? prior : undefined;
+    if (!items.length && !legacy) return;
     const pending = await pendingDirectory();
+    if (legacy) {
+      try {
+        const metadata = await cachedInfo(pending);
+        if (metadata?.fileName === legacy.path && metadata.sha512 === legacy.sha512) {
+          const file = path.join(pending, legacy.path);
+          const stat = await lstat(file, { bigint: true });
+          const marker = await lstat(path.join(pending, 'update-info.json'), { bigint: true });
+          const identity = partialIdentity(stat);
+          if (identity && stat.nlink === 1n && marker.isFile() && marker.nlink === 1n &&
+              stat.ctimeNs <= marker.mtimeNs && file !== native.installerPath)
+            items.push({ info: legacy, identity });
+        }
+      } catch { /* Missing or replaced legacy evidence cannot authorize removal. */ }
+    }
+    await cache.forgetInstallers(await retireInstallers(items, pending, legacy));
+  }
+  async function retireInstallers(items: ReturnType<UpdateCache['ownedInstallers']>, pending: string, legacy?: PlatformUpdateInfo) {
     const retired = new Set<string>();
-    for (const item of cache.ownedInstallers()) {
+    for (const item of items) {
       lifetime.signal.throwIfAborted();
       if (compareVersions(item.info.version, updater.currentVersion.version) > 0) continue;
       const file = path.join(pending, stockName(item.info.selectedRelease.binary.name, item.slot));
       if (file === native.installerPath) continue;
       try {
         const before = await lstat(file, { bigint: true });
-        if (before.nlink === 1n && partialIdentity(before) === item.identity) {
-          const verified = await verifyInstallerFile(file, item.info, lifetime.signal);
+        if (partialIdentity(before) === item.identity) {
+          if (before.nlink !== 1n) continue;
+          const verified = await verifyInstallerFile(file, item.info, lifetime.signal, item.info === legacy);
           if (verified) {
             const after = await lstat(file, { bigint: true });
             lifetime.signal.throwIfAborted();
-            if (file === native.installerPath) continue;
-            if (after.nlink === 1n && partialIdentity(after) === item.identity &&
+            if (file === native.installerPath || after.nlink !== 1n) continue;
+            if (partialIdentity(after) === item.identity &&
                 installerIdentity(file, item.info, after) === verified.identity) await unlink(file);
           }
         }
-        retired.add(item.identity);
+        if (item.info !== legacy) retired.add(item.identity);
       } catch (error) {
-        if (absent(error)) retired.add(item.identity);
+        if (item.info !== legacy && absent(error)) retired.add(item.identity);
         // Keep the record on sharing violations or I/O failure for the next check.
       }
     }
-    await cache.forgetInstallers(retired);
+    return retired;
   }
   async function removePartial(info: PlatformUpdateInfo) {
     const pending = await pendingDirectory();
@@ -314,7 +341,16 @@ export function configurePlatformUpdates(
             try {
               const identity = partialIdentity(await handle.stat({ bigint: true }));
               if (!identity) throw Error('Cannot identify the partial update file');
-              await cache.recordPartial(identity, slot);
+              try {
+                await cache.recordPartial(identity, slot);
+              } catch (error) {
+                // The durable journal cannot authorize a later cleanup. Retire
+                // only the still-open empty file we just claimed exclusively.
+                const current = await lstat(destination, { bigint: true });
+                if (current.nlink === 1n && !current.size && partialIdentity(current) === identity)
+                  await unlink(destination);
+                throw error;
+              }
             } finally {
               await handle.close();
             }

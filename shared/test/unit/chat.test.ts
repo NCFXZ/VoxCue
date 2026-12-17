@@ -56,6 +56,34 @@ function sse(events: unknown[]) {
   );
 }
 describe('原生 ChatGPT 请求与用量', () => {
+  it('allows a slow managed credential renewal before the model fetch', async () => {
+    const original = AbortSignal.timeout;
+    const short = new AbortController();
+    const service = new ChatGPTService({
+      access: async () => { short.abort(); return codexAccess(); },
+      ledger: await ledger(), fetch: async () => Response.json(models),
+    });
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(ms => ms === 20000 ? short.signal : original(ms));
+    try { await expect(service.models()).resolves.toHaveLength(2); }
+    finally { spy.mockRestore(); }
+  });
+  it('also allows the managed credential deadline during the post-fetch account check', async () => {
+    const original = AbortSignal.timeout;
+    const short = new AbortController();
+    let reads = 0;
+    const service = new ChatGPTService({
+      access: async () => {
+        if (++reads === 2) short.abort();
+        return codexAccess();
+      },
+      ledger: await ledger(), fetch: async () => Response.json(models),
+    });
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => ms === 20000 ? short.signal : original(ms));
+    try {
+      await expect(service.models()).resolves.toHaveLength(2);
+      expect(reads).toBe(2);
+    } finally { spy.mockRestore(); }
+  });
   it('旧账本的长 ID 压缩后仍可去重，与普通 ID 独立，重置后迟到事件不重复计数', async () => {
     const usage = await ledger();
     const tokens = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
@@ -277,6 +305,8 @@ describe('原生 ChatGPT 请求与用量', () => {
   });
   it.each([
     new TypeError('synthetic connection reset'),
+    new Error('net::ERR_PROXY_CONNECTION_FAILED'),
+    new Error('net::ERR_CONTENT_LENGTH_MISMATCH'),
     new DOMException('synthetic deadline', 'TimeoutError'),
   ])('模型目录的受控网络故障也保留分类', async (error) => {
     const service = new ChatGPTService({
@@ -287,9 +317,19 @@ describe('原生 ChatGPT 请求与用量', () => {
     const failure = await service.models().catch((value) => value);
     expect(failure).toBeInstanceOf(ChatServiceError);
     expect(failure.detail.code).toBe(
-      error instanceof TypeError ? 'network_error' : 'response_headers_timeout',
+      error.name === 'TimeoutError' ? 'response_headers_timeout' : 'network_error',
     );
     expect(failure.message).not.toContain('synthetic');
+  });
+  it('preserves transport errors while reading the catalog body', async () => {
+    const service = new ChatGPTService({
+      access: async () => codexAccess('synthetic', 'synthetic'),
+      ledger: await ledger(),
+      fetch: async () => new Response(new ReadableStream({
+        start(controller) { controller.error(new Error('net::ERR_CONTENT_LENGTH_MISMATCH')); },
+      })),
+    });
+    await expect(service.models()).rejects.toMatchObject({ detail: { code: 'network_error' } });
   });
   it('使用账户模型顺序、完整上下文和实际搜索工具，保留来源与服务端用量', async () => {
     const usage = await ledger();

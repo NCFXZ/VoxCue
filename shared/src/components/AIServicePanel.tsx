@@ -100,8 +100,6 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
     async enable(server) {
       await selfHostedServers.select(server.id);
       await auth.connect('self-hosted');
-      if (useAuth.getState().session?.mode === 'self-hosted')
-        void useChatConnection.getState().load(true, true);
     },
     disable: () => auth.disable(),
     async saved(id) {

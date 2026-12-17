@@ -7,6 +7,7 @@ import type {
 } from '../../contracts/cloudAccount';
 import { createHash } from 'node:crypto';
 import { boundedJson } from '../boundedJson';
+import { abortable } from '../cancellable';
 import type { MigrationPasswords } from './migrationPasswords';
 import { receiptHash, type AccountErasureReceipts } from './erasureReceipts';
 import {
@@ -189,7 +190,7 @@ export class CloudAccountClient {
       migrationPasswords?: MigrationPasswords;
       erasures?: AccountErasureReceipts;
       blockedErasureOwner?: (id: string) => boolean;
-      forgetMigrationPasswordForEmail?(email: string): Promise<void>;
+      forgetMigrationPasswordForEmail?(email: string, rejectedPassword?: string): Promise<void>;
     },
   ) {}
   private state(): CloudAccountState {
@@ -221,6 +222,7 @@ export class CloudAccountClient {
     const isolated = new CloudAccountClient({
       ...this.options,
       migrationPasswords: undefined,
+      forgetMigrationPasswordForEmail: undefined,
       fetcher: async (input, init) => {
         const deadline = checkingPassword
           ? init?.signal ? AbortSignal.any([init.signal, signal]) : signal
@@ -286,6 +288,7 @@ export class CloudAccountClient {
       current.expiresAt <= Date.now()
     )
       throw Error('Attribution unavailable');
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
     const response = await (this.options.fetcher ?? fetch)(
       this.options.origin + '/v2/telemetry/identity',
       {
@@ -293,7 +296,7 @@ export class CloudAccountClient {
         credentials: 'omit',
         cache: 'no-store',
         redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+        signal: deadline,
         headers: {
           'content-type': 'application/json',
           authorization: 'Bearer ' + current.accessToken,
@@ -305,7 +308,7 @@ export class CloudAccountClient {
       void response.body?.cancel().catch(() => {});
       throw Error('Attribution unavailable');
     }
-    return boundedJson(response, 8192);
+    return boundedJson(response, 8192, deadline);
   }
   isCurrentSession(id: unknown) {
     return !!this.current && this.current.sessionId === id;
@@ -355,38 +358,42 @@ export class CloudAccountClient {
     token?: string,
     signal?: AbortSignal,
   ) {
+    const timeout = AbortSignal.timeout(12_000);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const response = await (this.options.fetcher ?? fetch)(this.options.origin + route, {
       method,
       redirect: 'error',
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(12_000)])
-        : AbortSignal.timeout(12_000),
+      signal: deadline,
       headers: {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         ...(token ? { authorization: 'Bearer ' + token } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    signal?.throwIfAborted();
-    if (response.status === 401 && route !== '/v1/account/delete') await this.clear();
+    if (deadline.aborted) void response.body?.cancel().catch(() => {});
+    deadline.throwIfAborted();
+    // Login and deletion need the rejection code before retiring credentials.
+    const login = route === '/v1/auth/login';
+    const deferredUnauthorized = response.status === 401 && (login || route === '/v1/account/delete');
+    if (!deferredUnauthorized) await this.clearUnauthorized(response);
     const reader = response.body?.getReader();
     if (!reader) {
-      if (response.status === 401) await this.clear();
+      if (deferredUnauthorized) await this.clear();
       throw new Failure('服务器响应无效。');
     }
     let size = 0;
     const parts: Uint8Array[] = [];
     try {
       for (;;) {
-        const chunk = await reader.read();
+        const chunk = await abortable(reader.read(), deadline);
         if (chunk.done) break;
         size += chunk.value.byteLength;
         if (size > 32768) throw new Failure('服务器响应过大。');
         parts.push(chunk.value);
       }
     } catch (error) {
-      if (response.status === 401) await this.clear();
       void reader.cancel().catch(() => {});
+      if (deferredUnauthorized) await this.clear();
       throw error;
     } finally {
       reader.releaseLock();
@@ -395,7 +402,7 @@ export class CloudAccountClient {
     try {
       result = record(JSON.parse(Buffer.concat(parts).toString('utf8')));
     } catch (error) {
-      if (response.status === 401) await this.clear();
+      if (deferredUnauthorized) await this.clear();
       throw error;
     }
     if (!response.ok) {
@@ -403,11 +410,12 @@ export class CloudAccountClient {
       try {
         code = record(result.error).code;
       } catch (error) {
-        if (response.status === 401) await this.clear();
+        if (deferredUnauthorized) await this.clear();
         throw error;
       }
-      if (response.status === 401 && code !== 'invalid_credentials') await this.clear();
-      if (response.status === 403 && code === 'account_disabled') await this.clear();
+      if (deferredUnauthorized && code !== 'invalid_credentials') await this.clear();
+      if (!login && response.status === 403 && code === 'account_disabled')
+        await this.clearDisabledAccount(!!token || route === '/v1/auth/refresh');
       const retry = Number(response.headers.get('retry-after'));
       throw new Failure(
         safeMessage(code, '服务暂不可用，请稍后重试。'),
@@ -443,12 +451,27 @@ export class CloudAccountClient {
     this.verified = false;
     await this.options.vault.clear();
   }
+  private async clearUnauthorized(response: Response) {
+    if (response.status !== 401) return;
+    try { await this.clear(); }
+    catch (error) {
+      void response.body?.cancel().catch(() => {});
+      throw error;
+    }
+  }
+  private async clearDisabledAccount(associated = true) {
+    const id = associated && this.current?.user.id;
+    try { await this.clear(); }
+    finally { if (id) await this.options.migrationPasswords?.forget(id); }
+  }
   private async access(signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!this.current) throw new Failure('请先登录 VoxCue 账号。', 401);
     if (this.current.expiresAt <= Date.now() + 30_000) {
       const userId = this.current.user.id;
       try {
+        // Rotation consumes the old token. Finish the bounded request and persist
+        // its replacement under the account lock even if its caller retires.
         await this.save(
           await this.request(
             '/v1/auth/refresh',
@@ -456,13 +479,12 @@ export class CloudAccountClient {
             {
               refreshToken: this.current.refreshToken,
             },
-            undefined,
-            signal,
           ),
           userId,
         );
+        signal?.throwIfAborted();
       } catch (error) {
-        if (error instanceof Failure && error.status === 401) await this.clear();
+        if (this.current && error instanceof Failure && error.status === 401) await this.clear();
         throw error;
       }
     }
@@ -470,17 +492,7 @@ export class CloudAccountClient {
   }
   private async authorized(route: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const token = await this.access(signal);
-    try {
-      return await this.request(route, method, body, token, signal);
-    } catch (error) {
-      if (
-        error instanceof Failure &&
-        error.status === 401 &&
-        !(route === '/v1/account/delete' && error.code === 'invalid_credentials')
-      )
-        await this.clear();
-      throw error;
-    }
+    return this.request(route, method, body, token, signal);
   }
   /** Main only: one transfer/rotation in flight; at most two callers wait for up to two seconds. */
   cancelTransfers(userId: string, syncId: string) {
@@ -513,14 +525,14 @@ export class CloudAccountClient {
       if (!(body instanceof Uint8Array) && !binary)
         return await this.authorized(route, method, body, signal);
       const token = await this.access(signal);
+      const timeout = AbortSignal.timeout(120_000);
+      const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const response = await (this.options.fetcher ?? fetch)(this.options.origin + route, {
         method,
         redirect: 'error',
         // One MiB transfers must tolerate slow uplinks; explicit owner cancellation
         // still interrupts immediately without waiting for this total deadline.
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(120_000)])
-          : AbortSignal.timeout(120_000),
+        signal: deadline,
         headers: {
           authorization: 'Bearer ' + token,
           ...(body instanceof Uint8Array
@@ -532,8 +544,9 @@ export class CloudAccountClient {
         },
         ...(body instanceof Uint8Array ? { body: Buffer.from(body) } : {}),
       });
-      signal?.throwIfAborted();
-      if (response.status === 401) await this.clear();
+      if (deadline.aborted) void response.body?.cancel().catch(() => {});
+      deadline.throwIfAborted();
+      await this.clearUnauthorized(response);
       const binaryResponse = binary && response.ok;
       const reader = response.body?.getReader();
       if (!reader) throw new Failure('云端响应无效。');
@@ -541,7 +554,7 @@ export class CloudAccountClient {
       let bytes = 0;
       try {
         for (;;) {
-          const chunk = await reader.read();
+          const chunk = await abortable(reader.read(), deadline);
           if (chunk.done) break;
           bytes += chunk.value.byteLength;
           if (bytes > (binaryResponse ? 1048576 : 32768))
@@ -556,12 +569,11 @@ export class CloudAccountClient {
       }
       const result = Buffer.concat(chunks);
       if (!response.ok) {
-        if (response.status === 401) await this.clear();
         let code = '';
         try {
           code = JSON.parse(result.toString()).error?.code;
         } catch {}
-        if (response.status === 403 && code === 'account_disabled') await this.clear();
+        if (response.status === 403 && code === 'account_disabled') await this.clearDisabledAccount();
         throw new Failure(
           safeMessage(code, '云同步请求失败，请稍后重试。'),
           response.status,
@@ -686,10 +698,21 @@ export class CloudAccountClient {
             ...(action === 'login' ? {} : { challengeId: call.challengeId, code: call.code }),
             ...(action === 'reset' ? {} : { deviceLabel: this.options.deviceLabel }),
           },
-        );
+        ).catch(async error => {
+          if (action === 'login' && error instanceof Failure) {
+            if (error.status === 401 && error.code === 'invalid_credentials') {
+              try { await this.options.forgetMigrationPasswordForEmail?.(call.email as string, password); }
+              finally { await this.clear(); }
+            } else if (error.status === 403 && error.code === 'account_disabled') {
+              try { await this.options.forgetMigrationPasswordForEmail?.(call.email as string); }
+              finally { await this.clear(); }
+            }
+          }
+          throw error;
+        });
         if (action === 'reset') {
-          await this.clear();
-          await this.options.forgetMigrationPasswordForEmail?.(call.email);
+          try { await this.clear(); }
+          finally { await this.options.forgetMigrationPasswordForEmail?.(call.email); }
           return { ok: true, state: this.state(), message: '密码已重置，请重新登录。' };
         }
         await this.save(result);
@@ -738,13 +761,18 @@ export class CloudAccountClient {
               : '服务器尚未确认注销结果，本机资料已保留。当前账号服务不支持回执核实。');
           }
         }
-        if (pending) await erasures!.commit(pending.entry);
         // A local vault I/O failure must not hide an irreversible server confirmation.
-        // Main retires all writers and retries the complete local erasure using its persisted marker.
         if (pending) {
-          // The persisted session still identifies shared files if cleanup is interrupted.
           this.current = null;
           this.verified = false;
+          try {
+            await erasures!.commit(pending.entry);
+          } catch {
+            // Retry only the local marker. Keep the original intent until main
+            // has retired all writers and completed the owner's erasure.
+            try { await erasures!.commit(pending.entry); }
+            catch { await this.options.vault.clear().catch(() => {}); }
+          }
         } else await this.clear().catch(() => {});
         return { ok: true, state: this.state(), message: '账号已删除。' };
       } else if (action === 'sessions') {
@@ -777,6 +805,12 @@ export class CloudAccountClient {
       } else throw new Failure('账号操作无效。');
       return { ok: true, state: this.state() };
     } catch (error) {
+      // A pending erasure may already be final on the server. Never offer
+      // offline access from stale credentials while its status is unknown.
+      if (input?.action === 'status' && this.current && this.options.erasures?.hasPending(this.current.user.id)) {
+        this.current = null;
+        this.verified = false;
+      }
       return {
         ok: false,
         state: this.state(),

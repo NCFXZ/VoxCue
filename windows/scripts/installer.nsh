@@ -15,6 +15,39 @@ Var VoxCueDeleteData
 Var VoxCueInstallDirectory
 Var VoxCueCanChangePath
 !define VOXCUE_INSTALLER_DATA_INCLUDE "${__FILEDIR__}\installer-data.nsh"
+!ifdef VOXCUE_INSTALLER_CACHE & APP_ID
+  !if "${APP_ID}" == "com.voxcue.desktop"
+    !macro VoxCueBaseline ACTION
+      InitPluginsDir
+      File "/oname=$PLUGINSDIR\VoxCue.InstallerCache.exe" "${VOXCUE_INSTALLER_CACHE}"
+      nsExec::Exec '"$PLUGINSDIR\VoxCue.InstallerCache.exe" ${ACTION}'
+      Pop $0
+      ${If} $0 != 0
+        ; A scanner can briefly hold the baseline. Retry once without
+        ; changing the result of the completed installation or uninstall.
+        Sleep 500
+        nsExec::Exec '"$PLUGINSDIR\VoxCue.InstallerCache.exe" ${ACTION}'
+        Pop $0
+      ${EndIf}
+      ClearErrors
+    !macroend
+    !ifdef BUILD_UNINSTALLER
+      ; Builder registers the StdUtils plug-in asynchronously with this include.
+      ; Expand isUpdated only once all plug-in directories have been added.
+      !macro customHeader
+        Function un.onUninstSuccess
+          ${IfNot} ${isUpdated}
+            !insertmacro VoxCueBaseline "remove"
+          ${EndIf}
+        FunctionEnd
+      !macroend
+    !else
+      !macro customInstall
+        !insertmacro VoxCueBaseline 'record "$EXEPATH"'
+      !macroend
+    !endif
+  !endif
+!endif
 !ifndef BUILD_UNINSTALLER
   !ifndef VOXCUE_INSTALLER_PREVIEW
     !include "${__FILEDIR__}\installer-path.nsh"

@@ -9,6 +9,9 @@ import {
   copilotAuthorizationUrl,
 } from '../../../shared/electron/backend/copilot/auth';
 import { CopilotChatService } from '../../../shared/electron/backend/copilot/service';
+import { publicFailure } from '../../electron/backend/chat/errors';
+import { CHAT_MODEL_CATALOG_TTL_MS } from '../../electron/contracts/chat';
+import { useChatConnection } from '../../src/stores/chatConnection';
 import { UsageLedger } from '../../electron/backend/chat/usage';
 import { CopilotCallUsage } from '../../electron/backend/telemetry/copilotCalls';
 import { isCopilotCallUsageDetail } from '../../electron/contracts/telemetryAi';
@@ -24,28 +27,39 @@ import {
 
 const authorize =
   'https://github.com/login/oauth/authorize?client_id=official-sdk&state=state&code_challenge=challenge&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A12345%2Fcallback';
+const githubAccount = {
+  kind: 'gitHub', accountId: 'private-id', host: 'https://github.com', login: 'Example', supportsInference: true,
+};
 function authentication(
   steps: any[] = [
     {
       kind: 'completed',
-      result: { status: 'completed', host: 'https://github.com', login: 'Example' },
+      account: githubAccount,
     },
   ],
   credentialAccess?: ProviderCredentialAccess,
   retire?: () => Promise<void>,
 ) {
   let saved: AuthSession | null = null;
+  let prompt = false;
   const accounts = {
+    list: vi.fn(async () => [githubAccount]),
+    setActive: vi.fn(async (_id) => {}),
+    getActive: vi.fn(async (): Promise<typeof githubAccount | null> => githubAccount),
     getStatus: vi.fn(async () => ({
       isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Example',
     })),
     logout: vi.fn(async () => ({ ok: true })),
     login: {
-      begin: vi.fn(async () => ({
-        flowId: 'private-flow',
-        step: { kind: 'open-url', url: authorize },
-      })),
-      advance: vi.fn(async () => steps.shift()),
+      begin: vi.fn(async () => {
+        prompt = true;
+        return { flowId: 'private-flow' };
+      }),
+      advance: vi.fn(async () => {
+        if (!prompt) return steps.shift();
+        prompt = false;
+        return { kind: 'open-url', url: authorize };
+      }),
       cancel: vi.fn(async () => {}),
     },
   };
@@ -56,7 +70,8 @@ function authentication(
   const read = vi.fn(async () => saved);
   const service = new CopilotAuthService({
     storage: { read, write },
-    control: async () => ({ rpc: { accounts, gitHubAuth: { getStatus: accounts.getStatus } } }) as any,
+    client: async () => ({ rpc: { account: { authenticate: accounts.login, list: accounts.list } } }) as any,
+    control: async () => ({ rpc: { account: accounts, gitHubAuth: { getStatus: accounts.getStatus } } }) as any,
     openBrowser,
     credentialAccess,
     retire,
@@ -69,6 +84,9 @@ describe('Copilot 浏览器授权边界', () => {
     expect(await service.verifiedSession()).toBeNull();
     expect(accounts.getStatus).not.toHaveBeenCalled();
     const session = await service.signIn();
+    expect(accounts.setActive).toHaveBeenCalledExactlyOnceWith({ accountId: 'private-id' });
+    expect(accounts.getStatus).toHaveBeenCalledExactlyOnceWith();
+    accounts.getStatus.mockClear();
     expect(await service.verifiedSession()).toEqual(session);
     expect(accounts.getStatus).toHaveBeenCalledExactlyOnceWith();
     accounts.getStatus.mockRejectedValueOnce(Error('offline'));
@@ -77,6 +95,23 @@ describe('Copilot 浏览器授权边界', () => {
       isAuthenticated: true, authType: 'user', host: 'https://github.com', login: 'Changed',
     });
     expect(await service.verifiedSession()).toBeNull();
+  });
+  it('重启后只恢复已保存的 GitHub 账号，拒绝同名歧义和运行时选错账号', async () => {
+    const { service, accounts, write } = authentication();
+    await service.signIn();
+    accounts.getActive.mockResolvedValueOnce(null);
+    await expect(service.access()).resolves.toMatchObject({ accountId: 'private-id' });
+    expect(accounts.list).toHaveBeenCalledOnce();
+    expect(accounts.setActive).toHaveBeenCalledTimes(2);
+    accounts.getActive.mockResolvedValueOnce(null);
+    accounts.list.mockResolvedValueOnce([githubAccount, { ...githubAccount, accountId: 'other' }]);
+    await expect(service.access()).rejects.toThrow('已失效');
+    expect(accounts.setActive).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledOnce();
+    const mismatch = authentication();
+    mismatch.accounts.getActive.mockResolvedValueOnce({ ...githubAccount, accountId: 'other' });
+    await expect(mismatch.service.signIn()).rejects.toThrow('授权未完成');
+    expect(mismatch.write).not.toHaveBeenCalled();
   });
   it('只打开 GitHub PKCE + 本机回调；只保存无凭据的身份元数据', async () => {
     for (const url of [
@@ -95,7 +130,7 @@ describe('Copilot 浏览器授权边界', () => {
     });
     expect(openBrowser).toHaveBeenCalledWith(authorize);
     expect(JSON.stringify(write.mock.calls)).not.toMatch(/token|private-flow|challenge/);
-    expect(await service.access()).toEqual({ account: 'copilot:github.com:Example' });
+    expect(await service.access()).toEqual({ account: 'copilot:github.com:Example', accountId: 'private-id' });
     accounts.getStatus.mockResolvedValueOnce({
       isAuthenticated: true, authType: 'gh-cli', host: 'https://github.com', login: 'Example',
     });
@@ -122,6 +157,7 @@ describe('Copilot 浏览器授权边界', () => {
   it('退出后不接受迟到的运行时身份检查', async () => {
     const { service, accounts } = authentication();
     await service.signIn();
+    accounts.getStatus.mockClear();
     let finish!: (value: any) => void;
     accounts.getStatus.mockImplementationOnce(
       () =>
@@ -176,7 +212,7 @@ describe('Copilot 浏览器授权边界', () => {
   });
   it('系统加密不可用时拒绝明文回退，不创建会话', async () => {
     const { service, write, accounts } = authentication([
-      { kind: 'completed', result: { status: 'needs-plaintext-consent' } },
+      { kind: 'plaintext-consent-required' },
     ]);
     await expect(service.signIn()).rejects.toThrow('加密存储不可用');
     expect(write).not.toHaveBeenCalled();
@@ -186,7 +222,7 @@ describe('Copilot 浏览器授权边界', () => {
     const stop = vi.fn();
     const gate = new ProviderCredentialAccess('copilot', stop);
     const { service, accounts, write, openBrowser } = authentication(
-      [{ kind: 'completed', result: { status: 'needs-plaintext-consent' } }],
+      [{ kind: 'plaintext-consent-required' }],
       gate,
     );
     await expect(service.signIn()).rejects.toBeInstanceOf(ProviderCredentialUnavailable);
@@ -206,6 +242,7 @@ describe('Copilot 浏览器授权边界', () => {
     const gate = new ProviderCredentialAccess('copilot');
     const { service, accounts } = authentication(undefined, gate);
     await service.signIn();
+    accounts.getStatus.mockClear();
     accounts.getStatus.mockRejectedValueOnce(Error('Keychain: errSecAuthFailed (-25293)'));
     const attempts = await Promise.allSettled([service.access(), service.access()]);
     for (const result of attempts) {
@@ -233,8 +270,8 @@ describe('Copilot 浏览器授权边界', () => {
     const gate = new ProviderCredentialAccess('copilot');
     const { service, write } = authentication(
       [
-        { kind: 'error', message: 'OAuth authorization declined by user' },
-        { kind: 'error', message: 'Keychain: errSecUserCanceled (-128)' },
+        { kind: 'failed', reason: 'cancelled', message: 'OAuth authorization declined by user' },
+        { kind: 'failed', reason: 'other', message: 'Keychain: errSecUserCanceled (-128)' },
       ],
       gate,
     );
@@ -244,12 +281,12 @@ describe('Copilot 浏览器授权边界', () => {
     expect(gate.denied).toBe(true);
     expect(write).not.toHaveBeenCalled();
     const unavailable = authentication(
-      [{ kind: 'completed', result: { status: 'needs-plaintext-consent' } }],
+      [{ kind: 'plaintext-consent-required' }],
       new ProviderCredentialAccess('copilot'),
     );
     await expect(unavailable.service.signIn()).rejects.toMatchObject({ reason: 'unavailable' });
     const locked = authentication(
-      [{ kind: 'error', message: 'Keychain: errSecInteractionNotAllowed (-25308)' }],
+      [{ kind: 'failed', reason: 'other', message: 'Keychain: errSecInteractionNotAllowed (-25308)' }],
       new ProviderCredentialAccess('copilot'),
     );
     await expect(locked.service.signIn()).rejects.toMatchObject({ reason: 'unavailable' });
@@ -264,7 +301,7 @@ describe('Copilot 浏览器授权边界', () => {
     fixture.accounts.getStatus.mockRejectedValueOnce(Error('远端错误 credential=synthetic-secret'));
     await expect(fixture.service.access()).rejects.toThrow('无法检查 GitHub Copilot 授权');
     const catalog = chat(() => {});
-    catalog.client.rpc.models.list.mockRejectedValueOnce(
+    catalog.session.rpc.model.list.mockRejectedValueOnce(
       Error('远端错误 credential=synthetic-secret'),
     );
     await expect(catalog.service.models()).rejects.toThrow('无法获取 GitHub Copilot 模型列表');
@@ -290,7 +327,7 @@ describe('Copilot 浏览器授权边界', () => {
     await expect(service.signOut()).rejects.toThrow('请先取消');
     service.cancel();
     await expect(attempt).rejects.toThrow('取消');
-    finish({ flowId: 'late-flow', step: { kind: 'open-url', url: authorize } });
+    finish({ flowId: 'late-flow' });
     await vi.waitFor(() =>
       expect(accounts.login.cancel).toHaveBeenCalledWith({ flowId: 'late-flow' }),
     );
@@ -318,7 +355,7 @@ describe('Copilot 浏览器授权边界', () => {
       expect(accounts.login.cancel).toHaveBeenCalledExactlyOnceWith({ flowId: 'private-flow' });
       expect(retire).toHaveBeenCalledTimes(cancel === 'unconfirmed' ? 1 : 0);
       await expect(service.signIn()).resolves.toMatchObject({ mode: 'copilot' });
-      settle({ kind: 'completed', result: { status: 'needs-plaintext-consent' } });
+      settle({ kind: 'plaintext-consent-required' });
       await Promise.resolve();
       expect(gate.denied).toBe(false);
       expect(write).toHaveBeenCalledTimes(1);
@@ -344,7 +381,14 @@ function chat(
   const emit = (type: string, data: any) => handler({ type, data, id: `event-${++eventId}` });
   const session = {
     sessionId: 'owned-session',
-    rpc: { quota: { refresh: vi.fn(async (): Promise<any> => ({})) } },
+    rpc: {
+      quota: { refresh: vi.fn(async (): Promise<any> => ({})) },
+      account: {
+        setActive: vi.fn(async (_id) => {}),
+        getActive: vi.fn(async () => githubAccount),
+      },
+      model: { list: vi.fn(async () => ({ list: [model] })) },
+    },
     on: vi.fn((callback) => {
       handler = callback;
       return () => {
@@ -368,7 +412,6 @@ function chat(
     createSession: vi.fn(async (_options) => session),
     deleteSession: vi.fn(async () => {}),
     rpc: {
-      models: { list: vi.fn(async () => ({ models: [model] })) },
       tools: {
         list: vi.fn(async () => ({
           tools: [
@@ -389,7 +432,7 @@ function chat(
   const service = new CopilotChatService({
     client: async () => client as any,
     control: async () => session as any,
-    access: async () => ({ account: 'copilot:synthetic' }),
+    access: async () => ({ account: 'copilot:synthetic', accountId: githubAccount.accountId }),
     ledger: ledger as any,
     idleTimeoutMs,
     credentialAccess,
@@ -403,6 +446,13 @@ function answer(emit: (type: string, data: any) => void, content = '合成回答
   emit('session.idle', {});
 }
 describe('Copilot 服务适配与本机资料边界', () => {
+  it('新会话选择的账号不匹配时禁止发送正文', async () => {
+    const f = chat(() => {});
+    f.session.rpc.account.getActive.mockResolvedValueOnce({ ...githubAccount, accountId: 'other' });
+    await expect(f.service.stream(request, () => {}, new AbortController().signal)).rejects.toThrow('账户已变更');
+    expect(f.session.rpc.account.setActive).toHaveBeenCalledWith({ accountId: 'private-id' });
+    expect(f.session.send).not.toHaveBeenCalled();
+  });
   it('counts failed retry attempts, merges provider IDs and preserves a previously recorded event in the local ledger', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'voxcue-copilot-ledger-'));
     const ledger = new UsageLedger(directory);
@@ -454,8 +504,8 @@ describe('Copilot 服务适配与本机资料边界', () => {
       emit('assistant.usage', { apiCallId:'own', model:'gpt-5.4', byokKind:'remote_user', reasoningEffort:'private-effort' });
       answer(emit);
     });
-    const model = (await f.client.rpc.models.list()).models[0];
-    f.client.rpc.models.list.mockResolvedValue({ models:[{ ...model, id:'auto' }] });
+    const model = (await f.session.rpc.model.list()).list[0];
+    f.session.rpc.model.list.mockResolvedValue({ list:[{ ...model, id:'auto' }] });
     const observer = { dispatched:vi.fn(), tokens:vi.fn(), copilotCall:vi.fn() };
     const result = await f.service.stream({ ...request, modelId:'auto' }, () => {}, new AbortController().signal, observer);
     expect(result.usage).toEqual({ inputTokens:8, outputTokens:1, totalTokens:9 });
@@ -478,9 +528,57 @@ describe('Copilot 服务适配与本机资料边界', () => {
         emit('assistant.usage', { apiCallId:'same', model:'gpt-5.4', ...terminal });
         emit('session.idle', {});
       });
-      await expect(f.service.stream(request, () => {}, new AbortController().signal)).rejects.toMatchObject({ detail:{ code } });
+      await expect(f.service.stream(request, () => {}, new AbortController().signal)).rejects.toMatchObject({
+        detail: { code, ...(code === 'content_filter' ? { discardPartial: true } : {}) },
+      });
       expect(f.ledger.add).toHaveBeenCalledTimes(tokens ? 1 : 0);
     }
+  });
+  it('keeps the terminal Copilot filter when send fails after the usage event', async () => {
+    const fixture = chat(emit => {
+      emit('assistant.message_delta', { messageId: 'm', deltaContent: 'partial' });
+      emit('assistant.usage', { apiCallId: 'c', model: 'gpt-5.4', finishReason: 'content_filter', inputTokens: 4, outputTokens: 3 });
+      emit('assistant.message_delta', { messageId: 'm', deltaContent: 'late' });
+      throw Error('connection reset');
+    });
+    const emit = vi.fn();
+    await expect(fixture.service.stream(request, emit, new AbortController().signal)).rejects.toMatchObject({
+      detail: { code: 'content_filter', discardPartial: true },
+    });
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'late' }));
+    expect(fixture.ledger.add).toHaveBeenCalledOnce();
+  });
+  it('requires independent public resolution for proxied fake IP names only', async () => {
+    const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '198.18.0.5', family: 4 }]);
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
+    const resolve = vi.fn(async () => ['8.8.8.8']);
+    const permit = webPermission(true, new AbortController().signal, resolve);
+    const check = (url: string) => permit({ kind: 'url', url, intention: 'fixture' }, { sessionId: 'fixture' });
+    try {
+      expect(await check('https://fixture.example')).toMatchObject({ kind: 'approve-once' });
+      resolve.mockResolvedValueOnce(['10.0.0.1']);
+      expect(await check('https://fixture.example')).toMatchObject({ kind: 'reject' });
+      expect(await check('https://198.18.0.5')).toMatchObject({ kind: 'reject' });
+      lookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+      expect(await check('https://fixture.example')).toMatchObject({ kind: 'reject' });
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally { lookup.mockRestore(); interfaces.mockRestore(); }
+  });
+  it('rechecks mixed fake and public addresses and never discards private answers', async () => {
+    const fake = { address: '198.19.0.7', family: 4 };
+    const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([fake, { address: '8.8.8.8', family: 4 }]);
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
+    const resolve = vi.fn(async () => ['8.8.8.8']);
+    const permit = webPermission(true, new AbortController().signal, resolve);
+    const check = () => permit({ kind: 'url', url: 'https://fixture.example', intention: 'fixture' }, { sessionId: 'fixture' });
+    try {
+      expect(await check()).toMatchObject({ kind: 'approve-once' });
+      resolve.mockResolvedValueOnce([fake.address]);
+      expect(await check()).toMatchObject({ kind: 'reject' });
+      lookup.mockResolvedValue([fake, { address: '10.0.0.1', family: 4 }]);
+      expect(await check()).toMatchObject({ kind: 'reject' });
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally { lookup.mockRestore(); interfaces.mockRestore(); }
   });
   it('checks both DNS results and literal addresses against current connected networks', async () => {
     const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
@@ -601,6 +699,145 @@ describe('Copilot 服务适配与本机资料边界', () => {
     await expect(next.service.stream(input, () => {}, cancel.signal)).rejects.toBeDefined();
     expect(next.session.send).not.toHaveBeenCalled();
   });
+  it('does not delay a new answer behind a stalled quota refresh for the full RPC timeout', async () => {
+    const fixture = chat(emit => answer(emit), 5000, new ProviderCredentialAccess('copilot'));
+    const quota = Promise.withResolvers<object>();
+    fixture.session.rpc.quota.refresh.mockReturnValueOnce(quota.promise);
+    const reading = fixture.service.accountUsage().catch(() => {});
+    await vi.waitFor(() => expect(fixture.session.rpc.quota.refresh).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    try {
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(fixture.session.send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      quota.resolve({});
+      await Promise.all([stream, reading]);
+    }
+  });
+  it('does not start identity or model RPCs on an expired catalog during an answer', async () => {
+    const fixture = chat(() => {});
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    await vi.waitFor(() => expect(fixture.session.send).toHaveBeenCalledOnce());
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600000);
+    const catalog = fixture.service.models();
+    await new Promise(resolve => setImmediate(resolve));
+    const calls = fixture.session.rpc.model.list.mock.calls.length;
+    now.mockRestore();
+    answer(fixture.emit);
+    await Promise.all([stream, catalog]);
+    expect(calls).toBe(1);
+  });
+  it('keeps a background model refresh off the runtime used by a live answer', async () => {
+    const retire = vi.fn(async () => {});
+    const fixture = chat(() => {}, 5000, new ProviderCredentialAccess('copilot'), retire);
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    await vi.waitFor(() => expect(fixture.session.send).toHaveBeenCalledOnce());
+    const catalog = fixture.service.models(true);
+    await new Promise(resolve => setImmediate(resolve));
+    const calls = fixture.session.rpc.model.list.mock.calls.length;
+    answer(fixture.emit);
+    await stream;
+    await expect(catalog).resolves.toHaveLength(1);
+    expect(calls).toBe(1);
+    expect(retire).not.toHaveBeenCalled();
+  });
+  it('defers an expired background catalog during a long Copilot answer and retries on the next tick', async () => {
+    const fixture = chat(() => {}, 900_000);
+    const events = new EventTarget();
+    const chatModels = vi.fn(async (force: boolean) => {
+      try { return { ok: true, models: await fixture.service.models(force), destination: 'copilot' }; }
+      catch (error) { return { ok: false, error: publicFailure(error) }; }
+    });
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {
+      desktop: { chatModels, chatAccountUsage: async () => ({ ok: true, usage: null }) },
+      setInterval, addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+    });
+    const state = useChatConnection.getState;
+    await state().load(true, false, 'copilot');
+    const original = state().models;
+    const stop = state().watchUsage();
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.session.send).toHaveBeenCalledOnce();
+      const timeout = new AbortController();
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal);
+      await vi.advanceTimersByTimeAsync(CHAT_MODEL_CATALOG_TTL_MS);
+      expect(chatModels).toHaveBeenCalledTimes(2);
+      timeout.abort(new DOMException('Timed out', 'TimeoutError'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state()).toMatchObject({ models: original, catalogVerified: true, error: null });
+      expect(fixture.session.rpc.model.list).toHaveBeenCalledOnce();
+      answer(fixture.emit);
+      await stream;
+      fixture.session.rpc.model.list.mockRejectedValueOnce(Error('offline'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fixture.session.rpc.model.list).toHaveBeenCalledTimes(2);
+      expect(state()).toMatchObject({ models: [], catalogVerified: false, error: expect.any(String) });
+    } finally {
+      answer(fixture.emit);
+      await stream;
+      stop();
+      await state().load(false);
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+  it.each(['quota', 'catalog'])('bounds %s waiting while a stream remains active', async operation => {
+    const fixture = chat(() => {});
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    await vi.waitFor(() => expect(fixture.session.send).toHaveBeenCalledOnce());
+    const timeout = new AbortController();
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+    try {
+      const pending = operation === 'quota' ? fixture.service.accountUsage() : fixture.service.models(true);
+      const usage = pending.then(() => 'done', () => 'expired');
+      timeout.abort();
+      const result = await Promise.race([usage, new Promise(resolve => setImmediate(() => resolve('waiting')))]);
+      expect(result).toBe('expired');
+    } finally {
+      spy.mockRestore();
+      answer(fixture.emit);
+      await stream;
+    }
+  });
+  it('keeps background quota RPCs outside active streams and resumes after idle', async () => {
+    const fixture = chat(() => {}, 5000, new ProviderCredentialAccess('copilot'));
+    const stream = fixture.service.stream(request, () => {}, new AbortController().signal);
+    await vi.waitFor(() => expect(fixture.session.send).toHaveBeenCalledOnce());
+    const usage = fixture.service.accountUsage().catch(() => undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fixture.session.rpc.quota.refresh).not.toHaveBeenCalled();
+    answer(fixture.emit);
+    await stream;
+    await usage;
+    expect(fixture.session.rpc.quota.refresh).toHaveBeenCalledOnce();
+  });
+  it('does not start a stream between quota RPCs and allows cancellation while waiting', async () => {
+    const fixture = chat(emit => answer(emit));
+    let finish!: () => void;
+    fixture.session.rpc.quota.refresh.mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve({}); }),
+    );
+    const usage = fixture.service.accountUsage().catch(() => undefined);
+    await vi.waitFor(() => expect(fixture.session.rpc.quota.refresh).toHaveBeenCalledOnce());
+    const cancel = new AbortController();
+    const first = fixture.service.stream(request, () => {}, cancel.signal);
+    const second = fixture.service.stream(request, () => {}, new AbortController().signal);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fixture.client.createSession).not.toHaveBeenCalled();
+    cancel.abort();
+    await expect(first).rejects.toBeDefined();
+    finish();
+    await usage;
+    await expect(second).resolves.toMatchObject({ answerText: '合成回答' });
+    expect(fixture.session.send).toHaveBeenCalledOnce();
+  });
   it('超时额度 RPC 退休后释放模型队列，迟到的旧运行时权限错误不暂停新请求', async () => {
     const timeout = new AbortController();
     const realTimeout = AbortSignal.timeout;
@@ -630,7 +867,7 @@ describe('Copilot 服务适配与本机资料边界', () => {
       const catalog = fixture.service.models();
       timeout.abort();
       await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
-      expect(fixture.client.rpc.models.list).not.toHaveBeenCalled();
+      expect(fixture.session.rpc.model.list).not.toHaveBeenCalled();
       retired();
       await expect(read).resolves.toBeInstanceOf(Error);
       await expect(catalog).resolves.toHaveLength(1);
@@ -644,7 +881,7 @@ describe('Copilot 服务适配与本机资料边界', () => {
   it('模型 RPC 明确报告系统存储拒绝后，主动发送与后台额度查询共享暂停状态', async () => {
     const gate = new ProviderCredentialAccess('copilot');
     const fixture = chat(() => {}, 5000, gate);
-    fixture.client.rpc.models.list.mockRejectedValueOnce(Error('OSStatus -25308'));
+    fixture.session.rpc.model.list.mockRejectedValueOnce(Error('OSStatus -25308'));
     await expect(fixture.service.models()).rejects.toBeInstanceOf(ProviderCredentialUnavailable);
     await expect(fixture.service.accountUsage()).rejects.toBeInstanceOf(
       ProviderCredentialUnavailable,
@@ -652,7 +889,7 @@ describe('Copilot 服务适配与本机资料边界', () => {
     await expect(
       fixture.service.stream(request, () => {}, new AbortController().signal),
     ).rejects.toBeInstanceOf(ProviderCredentialUnavailable);
-    expect(fixture.client.rpc.models.list).toHaveBeenCalledTimes(1);
+    expect(fixture.session.rpc.model.list).toHaveBeenCalledTimes(1);
     expect(fixture.client.createSession).not.toHaveBeenCalled();
   });
   it('远端会话权限错误不被当作本地钥匙串拒绝', async () => {
@@ -902,9 +1139,9 @@ describe('Copilot 服务适配与本机资料边界', () => {
       answer(live.emit, 'still active');
       await expect(active).resolves.toMatchObject({ answerText: 'still active' });
       expect(received.every(event => event.id === request.id)).toBe(true);
-      expect(live.client.rpc.models.list).toHaveBeenCalledTimes(1);
+      expect(live.session.rpc.model.list).toHaveBeenCalledTimes(1);
       await live.service.models();
-      expect(live.client.rpc.models.list).toHaveBeenCalledTimes(2);
+      expect(live.session.rpc.model.list).toHaveBeenCalledTimes(2);
       expect(retire).not.toHaveBeenCalled();
     } finally {
       creating.resolve(cancelled.session);

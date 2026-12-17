@@ -724,6 +724,7 @@ describe('独立组件下载与版本缓存', () => {
     const directory = componentLocation(f.root, f.pkg);
     await writeFile(path.join(directory, 'files', 'private.txt'), 'Protected');
     expect((await service.remove('speech')).phase).toBe('error');
+    expect((await service.download('speech')).phase).toBe('error');
     expect(await readFile(path.join(directory, 'files', 'private.txt'), 'utf8')).toBe('Protected');
     await rm(path.join(directory, 'files', 'private.txt'));
     const linked = f.service();
@@ -759,6 +760,24 @@ describe('独立组件下载与版本缓存', () => {
     await pending.cancel();
     await download;
   });
+  it('repairs missing weights but protects unrelated nested entries and interrupted replacements', async () => {
+    const f = await fixture();
+    await f.service().download();
+    const dir = componentLocation(f.root, f.pkg);
+    await rm(path.join(dir, 'files/speech/model.onnx'));
+    expect((await f.service().download('speech')).phase).toBe('ready');
+    const extra = 'files/speech/user.txt';
+    await writeFile(path.join(dir, extra), 'protected');
+    expect((await f.service().download('speech')).phase).toBe('error');
+    const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+    await mkdir(stage);
+    await writeFile(path.join(stage, '.owner.json'), JSON.stringify({
+      kind: 'voxcue-component-stage', version: 3, lease: randomBytes(16).toString('hex'), target: path.basename(dir),
+    }));
+    await rename(dir, path.join(stage, 'previous'));
+    await f.service().status();
+    expect(await readFile(path.join(stage, 'previous', extra), 'utf8')).toBe('protected');
+  });
   it('模型目录顶层出现未知原件时，删除和损坏后的重新下载均保留该原件', async () => {
     const f = await fixture(),
       service = f.service();
@@ -772,6 +791,128 @@ describe('独立组件下载与版本缓存', () => {
     const restarted = f.service();
     expect((await restarted.download('speech')).phase).toBe('error');
     expect(await readFile(original, 'utf8')).toContain('Protected original');
+  });
+  it('can reinstall immediately after a partially completed removal', async () => {
+    const f = await fixture();
+    await f.service().download();
+    const directory = componentLocation(f.root, f.pkg);
+    const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+    await mkdir(stage);
+    await writeFile(path.join(stage, '.owner.json'), JSON.stringify({
+      kind: 'voxcue-component-stage', version: 3, lease: randomBytes(16).toString('hex'),
+      stage: path.basename(stage), target: path.basename(directory),
+    }));
+    await rename(directory, path.join(stage, 'retired'));
+    await rm(path.join(stage, 'retired/files/speech/model.onnx'));
+    expect((await f.service().download('speech')).phase).toBe('ready');
+    expect(await readdir(f.root)).toEqual([path.basename(directory)]);
+    expect(await readFile(path.join(directory, 'files/speech/model.onnx'))).toEqual(f.data);
+  });
+  it('finishes a staged removal after upgrading the trusted catalog', async () => {
+    const f = await fixture();
+    await f.service().download();
+    const directory = componentLocation(f.root, f.pkg);
+    const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+    await mkdir(stage);
+    await writeFile(path.join(stage, '.owner.json'), JSON.stringify({
+      kind: 'voxcue-component-stage', version: 3, lease: randomBytes(16).toString('hex'),
+      stage: path.basename(stage), target: path.basename(directory),
+    }));
+    await rename(directory, path.join(stage, 'retired'));
+    const next = { ...f.pkg, version: '1.0.1', previous: [{ package: f.pkg }] };
+    await new ComponentService({ root: f.root, packages: [next], managed: true, fetch, emit() {} }).status();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+  it.each(['live', 'previous'])('recovers a partially removed %s model without claiming unknown files', async slot => {
+    const f = await fixture();
+    await f.service().download();
+    const live = componentLocation(f.root, f.pkg);
+    let directory = live;
+    if (slot === 'previous') {
+      const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+      await mkdir(stage);
+      await writeFile(path.join(stage, '.owner.json'), JSON.stringify({
+        kind: 'voxcue-component-stage', version: 3, lease: randomBytes(16).toString('hex'),
+        stage: path.basename(stage), target: path.basename(live),
+      }));
+      directory = path.join(stage, 'previous');
+      await cp(live, directory, { recursive: true });
+    }
+    await rm(path.join(directory, '.voxcue-component.json'));
+    const model = path.join(directory, 'files/speech/model.onnx');
+    await writeFile(model, 'not the original');
+    await f.service().download('speech');
+    expect(await readFile(model, 'utf8')).toBe('not the original');
+    await rm(model);
+    expect((await f.service().download('speech')).phase).toBe('ready');
+    expect(await readFile(path.join(live, 'files/speech/model.onnx'))).toEqual(f.data);
+    expect(await readdir(f.root)).toEqual([path.basename(live)]);
+  });
+  it.each([2, 3])('protects extra nested content when retiring a v%i interrupted stage', async version => {
+    const f = await fixture();
+    for (const slot of ['next', 'previous']) {
+      const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+      const dir = path.join(stage, slot, 'files/speech');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(stage, '.owner.json'), JSON.stringify({
+        kind: 'voxcue-component-stage', version, lease: randomBytes(16).toString('hex'),
+        target: path.basename(componentLocation(f.root, f.pkg)),
+      }));
+      const extra = path.join(dir, 'user.txt');
+      await writeFile(extra, 'keep');
+      await f.service().status();
+      expect(await readFile(extra, 'utf8')).toBe('keep');
+    }
+  });
+  it('keeps the stage receipt across interrupted ZIP cleanup and only reclaims owned archives', async () => {
+    const f = await fixture();
+    const stage = path.join(f.root, '.stage-speech-' + randomUUID());
+    await mkdir(stage);
+    const receipt = { kind: 'voxcue-component-stage', version: 3, stage: path.basename(stage),
+      lease: randomBytes(16).toString('hex'), target: path.basename(componentLocation(f.root, f.pkg)) };
+    await writeFile(path.join(stage, '.owner.json'), JSON.stringify(receipt));
+    await writeFile(path.join(stage, 'download-0.zip'), 'abandoned download');
+    await writeFile(path.join(stage, 'personal.zip'), 'unrelated');
+    await f.service().status();
+    expect(await readFile(path.join(stage, 'personal.zip'), 'utf8')).toBe('unrelated');
+    expect(JSON.parse(await readFile(path.join(stage, '.owner.json'), 'utf8'))).toEqual(receipt);
+    await rm(path.join(stage, 'personal.zip'));
+    await f.service().status();
+    expect(await readdir(f.root)).not.toContain(path.basename(stage));
+  });
+  it('keeps a fallback receipt while a ZIP may be in use, leaving unrelated unmarked downloads alone', async () => {
+    const f = await fixture();
+    const orphan = path.join(f.root, '.stage-speech-' + randomUUID());
+    await mkdir(orphan);
+    await writeFile(path.join(orphan, 'download-0.zip'), 'unknown');
+    const saved = await fixture();
+    f.fetcher.mockImplementationOnce(async () => {
+      await cp(f.root, saved.root, { recursive: true });
+      return new Response(new Uint8Array(f.bytes));
+    });
+    await f.service().download();
+    const stage = (await readdir(saved.root)).find(name => name !== path.basename(orphan) && !name.endsWith('.json'))!;
+    await rm(path.join(saved.root, stage, '.owner.json'));
+    await writeFile(path.join(saved.root, stage, 'download-0.zip'), 'interrupted');
+    await saved.service().status();
+    expect(await readdir(saved.root)).toEqual([path.basename(orphan)]);
+    expect(await readFile(path.join(saved.root, path.basename(orphan), 'download-0.zip'), 'utf8')).toBe('unknown');
+  });
+  it('recovers interrupted stage allocation only with a matching inactive sibling marker', async () => {
+    const f = await fixture();
+    for (const state of ['marker', 'empty', 'legacy', 'unexpected']) {
+      const stage = '.stage-speech-' + randomUUID();
+      const directory = path.join(f.root, stage);
+      if (state !== 'marker') await mkdir(directory);
+      if (state !== 'legacy') await writeFile(directory + '.owner.json', JSON.stringify({
+        kind: 'voxcue-component-stage', version: 3, lease: randomBytes(16).toString('hex'), stage,
+      }));
+      if (state === 'unexpected') await writeFile(path.join(directory, 'private.txt'), 'protected');
+      await f.service().status();
+      const entries = await readdir(f.root);
+      if (state === 'legacy' || state === 'unexpected') expect(entries).toContain(stage);
+      else expect(entries.filter(name => name.startsWith(stage))).toEqual([]);
+    }
   });
   it('暂存归属使用实际IPC租约，PID复用不阻止清理，旧格式和未知内容保持保护', async () => {
     const f = await fixture();
@@ -858,6 +999,21 @@ describe('独立组件下载与版本缓存', () => {
     else await expect(readdir(componentLocation(f.root, f.pkg))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(path.join(componentLocation(f.root, next), 'files/speech/model.onnx')))
       .toEqual(f.data);
+  });
+  it.each(['files/speech/private.txt', 'files/speech/model.onnx', '.voxcue-component.json'])('rechecks the predecessor after consumers modify %s', async entry => {
+    const f = await fixture();
+    await f.service().download();
+    const prior = componentLocation(f.root, f.pkg);
+    const extra = path.join(prior, entry);
+    const replacement = entry.endsWith('.json') ? JSON.stringify({ sha256: f.pkg.sha256 }) : 'keep';
+    const next = { ...f.pkg, version: '1.0.1', previous: [{ package: f.pkg }] };
+    const service = new ComponentService({
+      root: f.root, packages: [next], managed: true, fetch: f.fetcher as typeof fetch, emit() {},
+      async prepareRemove() { await writeFile(extra, replacement); return true; },
+    });
+    expect((await service.download()).phase).toBe('ready');
+    expect(await readFile(extra, 'utf8')).toBe(replacement);
+    if (!entry.endsWith('.onnx')) expect(await readFile(path.join(prior, 'files/speech/model.onnx'))).toEqual(f.data);
   });
   it.each(['legacy', 'baseline', 'unknown', 'damaged', 'busy', 'throw', 'no-guard', 'undeclared', 'linked', 'current'])(
     '前驱回收保留%s缓存，不影响新安装', async (reason) => {

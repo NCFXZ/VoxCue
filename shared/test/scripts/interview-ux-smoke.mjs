@@ -1132,25 +1132,20 @@ try {
     floating.getByRole('status', { name: `${label}：${status}`, exact: true, includeHidden: true });
   await badge('系统音频', '正常').waitFor();
   await app.evaluate(() => {
-    globalThis.uxHost.emit({ type: 'activity', source: 'microphone', speaking: true, level: 0.08 });
-    globalThis.uxHost.emit({ type: 'activity', source: 'system', speaking: false, level: 0.04 });
+    // Model continuous input until the wave is sampled, even on slow DPI runs.
+    const pulse = () => {
+      globalThis.uxHost.emit({ type: 'activity', source: 'microphone', speaking: true, level: 0.08 });
+      globalThis.uxHost.emit({ type: 'activity', source: 'system', speaking: false, level: 0.04 });
+    };
+    pulse();
+    globalThis.uxLevels = setInterval(pulse, 100);
   });
   const activeWave = (source) => badge(source, '有输入').locator('.interview-readiness-level');
   await Promise.all(['麦克风', '系统音频'].map((source) => assertInputWave(activeWave(source))));
-  if(wavePreview) {
-    await app.evaluate(()=>{
-      globalThis.uxLevels=setInterval(()=>{
-        globalThis.uxHost.emit({type:'activity',source:'microphone',speaking:true,level:.08});
-        globalThis.uxHost.emit({type:'activity',source:'system',speaking:false,level:.04});
-      },100);
-    });
-    try {
-      const file=path.join(screenshots,'wave-floating-input-dark.png');
-      await floating.locator('.floating-transcript').screenshot({path:file,scale:'device'});
-      console.log('WAVE_PREVIEW_PNG '+file);
-    } finally {
-      await app.evaluate(()=>clearInterval(globalThis.uxLevels));
-    }
+  if (wavePreview) {
+    const file = path.join(screenshots, 'wave-floating-input-dark.png');
+    await floating.locator('.floating-transcript').screenshot({ path: file, scale: 'device' });
+    console.log('WAVE_PREVIEW_PNG ' + file);
   }
   assert.equal(await badge('语音模型', '有输入').count(), 0);
   const waveSelector = '.interview-ready-badge[aria-label^="麦克风："] .interview-readiness-level';
@@ -1160,16 +1155,15 @@ try {
     const levelTransition = style.transitionProperty.split(', ').indexOf('--input-level');
     return style.transitionDuration.split(', ')[levelTransition];
   }), '0.09s');
-  await floating.waitForFunction((selector) => {
+  const firstLevel = await (await floating.waitForFunction((selector) => {
     const wave = document.querySelector(selector);
-    return wave && Number(getComputedStyle(wave).getPropertyValue('--input-level')) > 0.2;
-  }, waveSelector);
-  const firstLevel = await microphoneWave.evaluate(
-    (wave) => Number(getComputedStyle(wave).getPropertyValue('--input-level')),
-  );
-  await app.evaluate(() =>
-    globalThis.uxHost.emit({ type: 'activity', source: 'microphone', speaking: false, level: 0 }),
-  );
+    const level = wave && Number(getComputedStyle(wave).getPropertyValue('--input-level'));
+    return level > 0.2 && level;
+  }, waveSelector)).jsonValue();
+  await app.evaluate(() => {
+    clearInterval(globalThis.uxLevels);
+    globalThis.uxHost.emit({ type: 'activity', source: 'microphone', speaking: false, level: 0 });
+  });
   await floating.waitForFunction(({ selector, before }) => {
     const wave = document.querySelector(selector);
     return wave && Number(getComputedStyle(wave).getPropertyValue('--input-level')) < before;

@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads';
+import { parentPort, Worker } from 'node:worker_threads';
 import path from 'node:path';
 import type { AudioSource, SpeechEvent } from '../../contracts/speech';
 export interface RecognizerMetadata {
@@ -37,6 +37,10 @@ export class Recognizer implements RecognizerPort {
   private constructor(emit: (event: SpeechEvent) => void) {
     this.worker = new Worker(path.join(__dirname, 'recognizer-worker.js'));
     this.worker.on('message', (message) => {
+      if (message.speechPort) {
+        parentPort!.postMessage(message, [message.speechPort]);
+        return;
+      }
       if (message.event && (message.event.type === 'usage' || message.event.type === 'api-transfer-meter' || !this.closing)) emit(message.event);
       const pending = this.pending.get(message.id);
       if (!pending) return;

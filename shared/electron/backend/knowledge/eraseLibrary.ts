@@ -1,11 +1,12 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import * as lance from '@lancedb/lancedb';
 import { atomicFile } from '../atomicFile';
 import { KnowledgeError } from './errors';
-import type { KnowledgeDocument } from '../../contracts/knowledge';
-import { catalogFile, ownedTable, revisionFile, uuid } from './libraryLayout';
+import { validKnowledgeId, type KnowledgeDocument } from '../../contracts/knowledge';
+import { catalogFile, erasureJournal, ownedTable, ownerOf, readJson, revisionFile, uuid } from './libraryLayout';
 
 export function indexText(table: lance.Table) {
   return table.createIndex('text', {
@@ -29,10 +30,10 @@ export interface Catalog {
   documents: Record<string, { document: KnowledgeDocument; revision: string }>;
   blocked?: string[];
   indexFormat?: string;
+  historyChecked?: true;
   indexUpgrade?: { source?: string; nonce?: string; detached?: boolean; versions?: Record<string, number>; documentIds?: string[] };
 }
 
-const journalName = '.library-erasure.json';
 const invalid = () => new KnowledgeError('integrity', '知识库恢复文件归属或版本异常，已中止清理。');
 const unowned = () =>
   new KnowledgeError('integrity', '旧索引正文的所属知识库无法确认，已保留原件，整库清理尚未完成。');
@@ -47,10 +48,11 @@ interface TableVersionMap {
   from: string;
   versions: Record<string, number>;
 }
-interface Receipt {
-  version: 1;
+export interface ErasureScope { baseId: string; documentId?: string }
+interface Receipt extends ErasureScope {
+  // Older readers must reject single-document receipts, never treat them as a whole library.
+  version: 1 | 2;
   id: string;
-  baseId: string;
   committed: boolean;
   tables: TableVersionMap[];
   revisions: string[];
@@ -125,11 +127,14 @@ export async function tableExists(directory: string, name: string) {
     throw e;
   }
 }
+function selected(scope: ErasureScope, document: KnowledgeDocument) {
+  return document.baseId === scope.baseId && (scope.documentId === undefined || document.documentId === scope.documentId);
+}
 function sanitize(catalog: Catalog, receipt: Receipt) {
   let changed = false;
   const blocked = new Set(catalog.blocked);
   for (const [id, entry] of Object.entries(catalog.documents))
-    if (entry.document.baseId === receipt.baseId) {
+    if (selected(receipt, entry.document)) {
       delete catalog.documents[id];
       blocked.delete(id);
       changed = true;
@@ -166,7 +171,7 @@ async function finish(directory: string, db: lance.Connection, receipt: Receipt,
     if (await tableExists(directory, name)) await db.dropTable(name);
     progressed?.();
   }
-  await removeIfPresent(path.join(directory, journalName));
+  await removeIfPresent(path.join(directory, erasureJournal));
 }
 export async function recoverLibraryErasure(
   directory: string,
@@ -174,7 +179,7 @@ export async function recoverLibraryErasure(
   reader: boolean,
   progressed?: () => void,
 ) {
-  const file = path.join(directory, journalName);
+  const file = path.join(directory, erasureJournal);
   let raw: string;
   try {
     const info = await lstat(file);
@@ -190,7 +195,8 @@ export async function recoverLibraryErasure(
   if (!r || typeof envelope.checksum !== 'string' ||
       createHash('sha256').update(JSON.stringify(r)).digest('hex') !== envelope.checksum) throw invalid();
   if (
-    r?.version !== 1 ||
+    !(r.version === 1 && r.documentId === undefined ||
+      r.version === 2 && validKnowledgeId(r.documentId)) ||
     !new RegExp('^' + uuid + '$').test(r.id) ||
     typeof r.baseId !== 'string' ||
     !/^[\w-]{1,100}$/.test(r.baseId) ||
@@ -216,12 +222,14 @@ async function targetRevisions(
   db: lance.Connection,
   tables: string[],
   signal: AbortSignal,
-  baseId: string,
+  { baseId, documentId }: ErasureScope,
   entries: Catalog[],
   progressed?: () => void,
 ) {
   const owners = new Map<string, Set<string>>(),
     known = new Map<string, Set<string>>();
+  const ownerKey = (base: string, id: string) => documentId ? base + ':' + id : base;
+  const selectedOwner = ownerKey(baseId, documentId ?? '');
   const add = (map: Map<string, Set<string>>, key: string, base: string) => {
     const set = map.get(key) ?? new Set<string>();
     set.add(base);
@@ -230,7 +238,7 @@ async function targetRevisions(
   for (const catalog of entries)
     for (const [id, e] of Object.entries(catalog.documents)) {
       add(owners, id, e.document.baseId);
-      add(known, e.revision, e.document.baseId);
+      add(known, e.revision, ownerKey(e.document.baseId, id));
     }
   const target: string[] = [],
     folder = path.join(directory, 'revisions');
@@ -239,14 +247,16 @@ async function targetRevisions(
     signal.throwIfAborted();
     const bases = known.get(name);
     if (bases) {
-      if (bases.has(baseId) && bases.size !== 1) throw invalid();
-      if (bases.has(baseId)) target.push(name);
+      if (bases.has(selectedOwner) && bases.size !== 1) throw invalid();
+      if (bases.has(selectedOwner)) target.push(name);
       continue;
     }
     // Old interrupted writes have no catalog entry. Use only positive, unambiguous
     // provenance; unidentifiable legacy/foreign files cannot authorize deletion.
     const rev = JSON.parse(await readFile(path.join(folder, name), 'utf8'));
     progressed?.();
+    if (documentId && (!Array.isArray(rev?.items) || !rev.items.length ||
+        !rev.items.every((item: { documentId?: unknown }) => item?.documentId === documentId))) continue;
     if (rev?.baseId === baseId) target.push(name);
     else if (typeof rev?.baseId !== 'string' || !/^[\w-]{1,100}$/.test(rev.baseId)) {
       if (!Array.isArray(rev?.items) || !rev.items.length) throw unowned();
@@ -306,17 +316,13 @@ async function targetRevisions(
   return target;
 }
 const lastRebuild = (name: string) => 'voxcue-rebuilt-' + name;
-async function historyContains(table: lance.Table, baseId: string, signal: AbortSignal, progressed?: () => void) {
-  const targetOrUnowned = "baseId = '" + baseId + "' OR baseId IS NULL";
+async function historyContains(table: lance.Table, targetOrUnowned: string, signal: AbortSignal, progressed?: () => void) {
   for (const { version } of await table.listVersions()) {
     signal.throwIfAborted();
     await table.checkout(version);
     const rows = await table.countRows(targetOrUnowned);
     progressed?.();
-    if (rows) {
-      if (await table.countRows('baseId IS NULL')) throw unowned();
-      return true;
-    }
+    if (rows) return true;
   }
   return false;
 }
@@ -326,6 +332,7 @@ async function rewriteHistory(
   target: string,
   catalogs: Catalog[],
   retain: string,
+  unknownOwner: string,
   signal: AbortSignal,
   progressed?: () => void,
 ) {
@@ -350,7 +357,7 @@ async function rewriteHistory(
       if (indexes.some((i) => i.indexType.toUpperCase() !== 'FTS' || i.columns.join() !== 'text'))
         throw invalid();
       // Only filtered Arrow batches enter the replacement, including its own historical fragments.
-      if (await source.countRows('baseId IS NULL')) throw unowned();
+      if (await source.countRows(unknownOwner)) throw unowned();
       let rows = 0;
       for await (const batch of source.query().where(retain)) {
         signal.throwIfAborted();
@@ -390,16 +397,73 @@ async function rewriteHistory(
     dest.close();
   }
 }
+// Older per-library writers could remove the live entry but leave its text
+// in Lance. Only process a verified owner and an intact published snapshot.
+export async function retireWithdrawnHistory(
+  directory: string, db: lance.Connection, signal: AbortSignal, progressed?: () => void,
+) {
+  const baseId = await ownerOf(directory);
+  const file = path.join(directory, 'catalog.json');
+  const current = await readJson(file) as Catalog;
+  if (!current) throw invalid();
+  if (!current.tableName || current.historyChecked === true) return;
+  if (!ownedTable.test(current.tableName) || !await tableExists(directory, current.tableName)) throw invalid();
+  const withdrawn = new Set<string>();
+  const table = await db.openTable(current.tableName);
+  try {
+    const remaining = new Map(Object.entries(current.documents).map(([id, { document }]) => {
+      if (document.baseId !== baseId || id !== document.documentId || !validKnowledgeId(id)) throw invalid();
+      return [id, document.chunkCount] as const;
+    }));
+    const versions = await table.listVersions();
+    if (!versions.some(({ version }) => version === current.tableVersion)) throw invalid();
+    for (const { version } of versions) {
+      signal.throwIfAborted();
+      await table.checkout(version);
+      for await (const batch of table.query().select(['baseId', 'documentId'])) {
+        signal.throwIfAborted();
+        for (const { baseId: owner, documentId } of batch) {
+          if (owner !== baseId || !validKnowledgeId(documentId)) throw invalid();
+          if (version === current.tableVersion) {
+            const count = remaining.get(documentId);
+            if (!count) throw invalid();
+            remaining.set(documentId, count - 1);
+          } else if (!remaining.has(documentId)) withdrawn.add(documentId);
+        }
+        progressed?.();
+      }
+    }
+    if ([...remaining.values()].some(count => count !== 0)) throw invalid();
+  } finally { table.close(); }
+  // Accept only table remappings produced by this cleanup. A missing or
+  // replaced catalog must never inherit another snapshot's history check.
+  let expected = current;
+  for (const documentId of withdrawn)
+    expected = await eraseLibrary(directory, db, { baseId, documentId }, signal, progressed, expected) ?? expected;
+  if (!isDeepStrictEqual(await readJson(file), expected)) throw invalid();
+  await atomicFile(file, JSON.stringify({ ...expected, historyChecked: true }), signal);
+}
+
 export async function eraseLibrary(
   directory: string,
   db: lance.Connection,
-  baseId: string,
+  scope: ErasureScope,
   signal: AbortSignal,
   progressed?: () => void,
+  expected?: Catalog,
 ) {
-  const entries = [...(await recoveryCatalogs(directory, progressed, signal)).values()];
+  const { baseId, documentId } = scope;
+  if (!validKnowledgeId(baseId) || (documentId !== undefined && !validKnowledgeId(documentId)))
+    throw invalid();
+  const targetRows = `baseId = '${baseId}'` + (documentId ? ` AND documentId = '${documentId}'` : '');
+  const unknownOwner = 'baseId IS NULL' + (documentId ? ' OR documentId IS NULL' : '');
+  const targetOrUnowned = '(' + targetRows + ') OR ' + unknownOwner;
+  const catalogs = await recoveryCatalogs(directory, progressed, signal);
+  const published = catalogs.get('catalog.json');
+  if (expected && !isDeepStrictEqual(published, expected)) throw invalid();
+  const entries = [...catalogs.values()];
   const folder = path.join(directory, 'lance'),
-    journal = path.join(directory, journalName);
+    journal = path.join(directory, erasureJournal);
   const info = await lstat(folder).catch((e) => {
     if (!missing(e)) throw e;
   });
@@ -413,17 +477,17 @@ export async function eraseLibrary(
     tables.push(name);
   }
   const receipt: Receipt = {
-    version: 1,
+    version: documentId ? 2 : 1,
     id: randomUUID(),
-    baseId,
+    ...scope,
     committed: false,
     tables: [],
-    revisions: await targetRevisions(directory, db, tables, signal, baseId, entries, progressed),
+    revisions: await targetRevisions(directory, db, tables, signal, scope, entries, progressed),
   };
   for (const name of tables) {
     const table = await db.openTable(name);
     try {
-      const affected = await historyContains(table, baseId, signal, progressed);
+      const affected = await historyContains(table, targetOrUnowned, signal, progressed);
       const branches = await table.branches();
       for (const branch of Object.keys(await branches.list()).filter((n) => n !== 'main')) {
         // VoxCue writes only main. Never discard a foreign branch, including
@@ -431,7 +495,7 @@ export async function eraseLibrary(
         if (affected) throw invalid();
         const other = await branches.checkout(branch);
         try {
-          if (await historyContains(other, baseId, signal, progressed)) throw invalid();
+          if (await historyContains(other, targetOrUnowned, signal, progressed)) throw invalid();
         } finally {
           other.close();
         }
@@ -444,13 +508,13 @@ export async function eraseLibrary(
     }
   }
   if (!receipt.tables.length && !receipt.revisions.length &&
-      entries.every(catalog => Object.values(catalog.documents).every(entry => entry.document.baseId !== baseId))) return;
+      entries.every(catalog => Object.values(catalog.documents).every(entry => !selected(scope, entry.document)))) return;
   await atomicFile(journal, receiptBytes(receipt), signal);
   for (const target of receipt.tables) {
     const source = await db.openTable(target.from);
     try {
       target.versions = await rewriteHistory(db, source, replacement(target.from, receipt.id), entries,
-        "baseId != '" + baseId + "'", signal, progressed);
+        'NOT (' + targetRows + ')', unknownOwner, signal, progressed);
     } finally {
       source.close();
     }
@@ -458,7 +522,9 @@ export async function eraseLibrary(
   // Validate every mapping before committing a single live catalog. After this
   // point cleanup is idempotent and is resumed before the writer next opens.
   for (const catalog of entries) sanitize(catalog, receipt);
+  if (expected && !isDeepStrictEqual(await readJson(path.join(directory, 'catalog.json')), expected)) throw invalid();
   receipt.committed = true;
   await atomicFile(journal, receiptBytes(receipt), signal);
   await finish(directory, db, receipt, progressed);
+  return published;
 }

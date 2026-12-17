@@ -140,6 +140,7 @@ const startSelectionFrames = (page, trackControls = false) =>
   page.evaluate((trackControls) => {
     const frames = [];
     const sidebar = document.querySelector('.sidebar');
+    const account = trackControls ? sidebar.querySelector('.user-button') : null;
     const controls = trackControls
       ? [...document.querySelectorAll('.sidebar-toggle-button, .sidebar .nav-item > [data-ui-icon], .sidebar .avatar')]
       : [];
@@ -191,6 +192,7 @@ const startSelectionFrames = (page, trackControls = false) =>
           };
         }),
         sidebarWidth: trackControls ? sidebar.getBoundingClientRect().width : undefined,
+        accountHeight: account?.getBoundingClientRect().height,
         labels: labels.map((node) => {
           const style = getComputedStyle(node);
           const bounds = node.getBoundingClientRect();
@@ -350,6 +352,10 @@ const assertSidebarMotion = (frames, name) => {
   }
   const startFrame = frames[0];
   const endFrame = frames.at(-1);
+  const sidebarProgress = (frame) => (frame.sidebarWidth - startFrame.sidebarWidth) /
+    (endFrame.sidebarWidth - startFrame.sidebarWidth);
+  const heightDelta = endFrame.accountHeight - startFrame.accountHeight;
+  assert.ok(Math.abs(heightDelta) > 1, name + ': account card has distinct heights');
   for (const [index, start] of startFrame.chats.entries()) {
     const end = endFrame.chats[index];
     const delta = end.centerY - start.centerY;
@@ -365,8 +371,7 @@ const assertSidebarMotion = (frames, name) => {
     assert.ok(distance < 1 || progress.some(value => value > 0.25 && value < distance - 0.25),
       `${name}: conversation ${index} visits an intermediate vertical position`);
     for (const frame of frames) {
-      const progress = (frame.sidebarWidth - startFrame.sidebarWidth) /
-        (endFrame.sidebarWidth - startFrame.sidebarWidth);
+      const progress = sidebarProgress(frame);
       for (const key of ['left', 'width', 'dotX']) {
         const expected = start[key] + (end[key] - start[key]) * progress;
         assert.ok(Math.abs(frame.chats[index][key] - expected) < 0.5,
@@ -378,6 +383,9 @@ const assertSidebarMotion = (frames, name) => {
     }
   }
   for (const frame of frames) {
+    const expected = startFrame.accountHeight + sidebarProgress(frame) * heightDelta;
+    assert.ok(Math.abs(frame.accountHeight - expected) < 0.5,
+      `${name}: account card height ${frame.accountHeight} tracks sidebar width (expected ${expected})`);
     assert.ok(
       Math.abs(frame.left - frame.target.left) < 0.5 && Math.abs(frame.top - frame.target.top) < 0.5,
       `${name}: selection bar (${frame.left}, ${frame.top}) tracks its row (${frame.target.left}, ${frame.target.top})`,
@@ -407,6 +415,7 @@ try {
     ipcMain.removeHandler('chat:models');
     ipcMain.handle('chat:models', () => ({
       ok: true,
+      destination: 'chatgpt',
       models: [
         { id: 'short', label: 'GPT test', reasoningEfforts: ['low', 'high'] },
         {

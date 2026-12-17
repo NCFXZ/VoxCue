@@ -325,7 +325,9 @@ async function writeCloudImage(item: Extract<DecodedItem, { type: 'image' }>, us
 
 const localConflict = () => new CloudDataConflict('同步期间本地数据已有修改，已保留两端版本。');
 
-export async function removeLocalSyncItem(key: string, expectedHash: string, guard: () => void, root: string) {
+export async function removeLocalSyncItem(
+  key: string, expectedHash: string, guard: () => void, root: string, recoverIndex?: (baseId: string) => void,
+) {
   guard();
   const [kind, itemId, extra] = key.split(':');
   if (!id(itemId) || extra !== undefined) throw Error('同步条目标识无效。');
@@ -364,7 +366,12 @@ export async function removeLocalSyncItem(key: string, expectedHash: string, gua
     const originalId = resume ? (await unpackCloudItem(key, blob)).metadata.id : itemId;
     if (!id(originalId) || !id(baseId) || (!resume && baseId === 'personal-resume'))
       throw Error('同步条目标识无效。');
-    await removeSyncedKnowledgeOriginal(kind, originalId, baseId, source.localRevision, guard);
+    try {
+      await removeSyncedKnowledgeOriginal(kind, originalId, baseId, source.localRevision, guard);
+    } catch (error) {
+      recoverIndex?.(baseId);
+      throw error;
+    }
   } else throw Error('同步条目标识无效。');
   window.dispatchEvent(new CustomEvent('voxcue-sync-applied', { detail: kind }));
 }
@@ -378,6 +385,7 @@ export async function applyCloudItem(
   readMissingImage?: (id: string) => Promise<Blob | undefined>,
   groupKey?: string,
   reviewedImageOwners?: readonly string[],
+  recoverIndex?: (baseId: string) => void,
 ) {
   const item = await decodeCloudItem(key, blob);
   let restoredDocument: LocalDocument | undefined;
@@ -395,11 +403,18 @@ export async function applyCloudItem(
   };
   if (item.type === 'file' || item.type === 'resume') {
     const current = await assertCurrent();
-    restoredDocument = await restoreSyncedDocument(
-      item.document,
-      current?.localRevision ?? null,
-      guard,
-    );
+    try {
+      restoredDocument = await restoreSyncedDocument(
+        item.document,
+        current?.localRevision ?? null,
+        guard,
+      );
+    } catch (error) {
+      // The old index can already be blocked when the originals transaction
+      // rolls back. Re-read the surviving library, never the rejected payload.
+      if (current) recoverIndex?.(current.parent?.startsWith('base:') ? current.parent.slice(5) : item.document.baseId);
+      throw error;
+    }
   } else if (item.type === 'image') {
     await restoreHistoryImage(item.id, async () => {
       if (groupKey) {

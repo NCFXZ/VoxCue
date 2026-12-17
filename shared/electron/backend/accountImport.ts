@@ -38,7 +38,7 @@ export interface ProfileImportReader {
   itemDigest?(key: string): Promise<string>;
   read(key: string, offset: number): Promise<Uint8Array>;
   planRemoval(keys: string[]): Promise<SourceRemovalPlan>;
-  removeSelected(plan: SourceRemovalPlan): Promise<SourceRemovalResult>;
+  removeSelected(plan: SourceRemovalPlan, recoveryOnly?: true): Promise<SourceRemovalResult>;
   savedPreviewHash(id: string): Promise<string | null>;
   close(): Promise<void> | void;
 }
@@ -180,6 +180,7 @@ export class AccountImport {
         receipt: ProfileMoveReceipt,
         removed: SourceRemovalResult,
         signal: AbortSignal,
+        recoveryOnly: boolean,
       ): Promise<void>;
     },
   ) {}
@@ -343,7 +344,7 @@ export class AccountImport {
           reader = await this.ports.open(a.source.id, readerSignal);
           guard();
           if (receipt) {
-            const { localRevision } = await this.finishMove(receipt, reader, signal);
+            const { localRevision } = await this.finishMove(receipt, reader, signal, true);
             a.recovered = { localRevision };
             await reader.close();
             reader = undefined;
@@ -464,13 +465,16 @@ export class AccountImport {
     receipt: ProfileMoveReceipt,
     reader: ProfileImportReader,
     signal: AbortSignal,
+    recoveryOnly = false,
   ) {
     let removed: SourceRemovalResult;
     try {
       signal.throwIfAborted();
       await this.ports.checkSource(receipt, signal);
       signal.throwIfAborted();
-      removed = await reader.removeSelected(receipt.plan);
+      removed = recoveryOnly
+        ? await reader.removeSelected(receipt.plan, true)
+        : await reader.removeSelected(receipt.plan);
     } catch (error) {
       // The source renderer checks all selected content before deleting anything.
       if (sourceChanged(error))
@@ -498,7 +502,14 @@ export class AccountImport {
     )
       throw badData();
     signal.throwIfAborted();
-    await this.ports.cleanSource(receipt, removed, signal);
+    try {
+      await this.ports.cleanSource(receipt, removed, signal, recoveryOnly);
+    } catch (error) {
+      // A missing/replaced destination must not authorize any future cleanup.
+      if (recoveryOnly && sourceChanged(error))
+        await this.ports.receipts.clear(receipt.target, receipt.source);
+      throw error;
+    }
     await this.ports.receipts.clear(receipt.target, receipt.source);
     return removed;
   }
@@ -564,7 +575,11 @@ export class AccountDataTransfers {
     this.closed = true;
     await Promise.all([this.archive.dispose(), this.importer.cancel()]);
   }
-  call(caller: string, call: AccountDataCall): Promise<AccountDataResult> {
+  call(caller: string, call: AccountDataCall, interviewActive = false): Promise<AccountDataResult> {
+    // An existing token may finish or discard its staging area. No new work
+    // can enter once interview preflight starts.
+    if (interviewActive && call?.action !== 'cancel' && call?.action !== 'closeImport')
+      return Promise.resolve({ ok: false, error: '请先结束面试再迁移或导出资料。' });
     const importing = call && importAction(call.action);
     if (this.closed || (importing ? this.archive.hasWork() : this.importer.hasWork()))
       return Promise.resolve({ ok: false, error: '资料操作正在进行，请稍候。' });

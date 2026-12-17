@@ -6,6 +6,7 @@ import { verifyModel, paraformerFiles } from './models';
 import { speechSegmentationSilenceMs } from '../../contracts/speechSettings';
 import { transcribeSentence } from '../selfHosted/transcription';
 import { openRemoteStream, type RemoteStream, type RemoteSpeechUsage } from './remote';
+import { workerSentence, workerSpeechSocket } from './networkPort';
 // Official JS package has JSDoc, but no TypeScript declarations. Keep it inside this adapter.
 const sherpa = require('sherpa-onnx-node');
 const preRollSamples = 8000; // 500ms at 16kHz, covering VAD confirmation latency after short sounds.
@@ -25,7 +26,7 @@ export class SpeechEngine {
     directory: string,
     private emit: (event: SpeechEvent) => void,
     /** Remote recognition: the local VAD splits speech; each sentence is uploaded or streamed. */
-    private remote?: SpeechServerAccess,
+    private remote?: SpeechServerAccess & { networkId?: string },
     private vadModel = path.join(directory, 'silero_vad.onnx'),
   ) {
     if (remote) return;
@@ -176,13 +177,14 @@ export class SpeechEngine {
         segment: { id, source, text, final: false, startMs, endMs: s.origin + s.samples / 16 },
       });
     };
-    const usage = this.remote!.usage;
-    if (!usage) return openRemoteStream(this.remote!, partial, this.lifetime.signal);
+    const { networkId, usage } = this.remote!;
+    const access = networkId ? { ...this.remote!, connect: () => workerSpeechSocket(networkId) } : this.remote!;
+    if (!usage) return openRemoteStream(access, partial, this.lifetime.signal);
     const report = (value: RemoteSpeechUsage) => this.emit({ type: 'usage', usage: { ...usage, ...value } });
     const { measurementId } = usage;
     if (measurementId) report.transfer = (sample: SpeechTransferSample) =>
       this.emit({ type: 'api-transfer-meter', measurementId, sample });
-    return openRemoteStream(this.remote!, partial, this.lifetime.signal, report);
+    return openRemoteStream(access, partial, this.lifetime.signal, report);
   }
   bindMeasurement(measurementId?: string) {
     // Each existing socket holds its own usage object. Only future sentences see this owner.
@@ -223,8 +225,10 @@ export class SpeechEngine {
         samples.set(part, offset);
         offset += part.length;
       }
-      const { url, token, model } = this.remote!;
-      recognize = () => transcribeSentence({ url, token, model }, samples, signal);
+      const { url, token, model, networkId } = this.remote!;
+      recognize = () => networkId
+        ? workerSentence(networkId, samples, signal)
+        : transcribeSentence({ url, token, model }, samples, signal);
     } else {
       // End the stream now; only the published order waits for earlier sentences.
       const stream = s.stream as RemoteStream;

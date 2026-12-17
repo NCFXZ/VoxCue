@@ -8,10 +8,20 @@ import {
 
 const area = { x: -1920, y: 0, width: 1920, height: 1080 };
 const original = { x: -1500, y: 60, ...interviewCanvas() };
-it('免费模式收起仅保留工具栏且不移动顶部或中心', () => {
+it('收起时保留工具栏的基础尺寸和顶部中心锚点', () => {
   const folded = fitInterviewBounds(original, area, 1, true, true);
   expect(folded.height).toBe(72);
+  expect(interviewToolbarPoint(folded)).toEqual(interviewToolbarPoint(original));
   expect(fitInterviewBounds(folded, area, 1, true, true)).toEqual(folded);
+});
+it('胶囊贴近屏幕底边时给两行半提示留出空间，不受转写面板开关影响', () => {
+  const folded = fitInterviewBounds(original, area, 1, true, true);
+  const bottom = { ...folded, y: area.height - folded.height };
+  for (const transcript of [true, false]) {
+    const nearEdge = fitInterviewBounds(bottom, area, 1, transcript, true);
+    expect(nearEdge.y + 172).toBe(area.height);
+    expect(nearEdge.x).toBe(folded.x);
+  }
 });
 it('调整面板与隐藏转写保留固定控件空间，恢复工具栏中心和顶部位置', () => {
   for (const scale of [0.75, 0.9, 1, 1.3]) {

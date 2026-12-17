@@ -1,4 +1,4 @@
-import { connectUiAccount } from './install-ui-account.mjs';
+import { connectUiAccount, showInterviewWindow } from './install-ui-account.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
 import workspace from '../../scripts/workspace.mjs';
 import { closeUiApp } from './install-ui-account.mjs';
@@ -138,6 +138,12 @@ try {
   const nativeControlErrors = [];
   floating.on('pageerror', (error) => errors.push(error.message));
   await floating.getByRole('button', { name: '关闭截图保护' }).waitFor();
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR) {
+    assert.equal(await floating.evaluate(() => devicePixelRatio), Number(process.env.VOXCUE_TEST_SCALE_FACTOR));
+    assert.equal(await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('#interview')).webContents.getZoomFactor(),
+    ), 1);
+  }
   assert.equal(
     await main.evaluate(async () => {
       try {
@@ -198,6 +204,11 @@ try {
   assert.equal(await protectedState(), true, 'Losing focus must cancel without revealing the window');
   await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
   await floating.getByRole('button', { name: '展开面试窗口', exact: true }).waitFor();
+  const settled = () => floating.locator('.floating-shell:not([data-panel-motion])').waitFor();
+  const warning = floating.locator('.floating-capture-notice');
+  await settled();
+  assert.equal(await warning.count(), 0);
+  assert.ok(Math.abs((await floating.locator('.floating-viewport').boundingBox()).height - 72) <= 1);
   await floating.getByRole('button', { name: '关闭截图保护' }).click();
   await confirmCapture.waitFor();
   assert.ok(await confirmCapture.evaluate(button => {
@@ -226,8 +237,8 @@ try {
   await floating.getByRole('button', { name: '开启截图保护', exact: true }).click();
   await floating.getByRole('button', { name: '关闭截图保护', exact: true }).waitFor();
   assert.equal(await protectedState(), true, 'Hiding again must take effect without a confirmation');
-  await floating.getByRole('button', { name: '关闭截图保护', exact: true }).click();
-  await confirmCapture.click();
+  await showInterviewWindow(floating);
+  assert.equal(await protectedState(), false);
   await floating.screenshot({});
   const nativeBounds = () =>
     app.evaluate(({ BrowserWindow }) =>
@@ -248,13 +259,53 @@ try {
   if (process.platform === 'win32') assert.deepEqual(await nativeBounds(), originalNative);
   await floating.evaluate(() => window.desktop.resizeInterview(1));
   assert.ok(Math.abs((await bounds()).width - original.width) <= 5);
+  const toolbar = floating.locator('.floating-toolbar');
+  const toolbarBox = () => toolbar.evaluate(async node => {
+    await Promise.allSettled(node.querySelector('.floating-capture').getAnimations().map(a => a.finished));
+    return node.getBoundingClientRect().toJSON();
+  });
+  const beforeFold = await toolbarBox();
   await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
   await floating.getByRole('button', { name: '展开面试窗口', exact: true }).waitFor();
-  assert.ok(Math.abs((await bounds()).height - 72) <= 5);
+  await settled();
+  assert.equal(await warning.count(), 1, 'The visible-window warning must survive folding');
+  const checkFoldedWarning = async () => {
+    await warning.evaluate(async node => {
+      const footer = node.closest('.floating-notices');
+      await Promise.allSettled(footer.getAnimations({ subtree: true }).map(a => a.finished));
+    });
+    const bar = await toolbarBox();
+    const notice = await warning.boundingBox();
+    const center = box => box.x + box.width / 2;
+    assert.equal(await warning.innerText(), '此窗口未隐藏');
+    assert.equal(await floating.locator('.floating-notice:visible').count(), 1);
+    const geometry = JSON.stringify({ beforeFold, bar, notice });
+    assert.ok(Math.abs(bar.y - beforeFold.y) <= 1 && Math.abs(center(bar) - center(beforeFold)) <= 1, geometry);
+    assert.ok(Math.abs(center(bar) - center(notice)) <= 1, geometry);
+    assert.ok(Math.abs(notice.y - (bar.y + bar.height) - 14) <= 1, geometry);
+    const viewport = await floating.locator('.floating-viewport').boundingBox();
+    assert.ok(notice.y + notice.height <= viewport.height);
+    assert.ok(await warning.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const hit = x => document.elementFromPoint(x, rect.top + rect.height / 2);
+      return hit(rect.left + rect.width / 2) === node && !hit(rect.left - 12)?.closest('.floating-notices');
+    }), 'Only the visible warning should intercept the pointer below the toolbar');
+  };
+  await checkFoldedWarning();
+  await captureRequested(floating.locator('.floating-shell'), 'collapsed-capture-notice');
+  await floating.getByRole('button', { name: '开启截图保护', exact: true }).click();
+  await warning.waitFor({ state: 'detached' });
+  assert.ok(Math.abs((await floating.locator('.floating-viewport').boundingBox()).height - 72) <= 1);
+  await showInterviewWindow(floating);
+  assert.equal(await protectedState(), false);
+  await checkFoldedWarning();
   assert.equal(await floating.locator('.floating-panels').isVisible(), false);
   await exerciseInterviewWindowDrag(app, floating);
   await floating.screenshot({});
   await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
+  await settled();
+  const panels = await floating.locator('.floating-panels').boundingBox();
+  assert.ok((await warning.boundingBox()).y >= panels.y + panels.height);
   assert.ok(Math.abs((await bounds()).height - original.height) <= 5);
   assert.equal(await floating.getByRole('button', { name: '转写模式', exact: true }).count(), 0);
   assert.equal(await floating.locator('.floating-panel > footer').count(), 0);

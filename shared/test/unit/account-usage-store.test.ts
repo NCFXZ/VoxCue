@@ -32,6 +32,27 @@ it('keeps a slow or failed catalog unverified until an explicit retry succeeds, 
   }
 });
 
+it.each(['copilot', 'chatgpt'] as const)('never carries a %s catalog into a new Copilot login when discovery is busy', async previous => {
+  const read = vi.fn()
+    .mockResolvedValueOnce({ ...catalog('previous'), destination: previous })
+    .mockResolvedValueOnce({ ok: false, error: { message: '等待模型服务超时，请稍后重试。', code: 'copilot_catalog_busy' } });
+  vi.stubGlobal('window', { desktop: { chatModels: read } });
+  const { load } = useChatConnection.getState();
+  await load(true, false, previous);
+  expect(useChatConnection.getState().models).toEqual(catalog('previous').models);
+  await load(true, false, 'copilot');
+  expect(useChatConnection.getState()).toMatchObject({
+    models: [], destination: undefined, catalogVerified: false, loading: false, error: expect.stringContaining('超时'),
+  });
+});
+
+it('distinguishes an unavailable signed-in quota from a connected service without quota support', async () => {
+  const usage = copilotAccountUsage({ planTier: 'edu' });
+  vi.stubGlobal('window', { desktop: { chatAccountUsage: async () => ({ ok: true, usage }) } });
+  useChatConnection.setState({ service: 'copilot', live: true });
+  await useChatConnection.getState().refreshUsage();
+  expect(useChatConnection.getState()).toMatchObject({ usage, usageError: '用量暂不可用。' });
+});
 it('reads an inactive account quota without changing the active service or sidebar usage', async () => {
   const usage = copilotAccountUsage({ planTier: 'edu' });
   const read = vi.fn(async () => ({ ok: true, usage }));

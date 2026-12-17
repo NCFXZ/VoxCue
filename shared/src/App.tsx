@@ -143,7 +143,7 @@ export function App() {
       state.stopAll();
       void flushKnowledgeRemovalRequests()
         .then(() => state.restoreChats())
-        .then(() => state.flushChats())
+        .then(() => state.flushChats(true))
         .then(async (saved) => {
           if (saved && useCloudAccount.getState().state.localMode)
             await refreshLocalImportRevision().catch(() => setSessionStateError('无法检查本地账户中的资料。'));
@@ -275,7 +275,7 @@ export function App() {
               onSettings={() => openSettings('account')}
               onLogout={async () => {
                 usePreparation.getState().stopAll();
-                if (!(await usePreparation.getState().flushChats())) return;
+                if (!(await usePreparation.getState().flushChats(true))) return;
                 try {
                   const account = useCloudAccount.getState();
                   if (!account.state.user && !account.state.localMode && auth.session?.mode === 'demo') {

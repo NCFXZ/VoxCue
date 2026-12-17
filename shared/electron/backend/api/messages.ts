@@ -133,62 +133,71 @@ export async function receiveMessages(
       responseId = '',
       complete = false;
     let stopReason: unknown;
-    let streamFailed = false;
+    let streamFailed = false, filtered = false;
     let usage: TokenUsage | null = null;
-    for await (const event of events) {
-      const failed = event.type === 'error' || !!event.error;
-      if (failed && !web)
-        throw new ChatServiceError({ message: '模型服务返回流式错误，已保留收到的回答。' });
-      if (typeof event.id === 'string' && !responseId) responseId = event.id;
-      const choice = event.choices?.[0];
-      if (choice?.finish_reason) {
-        stopReason = choice.finish_reason;
-        complete = true;
+    try {
+      for await (const event of events) {
+        const failed = event.type === 'error' || !!event.error;
+        const choice = event.choices?.[0];
+        if (choice?.finish_reason) {
+          stopReason = choice.finish_reason;
+          complete = true;
+          if (stopReason === 'refusal' || stopReason === 'content_filter' || stopReason === 'sensitive') filtered = true;
+        }
+        if (failed && !web && !filtered)
+          throw new ChatServiceError({ message: '模型服务返回流式错误，已保留收到的回答。' });
+        if (typeof event.id === 'string' && !responseId) responseId = event.id;
+        if (event.usage)
+          usage = usageCounts(
+            event.usage.prompt_tokens,
+            event.usage.completion_tokens,
+            event.usage.total_tokens,
+          );
+        if (failed) {
+          streamFailed = true;
+          break;
+        }
+        if (filtered) continue;
+        if (web?.ingest(choice, item => {
+          if (item.status === 'in_progress') activity(item.phase);
+          publishActivity(item);
+        }))
+          emit({ id: request.id, type: 'sources', sources: [...web.sources.values()] });
+        const thought = choice?.delta?.reasoning_content;
+        const delta = choice?.delta?.content;
+        if ((typeof thought === 'string' && thought.trim()) || (typeof delta === 'string' && delta.trim()))
+          progress?.();
+        if (thought) activity(reasoning);
+        if (typeof delta === 'string' && delta) {
+          if (text.length + delta.length > 1000000) throw Error('回答过长，已停止接收。');
+          text += delta;
+          receive(delta);
+        }
       }
-      if (event.usage)
-        usage = usageCounts(
-          event.usage.prompt_tokens,
-          event.usage.completion_tokens,
-          event.usage.total_tokens,
-        );
-      if (failed) {
-        streamFailed = true;
-        break;
-      }
-      if (choice?.finish_reason !== 'content_filter' && web?.ingest(choice, item => {
-        if (item.status === 'in_progress') activity(item.phase);
-        publishActivity(item);
-      }))
-        emit({ id: request.id, type: 'sources', sources: [...web.sources.values()] });
-      const thought = choice?.delta?.reasoning_content;
-      const delta = choice?.delta?.content;
-      if ((typeof thought === 'string' && thought.trim()) || (typeof delta === 'string' && delta.trim()))
-        progress?.();
-      if (thought) activity(reasoning);
-      if (typeof delta === 'string' && delta) {
-        if (text.length + delta.length > 1000000) throw Error('回答过长，已停止接收。');
-        text += delta;
-        receive(delta);
-      }
+    } catch (error) {
+      // A broken usage trailer cannot undo an explicit filter on the answer.
+      if (!filtered) throw error;
     }
-    signal.throwIfAborted();
     // A length-limited response or an invalid profile proposal can still be billed.
-    if (usage) options.onUsage?.(responseId || undefined, usage);
-    if ((complete || streamFailed) && usage && typeof responseId === 'string' && /^[\w.:-]{1,200}$/.test(responseId)) {
-      try {
-        await saveUsage(responseId, usage);
-      } catch {
-        warning = chatCompletionWarnings.usageWrite;
+    if (usage && !signal.aborted) {
+      options.onUsage?.(responseId || undefined, usage);
+      if ((complete || streamFailed) && /^[\w.:-]{1,200}$/.test(responseId)) {
+        try {
+          await saveUsage(responseId, usage);
+        } catch {
+          warning = chatCompletionWarnings.usageWrite;
+        }
       }
     }
+    if (filtered)
+      throw new ChatServiceError({
+        code: 'content_filter', message: '模型服务拒绝了这次请求。',
+        // A separate structure-only request did not generate the visible answer.
+        ...(reasoning === 'thinking' ? { discardPartial: true } : {}),
+      });
     signal.throwIfAborted();
     if (streamFailed)
       throw new ChatServiceError({ message: '模型服务返回流式错误，已保留收到的回答。' });
-    if (complete && (stopReason === 'refusal' || stopReason === 'content_filter' || stopReason === 'sensitive'))
-      throw new ChatServiceError({
-        code: 'content_filter', message: '模型服务拒绝了这次请求。',
-        ...(web ? { discardPartial: true } : {}),
-      });
     if (stopReason === 'model_context_window_exceeded')
       throw new ChatServiceError({ code: stopReason, message: '请求已超出模型上下文窗口，请缩短对话或减少附件后重试。' });
     if (stopReason === 'network_error')
@@ -203,7 +212,7 @@ export async function receiveMessages(
   };
 
   activity('waiting');
-  const reply = await consume(options.events ?? responseEvents(response, signal), delta => {
+  const reply = await consume(options.events ?? responseEvents(response, signal, undefined, 'chat'), delta => {
     const visible = profile?.append(delta) ?? delta;
     if (!profile || visible.trim() || (!profile.previewReady && delta.trim())) activity('writing');
     if (visible) emit({ id: request.id, type: 'delta', text: visible });
@@ -243,7 +252,7 @@ export async function receiveMessages(
     touch();
     try {
       const followUp = await consume(responseEvents(await options.requestStructure(proposal.answerText, limit), limit,
-        lenient?.idleTimeoutMs), delta => {
+        lenient?.idleTimeoutMs, 'chat'), delta => {
         structure.append(delta);
         previews?.update(structure);
       }, 'organizing', undefined, touch);

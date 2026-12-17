@@ -22,11 +22,11 @@ export class SpeechController extends SharedSpeechController {
         automaticRestart: true,
         preprocessorFile: path.join(__dirname, 'echoCancellation.js'),
         devices,
-        create: (helper, source, device, audio, failure) => {
+        create: (helper, source, device, audio, failure, audioLost) => {
           for (const capture of captures.values()) {
             if (capture.retiring) throw Error('旧音频采集进程尚未退出，请稍后重试。');
           }
-          const capture = new WasapiCapture(helper, source, device, audio, failure);
+          const capture = new WasapiCapture(helper, source, device, audio, failure, audioLost);
           captures.set(source, capture);
           return capture;
         },

@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AccountUsage } from '../../electron/contracts/accountUsage';
 import { chatGPTAccountUsage } from '../../electron/backend/chat/quota';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
+const auth = vi.hoisted(() => ({ session: null as { mode: string } | null }));
+vi.mock('../../src/stores/auth', () => ({ useAuth: (select: (value: typeof auth) => unknown) => select(auth) }));
 
 const connection = vi.hoisted(() => ({
   live: true,
@@ -44,6 +46,17 @@ const render = () =>
     />,
   );
 const summary = () => render().match(/<small(?: class="[^"]*")?>(.*?)<\/small>/)?.[1];
+
+it('reports quota errors for a signed-in account until the next successful read', () => {
+  auth.session = { mode: 'chatgpt' };
+  try {
+    connection.usageLoaded = true;
+    connection.usageError = '合成额度读取失败';
+    expect(summary()).toContain('合成额度读取失败');
+    connection.usageError = null;
+    expect(summary()).toContain('已连接');
+  } finally { auth.session = null; }
+});
 
 it('侧栏仅首次读取显示提示，后台刷新原样保留单周期低额度', () => {
   connection.loadingUsage = true;

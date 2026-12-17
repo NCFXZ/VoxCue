@@ -17,24 +17,38 @@ export function publicModelCache(...parts) {
 }
 
 const pending = new Map();
-export async function cachedPublicFile(sha256, populate) {
+export async function cachedPublicFile(sha256, populate, { recoverCorrupt = false } = {}) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw Error('A fixed public file SHA-256 is required');
-  const file = publicModelCache('files', sha256);
-  if (pending.has(file)) return pending.get(file);
+  let file = publicModelCache('files', sha256);
+  const key = [file, recoverCorrupt, !!populate].join(':');
+  if (pending.has(key)) return pending.get(key);
   const verify = async (candidate) => {
     const info = await lstat(candidate);
     if (!info.isFile() || info.isSymbolicLink()) throw Error('Unsafe public model cache file');
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(candidate)) hash.update(chunk);
-    if (hash.digest('hex') !== sha256) throw Error('Public model cache SHA-256 mismatch');
+    if (hash.digest('hex') !== sha256)
+      throw Object.assign(Error('Public model cache SHA-256 mismatch'), { code: 'EBADHASH' });
   };
   const work = (async () => {
     try {
       await verify(file);
       return file;
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (recoverCorrupt && (error.code === 'EBADHASH' || error.code === 'ENOENT')) {
+        // Preserve the original in place. Only an independently verified copy can be used.
+        const recovered = publicModelCache('recovered', sha256);
+        try {
+          await verify(recovered);
+          return recovered;
+        } catch (recoveryError) {
+          if (recoveryError.code !== 'ENOENT' &&
+              !(error.code === 'ENOENT' && recoveryError.code === 'EBADHASH')) throw recoveryError;
+          if (error.code === 'EBADHASH') file = recovered;
+        }
+      } else if (error.code !== 'ENOENT') throw error;
     }
+    if (!populate) return;
     await mkdir(path.dirname(file), { recursive: true });
     const partial = file + '.' + randomUUID() + '.part';
     try {
@@ -52,10 +66,10 @@ export async function cachedPublicFile(sha256, populate) {
       await rm(partial, { force: true });
     }
   })();
-  pending.set(file, work);
+  pending.set(key, work);
   try {
     return await work;
   } finally {
-    pending.delete(file);
+    pending.delete(key);
   }
 }

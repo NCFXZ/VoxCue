@@ -1,6 +1,6 @@
 import { announcementApplies, parseAnnouncementFeed, type Announcement, type AnnouncementsResult } from '../contracts/announcements';
 import { versionParts } from '../contracts/versions';
-import { boundedJson } from './boundedJson';
+import { boundedJson, isFetchTransportError } from './boundedJson';
 import { abortable } from './cancellable';
 
 export const announcementsUrl = 'https://voxcue.com.cn/app/announcements.json';
@@ -50,7 +50,7 @@ export class AnnouncementService {
           throw Error('Announcement feed unavailable');
         }
         const feed = await boundedJson(response, 64 * 1024, signal).catch(error => {
-          if (error instanceof TypeError)
+          if (isFetchTransportError(error))
             throw new AnnouncementTransportError('Announcement response interrupted');
           throw error;
         });

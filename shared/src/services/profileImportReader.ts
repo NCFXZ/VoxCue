@@ -102,8 +102,8 @@ export async function createProfileImportReader() {
       return null;
     },
     planRemoval: (keys: string[]) => planSourceRemoval(source, keys),
-    async removeSelected(plan: SourceRemovalPlan, owner: string) {
-      return removeSourceSelection(await captureImportSource(), plan, owner);
+    async removeSelected(plan: SourceRemovalPlan, owner: string, recoveryOnly = false) {
+      return removeSourceSelection(await captureImportSource(), plan, owner, recoveryOnly);
     },
     async read(index: number, offset: number) {
       const entry = entries[index];

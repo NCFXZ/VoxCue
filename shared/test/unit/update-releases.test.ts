@@ -15,6 +15,7 @@ import {
 } from '../../../shared/electron/backend/updates/provider';
 import { cnbReleaseIndex, regionLookup } from '../../electron/backend/downloads';
 import { validatePlatformUpdate } from '../../electron/backend/updates/cache';
+import { validateHistory, verifyBlockmap, verifyMacManifest } from '../../scripts/cnb-validation.mjs';
 
 const checksum = Buffer.alloc(64, 7).toString('base64');
 function release(
@@ -73,6 +74,43 @@ function provider(
 }
 
 describe('按平台独立选择正式更新', () => {
+  it('rejects a mirrored Mac ZIP with an invalid release signature on either publisher host', async () => {
+    const [candidate] = releaseCandidates([release('1.3.3', 'macos-arm64')], 'macos-arm64');
+    const info = manifest('1.3.3', 'macos-arm64');
+    Object.assign(info.files[0], { edSignature: checksum, voxcueSignature: checksum });
+    await expect(verifyMacManifest(candidate, info)).rejects.toThrow('Untrusted Mac update manifest');
+  });
+  it.each(['mislabeled', 'mixed platforms'])('rejects %s CNB version history', mode => {
+    const entry = release('1.3.3', 'windows-x64', { tag_name: mode === 'mislabeled' ? 'v1.3.4' : 'v1.3.3' });
+    if (mode === 'mixed platforms') entry.assets.push(...release('1.3.4', 'macos-arm64').assets);
+    expect(() => validateHistory({ schemaVersion: 1, releases: [entry] }, releaseCandidates, compareVersions)).toThrow('version');
+  });
+  it.each(['windows-x64', 'macos-arm64'] as const)('rejects a withdrawn %s build without changing the other CNB history', target => {
+    const published = [release('1.3.3'), release('1.5.6', 'macos-arm64')];
+    const index = { schemaVersion: 1, releases: [...published, release('1.3.2', target, { tag_name: 'v1.3.2' })] };
+    const before = structuredClone(index);
+    expect(() => validateHistory(index, releaseCandidates, compareVersions)).toThrow('1.3.3');
+    expect(index).toEqual(before);
+    expect(validateHistory({ ...index, releases: published }, releaseCandidates, compareVersions)).toHaveLength(1);
+  });
+  it('pins historical blockmaps to the release digest even if both mirrors agree on wrong bytes', async () => {
+    const entry = release('1.3.3');
+    const asset = entry.assets[2];
+    const published = async () => ({ ...entry, assets: [{ ...asset, digest: 'sha256:' + '1'.repeat(64) }] });
+    await expect(verifyBlockmap(asset, async () => new Response('0123456789'), published))
+      .rejects.toThrow('published digest');
+  });
+  it('preserves only complete history and requires both copies of an older blockmap', async () => {
+    const index = { schemaVersion: 1, releases: [release('1.3.3'), release('1.3.5', 'macos-arm64')] };
+    const [prior] = validateHistory(index, releaseCandidates, compareVersions);
+    expect(prior.tag).toBe('windows-x64-v1.3.3');
+    await verifyBlockmap(prior.asset, async () => new Response('0123456789'));
+    await expect(verifyBlockmap(prior.asset, async (source: string) =>
+      new Response(source === 'github' ? '0123456789' : '9876543210'))).rejects.toThrow('differs');
+    for (const releases of [[], [index.releases[0], index.releases[0]],
+      [{ ...index.releases[0], assets: index.releases[0].assets.slice(0, 2) }]])
+      expect(() => validateHistory({ ...index, releases }, releaseCandidates, compareVersions)).toThrow();
+  });
   it('大陆通过公开索引发现未来新版，按平台筛选且全部下载继续走 CNB', async () => {
     const requests: string[] = [];
     const fetcher: ReleaseFetch = async (input, init) => {
@@ -134,6 +172,54 @@ describe('按平台独立选择正式更新', () => {
       'https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/windows-x64-v1.3.3/latest.yml',
       'https://github.com/NCPub/VoxCue-release/releases/download/windows-x64-v1.3.3/latest.yml',
     ]);
+  });
+  it.each(['windows-x64', 'macos-arm64'] as const)('rechecks a bad primary size only for the same %s mirror release', async target => {
+    const original = release('1.3.3', target);
+    original.assets[1].size++;
+    let alternate = release('1.3.3', target);
+    const get = () => fetchPlatformUpdate(target, new AbortController().signal, async input => {
+      const url = String(input);
+      if (url === regionLookup) return new Response('loc=CN');
+      if (url === cnbReleaseIndex) return Response.json({ schemaVersion: 1, releases: [original] });
+      if (new URL(url).hostname === 'api.github.com') return Response.json([release('1.5.0', target), alternate]);
+      return Response.json(manifest('1.3.3', target));
+    });
+    expect((await get()).candidate.binary.size).toBe(100);
+    alternate = release('1.3.2', target);
+    await expect(get()).rejects.toThrow('Mirror release changed');
+  });
+  it('retains a valid full ZIP when optional delta repair cannot load a mirror index', async () => {
+    const primary = release('1.3.3', 'macos-arm64');
+    const url = primary.assets[1].name + '.delta.json';
+    primary.assets.push({ name: url, size: 35, state: 'uploaded' });
+    const result = await fetchPlatformUpdate('macos-arm64', new AbortController().signal, async input => {
+      const address = String(input);
+      if (address === regionLookup) return new Response('loc=GB');
+      if (new URL(address).hostname === 'api.github.com') return Response.json([primary]);
+      if (address === cnbReleaseIndex || new URL(address).hostname === 'github.com')
+        return new Response('', { status: 503 });
+      const info = manifest('1.3.3', 'macos-arm64');
+      return Response.json({ ...info, files: [{ ...info.files[0], delta: { url, size: 38 } }] });
+    });
+    expect(result.selected).toMatchObject({ url: primary.assets[1].name, size: 100, sha512: checksum });
+    expect(result.candidate.source).toBe('cnb');
+  });
+  it('uses the mirror delta descriptor if the primary index has a stale Mac plan size', async () => {
+    const primary = release('1.3.3', 'macos-arm64');
+    const url = primary.assets[1].name + '.delta.json';
+    primary.assets.push({ name: url, size: 35, state: 'uploaded' });
+    const mirror = release('1.3.3', 'macos-arm64');
+    mirror.assets.push({ name: url, size: 38, state: 'uploaded' });
+    const result = await fetchPlatformUpdate('macos-arm64', new AbortController().signal, async input => {
+      const address = String(input);
+      if (address === regionLookup) return new Response('loc=GB');
+      if (address === cnbReleaseIndex) return Response.json({ schemaVersion: 1, releases: [mirror] });
+      if (new URL(address).hostname === 'api.github.com') return Response.json([primary]);
+      if (new URL(address).hostname === 'github.com') return new Response('', { status: 503 });
+      const info = manifest('1.3.3', 'macos-arm64');
+      return Response.json({ ...info, files: [{ ...info.files[0], delta: { url, size: 38 } }] });
+    });
+    expect(result.candidate).toMatchObject({ version: '1.3.3', source: 'cnb', delta: { name: url, size: 38 } });
   });
   it('仅支持Windows x64与Mac原生arm64，拒绝Intel Mac/其他架构', () => {
     expect(releaseTarget('win32', 'x64')).toBe('windows-x64');

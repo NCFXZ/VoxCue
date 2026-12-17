@@ -3,6 +3,7 @@ import { telemetryTimestamp, telemetryUuid } from '../../contracts/telemetry';
 import { abortable } from '../cancellable';
 
 const ttl = 30 * 86400000;
+const proofLookback = 300000;
 /** Local UUIDv8 placeholder while the vault is locked. Tickets use random UUIDv4.
  * It is bound to this installation and origin, and never leaves the spool. */
 export function deferredOwnerRef(origin: string, install: string, owner: string) {
@@ -177,7 +178,11 @@ export class TelemetryProofs {
     return work;
   }
   covers(t: Ticket, at: number) {
-    return at >= t.issuedAt - 300000 && at <= t.eventUntil && this.options.now() < t.deliverUntil;
+    return at >= t.issuedAt - proofLookback && at <= t.eventUntil && this.options.now() < t.deliverUntil;
+  }
+  canResolveDeferred(ref: string, at: number) {
+    return at >= this.options.now() - proofLookback ||
+      (!!this.pending && this.deferredRef(this.pending.userId) === ref);
   }
   find(userId: string, at: number) {
     for (let i = this.tickets.length - 1; i >= 0; i--)

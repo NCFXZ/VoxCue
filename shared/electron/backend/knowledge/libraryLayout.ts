@@ -8,12 +8,14 @@ import { KnowledgeError } from './errors';
 export const libraryDirectory = 'libraries';
 export const layoutFile = 'layout.json';
 export const ownerFile = 'owner.json';
+export const erasureJournal = '.library-erasure.json';
+export const indexBatchJournal = '.index-batch.json';
 export const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 export const catalogFile = new RegExp(`^(?:catalog\\.json|catalog-backup-${uuid}\\.json|catalog-${uuid}\\.tmp)$`);
 const pendingBackup = new RegExp(`^\\.catalog-backup-${uuid}\\.tmp$`);
 const pendingOwner = new RegExp(`^owner\\.json\\.${uuid}\\.tmp$`);
 export const legacyIndexFile = (name: string) => catalogFile.test(name) || pendingBackup.test(name) ||
-  name === '.library-erasure.json' || name === '.index-batch.json';
+  name === erasureJournal || name === indexBatchJournal;
 export const ownedTable = /^chunks_[a-f0-9]+$/;
 export const revisionFile = /^rev-[\w-]+\.json$/;
 const directoryKey = /^[a-f0-9]{24}$/;

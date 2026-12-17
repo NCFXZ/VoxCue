@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 
 const { CopilotClient } = workspace.platformRequire('@microsoft/copilot-sdk');
-const { copilotRuntimeConnection } = workspace.platformRequire(
+const { copilotNetwork, copilotRuntimeConnection } = workspace.platformRequire(
   path.join(workspace.platformRoot, 'dist-electron/shared/electron/backend/copilot/runtime.js'),
 );
 const directory = path.join(testRoot, 'copilot');
@@ -24,12 +24,18 @@ Object.assign(env, {
   ALL_PROXY: 'http://127.0.0.1:1',
   NO_PROXY: '',
 });
-// Handshake only: empty mode disables the OS vault, ambient login and telemetry.
+// Empty mode disables the OS vault, ambient login and telemetry.
 // No session, account query, OAuth flow, model query or inference is created.
 const client = new CopilotClient({
   runtime: copilotRuntimeConnection({ baseDirectory: directory, workingDirectory: directory, env }),
   mode: 'empty',
   github: { useLoggedInUser: false },
+  network: copilotNetwork(async url => {
+    const host = new URL(url).hostname;
+    if (host === 'direct.test') return 'DIRECT';
+    if (host === 'unsupported.test') return 'SOCKS5 127.0.0.1:1';
+    return 'PROXY 127.0.0.1:9876';
+  }),
   observability: { logLevel: 'none' },
 });
 let timer;
@@ -40,6 +46,15 @@ try {
       if (client.cliProcess) trackTestProcess(client.cliProcess);
       const reply = await client.ping('voxcue-isolated-runtime');
       assert.equal(reply.message, 'pong: voxcue-isolated-runtime');
+      // Resolution only, never contact the targets. The environment points at a different proxy.
+      const route = host => client.rpc.fetch.resolveProxy({ url: 'https://' + host + '/models' });
+      const proxied = await route('proxied.test');
+      assert.equal(proxied.source, 'client');
+      assert.equal(new URL(proxied.routes[0].proxyUrl).host, '127.0.0.1:9876');
+      const direct = await route('direct.test');
+      assert.equal(direct.source, 'client');
+      assert.equal(direct.routes[0].proxyUrl, undefined);
+      await assert.rejects(route('unsupported.test'));
       assert.equal((await client.rpc.sessions.getRemoteControlStatus()).status.state, 'off');
     })(),
     new Promise((_, reject) => {
@@ -47,7 +62,7 @@ try {
     }),
   ]);
   console.log(
-    'PASS: pinned official Copilot subprocess starts, completes JSON-RPC handshake and ping, without login or credential access.',
+    'PASS: official Copilot runtime handshake, proxy, direct and unsupported routes without login or credential access.',
   );
 } finally {
   clearTimeout(timer);

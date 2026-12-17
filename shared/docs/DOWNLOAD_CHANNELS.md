@@ -37,18 +37,13 @@ Windows 与 macOS 的本地组件和客户端更新包共用以下两个仓库�
 2. 在 CNB 创建相同 tag 的发行条目。运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --tag=v1.3.3`，将输出的临时 `.cnb.yml` 上传到 CNB 仓库 main。追加单个平台时传 `--platform=macos-arm64` 或 `--platform=windows-x64`。该配置让 CNB 官方 Node 容器从 GitHub 复制公开资产，逐文件校验大小和 SHA256／SHA512，然后通过官方 attachments 插件上传到本仓库的对应发行。仅使用 CNB 自带的临时构建身份，不建立个人令牌或把凭据放入配置。
 3. 本地组件有新增或改变时，同步运行 `node ../shared/scripts/prepare-cnb-mirror.mjs --components`。工具从现用组件目录读取 Windows／Mac 需要的归档和分卷、版本与固定摘要，去重后生成同样的临时复制配置。必须先创建对应组件 tag。当前组件统一位于 `models-v1.0.0`；以后目录跨多个 tag 时工具明确停止，应分别发布，不能把资产放错 tag。
 4. 复制构建成功后移除临时 `.cnb.yml`，避免后续索引或说明提交重复搬运大文件。保留对应原始文件和模型许可证。
-5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。工具读取现有公开索引，核对两边的清单、镜像完整包的大小和 SHA512，以及 Windows blockmap 或 Mac 增量计划。Windows blockmap 还须符合 GitHub 公布的大小与可用摘要，Mac DMG 须匹配 GitHub 公布的大小和 SHA256。在 Mac 执行时，以客户端固定公钥认证 Mac 更新清单及声明的全部增量计划。历史索引读取失败、同标签既有附件缺失或大小改变时，脚本报错退出。复核完成后生成合并的 `releases.json`，保留原发布时间、其他平台和历史版本。
+5. 运行 `node ../shared/scripts/prepare-cnb-index.mjs --tag=v1.3.3`。工具读取现有公开索引，核对两边的清单、镜像完整包的大小和 SHA512，以及 Windows blockmap 或 Mac 增量计划。Windows blockmap 和 Mac DMG 须匹配 GitHub 公布的大小和 SHA256。历史索引读取失败、同标签既有附件缺失或大小改变时，脚本报错退出。复核完成后生成合并的 `releases.json`，保留原发布时间、其他平台和历史版本。
 6. 资产就绪后将生成的 `releases.json` 更新到 CNB main，匿名读回验证。Windows 依赖旧版 blockmap 和旧安装包缓存，Mac 依赖与增量计划匹配的旧 ZIP 缓存。基线缺失时客户端走全量下载。
 7. Windows 提交 Microsoft Store。区分“已上传”“已提交认证”和“已正式上架”，不将待认证状态写成发布完成。Mac 不执行微软商店步骤。
 
 公开索引的 `assets` 列出已验证的更新资产。Windows 一组包含 EXE、blockmap 和 `latest.yml`。Mac 一组包含原生 arm64 ZIP、`latest-mac.yml` 及清单声明的可选增量计划。客户端按数字版本选择最高的完整稳定发行。
 
-```json
-{
-  "schemaVersion": 1,
-  "releases": []
-}
-```
+生成镜像配置和更新索引前，两端清单和 Mac 声明的增量计划均由各自的固定公钥认证。发布工具在当前平台内存中编译只读的 Mac 验签源码，无需在另一平台目录安装依赖。索引须为 `schemaVersion: 1` 且包含非空的正式发行历史。标签重复、标签和附件版本不一致、历史资产不完整时停止。生成索引时逐一比对两个来源的历史 Windows blockmap。旧索引尚无摘要时，根据同一正式标签和文件名读取 GitHub 发布的 SHA256，核验通过后写入索引，后续沿用这个摘要。
 
 CNB main 仅保留 README、公开索引和必要发布配置；不复制 VoxCue 应用源码。仓库标签自动生成的 Source code 归档是 CNB 平台功能，其内容只来自该发行仓库。
 

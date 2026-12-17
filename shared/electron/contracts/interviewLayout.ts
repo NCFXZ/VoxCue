@@ -1,17 +1,20 @@
 // Only the panel boxes grow. Fonts, controls, spacing and the notice area keep
 // their normal size, so a larger window exposes more text instead of zooming it.
+// The toolbar, frame padding and gaps take 96px. The other 90px show two
+// single-line notices and half of the next one.
+const chromeHeight = 186;
 export const interviewLayout = {
   transcriptWidth: 420,
   answerWidth: 600,
   panelHeight: 500,
   gap: 16,
   padding: 12,
-  // The toolbar, frame padding and gaps take 96px. The 90px left below the
-  // panels shows two single-line notices and half of the next one.
-  chromeHeight: 186,
+  chromeHeight,
   minimumScale: 0.75,
   collapsedWidth: 420,
   collapsedHeight: 72,
+  // Folding removes the panels and one gap. Notices can arrive while folded.
+  collapsedWithNoticesHeight: chromeHeight - 14,
 } as const;
 
 export function interviewPanelWidth(transcriptVisible = true) {
@@ -58,15 +61,8 @@ export function fitInterviewBounds(
   // Grow around the toolbar, stopping at the nearest display edge. A larger
   // request must never push the toolbar sideways or upwards to make room.
   const availableWidth = 2 * Math.min(center - area.x, area.x + area.width - center);
-  const top = Math.max(
-    area.y,
-    Math.min(
-      anchor.y,
-      area.y +
-        area.height -
-        (collapsed ? interviewCanvas(transcriptVisible, true, 1).height : fixed.height),
-    ),
-  );
+  const minimumHeight = collapsed ? interviewLayout.collapsedWithNoticesHeight : fixed.height;
+  const top = Math.max(area.y, Math.min(anchor.y, area.y + area.height - minimumHeight));
   const maximum = Math.max(
     0,
     Math.min(

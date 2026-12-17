@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -13,7 +13,7 @@ import { RecordingLibrary } from '../../electron/backend/interview/recordings';
 import { profileDirectory } from '../../electron/accountProfilePaths';
 import type { ProfileMoveReceipt } from '../../electron/backend/profileMoveReceipt';
 import type { OldIndexDeletion } from '../../../shared/electron/contracts/knowledge';
-import type { Catalog } from '../../../shared/electron/backend/knowledge/eraseLibrary';
+import { indexText, retireWithdrawnHistory, type Catalog } from '../../../shared/electron/backend/knowledge/eraseLibrary';
 import { migrateLibraryLayout } from '../../electron/backend/knowledge/libraryMigration';
 import { ensurePublishedLibrary, libraryKey, readLayout, removeLibraryFolder } from '../../electron/backend/knowledge/libraryLayout';
 import { parseText, searchUnits } from '../../../shared/electron/backend/knowledge/chunks';
@@ -56,6 +56,20 @@ async function directory() {
 }
 async function readCatalog(root: string, name = 'catalog.json'): Promise<Catalog> {
   return JSON.parse(await readFile(path.join(root, name), 'utf8'));
+}
+
+// Simulate the previous release, which left the old body, catalog and Lance versions on disk.
+async function legacyRemoval(root: string, id: 'removed' | 'a') {
+  const legacy = await readCatalog(root);
+  const db = await lance.connect(path.join(root, 'lance'));
+  const table = await db.openTable(legacy.tableName!);
+  try {
+    await table.delete(`documentId = '${id}'`);
+    await indexText(table);
+    await writeFile(path.join(root, 'catalog-backup-abcddcba-1234-4123-8123-123456789abc.json'), JSON.stringify(legacy));
+    delete legacy.documents[id];
+    await writeFile(path.join(root, 'catalog.json'), JSON.stringify({ ...legacy, tableVersion: await table.version() }));
+  } finally { table.close(); db.close(); }
 }
 
 async function markOldDocuments(root: string, ids: string[], legacyFormat = true) {
@@ -113,6 +127,8 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       await seed.indexDocument({ ...input('retired', 'Historical original.'), baseId: 'emptied' }, signal());
       await seed.removeDocument('retired', signal());
       await seed.indexDocument(kept, signal());
+      await seed.indexDocument({ ...input('cv', 'Synthetic previous resume.'), baseId: 'personal-resume' }, signal());
+      await seed.indexDocument({ ...input('cv', 'Synthetic migrated resume.'), baseId: 'personal-resume' }, signal());
     } finally {
       try { await seed.close(); }
       finally { lease?.release(); }
@@ -137,7 +153,7 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       let core: KnowledgeService;
       const child = Object.assign(new EventEmitter(), {
         kill: () => { void Promise.resolve(core?.close()).finally(() => child.emit('exit', 0)); return true; },
-        postMessage: async (m: { id: string; init?: { directory: string; databasePath?: string }; op?: string; baseId?: string }) => {
+        postMessage: async (m: { id: string; init?: { directory: string; databasePath?: string }; op?: string; baseId?: string; documentId?: string }) => {
           try {
             let value;
             if (m.init) {
@@ -146,6 +162,7 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
             }
             else if (m.op === 'list') value = await core.listDocuments();
             else if (m.op === 'clean-upgraded-index') await core.cleanUpgradedIndex(signal());
+            else if (m.op === 'remove') await core.removeDocument(m.documentId!, signal());
             else if (m.op === 'remove-base') await core.removeBase(m.baseId!, signal());
             else if (m.op === 'close') await core.close();
             else throw Error('Unexpected migration index operation');
@@ -161,8 +178,9 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       source: 'local', clips: [], images: [],
       plan: { items: [{ key: 'base:base-a', hash: 'a'.repeat(64) },
         { key: 'file:moved', baseId: 'base-a', hash: 'b'.repeat(64) },
-        { key: 'file:recent', baseId: 'base-a', hash: 'c'.repeat(64) }] } };
-    const removed = { documentIds: ['moved', 'recent'], imageIds: [], recordIds: [], localRevision: null };
+        { key: 'file:recent', baseId: 'base-a', hash: 'c'.repeat(64) },
+        { key: 'resume:main', documentId: 'cv', hash: 'e'.repeat(64) }] } };
+    const removed = { documentIds: ['moved', 'recent', 'cv'], imageIds: [], recordIds: [], localRevision: null };
     const recordings = new RecordingLibrary(path.join(userData, 'recordings'));
     try {
       for (let attempt = 0; attempt < 2; attempt++)
@@ -170,7 +188,22 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       await checkOrRemoveMovedProfileAssets(userData, '', recordings,
         { ...receipt, plan: { items: [{ key: 'base:emptied', hash: 'd'.repeat(64) }] } },
         { ...removed, documentIds: [] }, signal(), prepareDatabase);
-      expect(Object.keys((await readCatalog(root)).documents)).toEqual(['keep']);
+      const after = await readCatalog(root);
+      expect(Object.keys(after.documents)).toEqual(['keep']);
+      const check = prepareDatabase?.(path.join(root, 'lance'));
+      try {
+        const db = await lance.connect(check?.path ?? path.join(root, 'lance'));
+        try {
+          expect(await db.tableNames()).toEqual([after.tableName]);
+          const table = await db.openTable(after.tableName!);
+          try {
+            for (const { version } of await table.listVersions()) {
+              await table.checkout(version);
+              expect(await table.countRows("documentId = 'cv' OR baseId = 'base-a'")).toBe(0);
+            }
+          } finally { table.close(); }
+        } finally { db.close(); }
+      } finally { check?.release(); }
       for (const name of (await readdir(root)).filter(name => name.startsWith('catalog-backup-')))
         expect(Object.values((await readCatalog(root, name)).documents).every(entry => entry.document.baseId === 'another')).toBe(true);
       expect(await readdir(path.join(root, 'revisions'))).toEqual([prior.documents.keep.revision]);
@@ -488,13 +521,187 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       }
     } finally { await service.close(); }
   }, 30_000);
+  it('rolls back an interrupted single-document rewrite before commit and preserves every original', async () => {
+    const root = await directory(), core = new KnowledgeService(root, embedder());
+    const journal = path.join(root, '.library-erasure.json');
+    await core.indexDocument(input('leaving', 'Synthetic retained after rollback.'), signal());
+    await core.indexDocument(input('kept', 'Another synthetic document.'), signal());
+    const prior = await readCatalog(root);
+    const original = fs.rename;
+    let writes = 0;
+    const interrupted = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === journal && ++writes === 2) throw Error('synthetic commit interruption');
+      return original(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(core.removeDocument('leaving', signal())).rejects.toThrow('synthetic commit interruption');
+      expect((await readCatalog(root))).toEqual(prior);
+    } finally {
+      interrupted.mockRestore();
+      syncBuiltinESMExports();
+      await core.close();
+    }
+    const reopened = new KnowledgeService(root, embedder());
+    try {
+      expect((await reopened.listDocuments()).map(row => row.documentId).sort()).toEqual(['kept', 'leaving']);
+      expect(await readdir(path.join(root, 'lance'))).toContain(prior.tableName + '.lance');
+      expect((await readdir(path.join(root, 'lance'))).filter(name => name.endsWith('.lance'))).toHaveLength(1);
+      expect(await readFile(path.join(root, 'revisions', prior.documents.leaving.revision), 'utf8')).toContain('after rollback');
+      await expect(lstat(journal)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await reopened.close(); }
+  });
+  it('retries interrupted document cleanup after reopening without reviving removed content', async () => {
+    const root = await directory(), core = new KnowledgeService(root, embedder());
+    await core.indexDocument(input('leaving', 'Synthetic old copy.'), signal());
+    await core.indexDocument(input('kept', 'Synthetic retained copy.'), signal());
+    const prior = await readCatalog(root);
+    const body = path.join(root, 'revisions', prior.documents.leaving.revision);
+    const unlink = fs.unlink;
+    const interrupted = vi.spyOn(fs, 'unlink').mockImplementation(async file => {
+      if (file === body) throw Error('synthetic busy file');
+      return unlink(file);
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(core.removeDocument('leaving', signal())).rejects.toThrow('synthetic busy file');
+      const pending = JSON.parse(await readFile(path.join(root, '.library-erasure.json'), 'utf8'));
+      expect(pending.receipt).toMatchObject({ version: 2, documentId: 'leaving', baseId: 'base-a', committed: true });
+      expect(Object.keys((await readCatalog(root)).documents)).toEqual(['kept']);
+    } finally {
+      interrupted.mockRestore();
+      syncBuiltinESMExports();
+      await core.close();
+    }
+    const reopened = new KnowledgeService(root, embedder());
+    try {
+      expect((await reopened.listDocuments()).map(row => row.documentId)).toEqual(['kept']);
+      expect(await readdir(path.join(root, 'lance'))).not.toContain(prior.tableName + '.lance');
+      await expect(lstat(path.join(root, '.library-erasure.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(lstat(body)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await reopened.close(); }
+  });
+  it('removes the selected document’s current and historical bodies while preserving sibling recovery copies', async () => {
+    const root = await directory(), core = new KnowledgeService(root, embedder());
+    const db = await lance.connect(path.join(root, 'lance'));
+    try {
+      await core.indexDocument(input('keep', 'other synthetic document'), signal());
+      const keep = (await readCatalog(root)).documents.keep.revision;
+      await core.indexDocument(input('remove', 'synthetic first secret'), signal());
+      const tagged = await readCatalog(root);
+      const original = await db.openTable(tagged.tableName!);
+      const alias = tagged.tableName + '-v' + tagged.tableVersion;
+      try {
+        await (await original.tags()).create(alias, tagged.tableVersion!);
+        expect((await original.query().toArray()).some(row => row.text.includes('first secret'))).toBe(true);
+      } finally { original.close(); }
+      await core.indexDocument(input('keep', 'updated synthetic document'), signal());
+      const current = (await readCatalog(root)).documents.keep.revision;
+      await core.indexDocument(input('remove', 'synthetic second secret'), signal());
+      await core.invalidateDocument('remove', signal());
+      expect((await readdir(path.join(root, 'revisions'))).length).toBeGreaterThan(2);
+      await core.removeDocument('remove', signal());
+      expect((await readdir(path.join(root, 'revisions'))).sort()).toEqual([keep, current].sort());
+      const after = await readCatalog(root);
+      expect(after.documents.keep.revision).toBe(current);
+      expect(await db.tableNames()).toEqual([after.tableName]);
+      const table = await db.openTable(after.tableName!);
+      try {
+        const tags = await (await table.tags()).list();
+        await table.checkout(tags[alias].version);
+        expect((await table.query().toArray()).some(row => row.text.includes('other synthetic document'))).toBe(true);
+        await table.checkout(after.tableVersion!);
+        expect((await table.query().toArray()).some(row => row.text.includes('updated synthetic document'))).toBe(true);
+        for (const { version } of await table.listVersions()) {
+          await table.checkout(version);
+          expect(await table.countRows("documentId = 'remove'")).toBe(0);
+          expect((await table.query().toArray()).some(row => row.text.includes('secret'))).toBe(false);
+        }
+      } finally { table.close(); }
+      for (const name of (await readdir(root)).filter(name => name.startsWith('catalog-backup-'))) {
+        const saved = await readCatalog(root, name);
+        expect(saved.documents.remove).toBeUndefined();
+        expect(saved.blocked ?? []).not.toContain('remove');
+      }
+    } finally { db.close(); await core.close(); }
+  });
+  it.each(['missing', 'replaced', 'unknown-version'])('stops history cleanup if the published catalog is %s', async mode => {
+    const parent = await directory();
+    await migrateLibraryLayout(parent);
+    await ensurePublishedLibrary(parent, 'base-a');
+    const root = path.join(parent, 'libraries', libraryKey('base-a')), file = path.join(root, 'catalog.json');
+    const writer = new KnowledgeService(root, embedder());
+    try { await writer.indexDocument(input('keep', 'original body'), signal()); }
+    finally { await writer.close(); }
+    const catalog = await readCatalog(root);
+    delete catalog.historyChecked;
+    const replacement = mode === 'unknown-version'
+      ? { ...catalog, documents: {}, tableVersion: catalog.tableVersion! + 10 }
+      : { ...catalog, blocked: ['keep'] };
+    const temporary = path.join(root, 'replacement.json');
+    await writeFile(file, JSON.stringify(mode === 'unknown-version' ? replacement : catalog));
+    if (mode === 'replaced') await writeFile(temporary, JSON.stringify(replacement));
+    let swapped = false;
+    const db = await lance.connect(path.join(root, 'lance'));
+    try {
+      await expect(retireWithdrawnHistory(root, db, signal(), () => {
+        if (swapped || mode === 'unknown-version') return;
+        swapped = true;
+        renameSync(file, path.join(root, 'original.json'));
+        if (mode === 'replaced') renameSync(temporary, file);
+      })).rejects.toMatchObject({ code: 'integrity' });
+      if (mode === 'missing') await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect(await readCatalog(root)).toEqual(replacement);
+      expect(await readdir(path.join(root, 'revisions'))).toContain(catalog.documents.keep.revision);
+      expect(await readdir(root)).not.toContain('.library-erasure.json');
+    } finally { db.close(); }
+  });
+  it.each(['remove', 'maintenance'])('retires owned historical rows missing from the current library catalog on %s', async action => {
+    const parent = await directory(), base = 'base-a';
+    await migrateLibraryLayout(parent);
+    await ensurePublishedLibrary(parent, base);
+    const root = path.join(parent, 'libraries', libraryKey(base));
+    const prior = new KnowledgeService(root, embedder());
+    try {
+      await prior.indexDocument(input('keep', 'retained text'), signal());
+      await prior.indexDocument(input('removed', 'old private text'), signal());
+    } finally { await prior.close(); }
+    const removed = (await readCatalog(root)).documents.removed.revision;
+    await legacyRemoval(root, 'removed');
+    const { schemaVersion, modelVersion, documents, tableName, tableVersion, indexFormat } = await readCatalog(root);
+    await writeFile(path.join(root, 'catalog.json'), JSON.stringify({
+      schemaVersion, modelVersion, documents, tableName, tableVersion, indexFormat,
+    }));
+    if (action === 'remove') {
+      // An interrupted insert may have neither a backup entry nor a revision left.
+      await fs.unlink(path.join(root, 'catalog-backup-abcddcba-1234-4123-8123-123456789abc.json'));
+      await fs.unlink(path.join(root, 'revisions', removed));
+    }
+    const next = new KnowledgeService(root, embedder());
+    try {
+      if (action === 'remove') await next.removeDocument('removed', signal());
+      else await next.cleanUpgradedIndex(signal());
+      expect((await next.search('retained', 1, 'keyword', signal())).map(row => row.documentId)).toEqual(['keep']);
+    } finally { await next.close(); }
+    const db = await lance.connect(path.join(root, 'lance'));
+    try {
+      const table = await db.openTable((await readCatalog(root)).tableName!);
+      try {
+        for (const { version } of await table.listVersions()) {
+          await table.checkout(version);
+          expect(await table.countRows("documentId = 'removed'")).toBe(0);
+        }
+      } finally { table.close(); }
+    } finally { db.close(); }
+    expect(await readdir(path.join(root, 'revisions'))).not.toContain(removed);
+  });
   it('cleans a legacy table even when the final original was previously removed, then resumes after the old table disappears', async () => {
     const root = await directory(), old = new KnowledgeService(root, embedder());
     const file = path.join(root, 'catalog.json');
     let priorTable = '';
     try {
       await old.indexDocument(input('removed', 'obsolete deleted content'), signal());
-      await old.removeDocument('removed', signal());
+      await legacyRemoval(root, 'removed');
       for (const name of (await readdir(root)).filter(n => n === 'catalog.json' || n.startsWith('catalog-backup-'))) {
         const target = path.join(root, name), cat = JSON.parse(await readFile(target, 'utf8'));
         delete cat.indexFormat;
@@ -729,6 +936,55 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       } finally { index.mockRestore(); }
     } finally { probe?.close(); db?.close(); await Promise.all([core.close(), reader.close()]); }
   });
+  it.each(['cancel', 'failure', 'crash', 'retry'])('removes unpublished text from every version of an existing table after %s', async mode => {
+    const root = await directory(), writer = new KnowledgeService(root, embedder());
+    const db = await lance.connect(path.join(root, 'lance'));
+    try {
+      await writer.indexDocument(input('keep', 'published history'), signal());
+      await writer.indexDocument(input('keep', 'current stable document'), signal());
+      const before = await readCatalog(root);
+      const probe = await db.openTable(before.tableName!);
+      const previousVersions = (await probe.listVersions()).map(v => v.version);
+      await (await probe.tags()).create('preserve-me', before.tableVersion!);
+      probe.close();
+      const item = input('withdrawn', 'private synthetic cancelled addition');
+      if (mode === 'failure') {
+        const index = vi.spyOn(Object.getPrototypeOf(probe), 'createIndex').mockRejectedValueOnce(Error('index failed'));
+        try { await expect(writer.indexDocument(item, signal())).rejects.toThrow('index failed'); }
+        finally { index.mockRestore(); }
+      } else {
+        await writer.beginIndexBatch('insert', 'base-a', ['keep', 'withdrawn'], signal());
+        await writer.indexDocument({ ...item, batchId: 'insert' }, signal());
+        if (mode === 'cancel') await writer.finishIndexBatch('insert', false, signal());
+        else if (mode === 'retry') {
+          const interrupted = vi.spyOn(Object.getPrototypeOf(probe), 'optimize').mockRejectedValueOnce(Error('disk full'));
+          try { await expect(writer.finishIndexBatch('insert', false, signal())).rejects.toThrow('disk full'); }
+          finally { interrupted.mockRestore(); }
+          expect((await writer.search('stable', 2, 'keyword', signal()))[0].documentId).toBe('keep');
+          expect(await readdir(root)).not.toContain('.index-batch.json');
+        } else {
+          const handles = writer as unknown as { stage?: { table?: lance.Table } };
+          handles.stage!.table?.close();
+          handles.stage = undefined;
+        }
+      }
+      await writer.close();
+      const reader = new KnowledgeService(root, embedder());
+      try {
+        expect((await reader.search('stable', 2, 'keyword', signal())).map(hit => hit.documentId)).toEqual(['keep']);
+      } finally { await reader.close(); }
+      const table = await db.openTable((await readCatalog(root)).tableName!);
+      try {
+        expect(await (await table.tags()).list()).toHaveProperty('preserve-me');
+        const versions = await table.listVersions();
+        expect(versions.map(v => v.version)).toEqual(expect.arrayContaining(previousVersions));
+        for (const { version } of versions) {
+          await table.checkout(version);
+          expect(await table.countRows("documentId = 'withdrawn'")).toBe(0);
+        }
+      } finally { table.close(); }
+    } finally { await writer.close(); db.close(); }
+  });
   it('discards unpublished rows on parser errors, withdrawal, final-index failure and close', async () => {
     const root = await directory(), core = new KnowledgeService(root, embedder());
     let db: lance.Connection | undefined, probe: lance.Table | undefined;
@@ -849,7 +1105,8 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       await writeFile(firstRevision, JSON.stringify(legacy));
       const orphan = path.join(root, 'revisions', 'rev-unidentified.json');
       await writeFile(orphan, JSON.stringify({ text: 'unknown owner', items: [{ documentId: 'unknown' }] }));
-      await core.removeDocument('a', signal());
+      await legacyRemoval(root, 'a');
+      await core.refreshSnapshot();
       await core.indexDocument(refs('b', 'keep', 'quasar updated content'), signal());
       await core.indexDocument(refs('c', 'erase', 'beta private replacement'), signal());
       await core.indexDocument(refs('third', 'third', 'a third library'), signal());
@@ -1025,7 +1282,7 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       expect(unit.text).toContain('问题：Question?\n追问：');
     }
   });
-  it('替换和删除释放旧文档内存缓存，保留磁盘恢复原件及其他文档', async () => {
+  it('替换保留恢复原件，明确删除后释放该文档历史正文和缓存并保留其他文档', async () => {
     const root = await directory();
     const core = new KnowledgeService(root, embedder());
     const cached = core as unknown as { revisions: Map<string, unknown>; grounding?: unknown };
@@ -1035,6 +1292,8 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       const original = JSON.parse(await readFile(path.join(root, 'catalog.json'), 'utf8'));
       const recovery = path.join(root, 'revisions', original.documents.alpha.revision);
       const originalBytes = await readFile(recovery);
+      const sibling = path.join(root, 'revisions', original.documents.beta.revision);
+      const siblingBytes = await readFile(sibling);
       await core.search('PID old', 5, 'keyword', signal());
       await core.search('Qt stable', 5, 'keyword', signal());
       expect(cached.revisions.size).toBe(2);
@@ -1046,13 +1305,15 @@ describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () =>
       }
       await core.search('PID new', 5, 'hybrid', signal(), 'base-a', { rawLimit: 20, grounded: true });
       expect(cached.grounding).toBeDefined();
+      expect(await readFile(recovery)).toEqual(originalBytes);
       await core.removeDocument('alpha', signal());
       expect(cached.revisions.size).toBe(1);
       expect(cached.grounding).toBeUndefined();
       expect(await core.search('PID new', 5, 'keyword', signal())).toEqual([]);
       const beta = await core.search('Qt stable', 5, 'keyword', signal());
       expect((await core.getItem(beta[0].itemId))?.content).toContain('retained body');
-      expect(await readFile(recovery)).toEqual(originalBytes);
+      await expect(readFile(recovery)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(sibling)).toEqual(siblingBytes);
     } finally {
       await core.close();
     }

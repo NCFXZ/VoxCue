@@ -226,6 +226,30 @@ it('手动发送过的 Qwen 临时稿，裁剪后不会再次自动发送后续�
   expect(ask).not.toHaveBeenCalled();
   ask.mockRestore();
 });
+it('语音进程没有发送 gap 即退出时重连不会拼回旧临时稿', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  emit(segment('old', '旧转录', false));
+  emit({ type: 'status', status: { state: 'error', model: 'test', error: 'synthetic crash' } });
+  Object.assign(window.desktop!, { reconnectInterviewAudio: async () => ({ state: 'running', model: 'test' }) });
+  expect(await useInterview.getState().reconnectAudio()).toBe(true);
+  emit(segment('new', '新问题', true));
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('新问题', ['new'], []);
+  expect(useInterview.getState().transcripts[0]).toMatchObject({ text: '旧转录', final: false });
+});
+it('设备重连期间到达的旧临时稿不进入新问题', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  Object.assign(window.desktop!, {
+    reconnectInterviewAudio: async () => {
+      emit(segment('late', '旧转录', false));
+      return { state: 'running', model: 'test' };
+    },
+  });
+  expect(await useInterview.getState().reconnectAudio({ sources: ['system'], system: 'changed' })).toBe(true);
+  emit(segment('new', '新问题', true));
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('新问题', ['new'], []);
+});
 it('重连音频保留本场记录和回答，恢复后继续接收两路活动及问题', async () => {
   emit(segment('before-reconnect', '已有问题', true));
   const sessionId = useInterview.getState().sessionId;

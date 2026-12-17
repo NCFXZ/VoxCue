@@ -609,7 +609,10 @@ export async function restoreSyncedDocument(
     ? await localKnowledge.listDocuments(doc.baseId) : previous ? [previous] : [];
   const scopes = [doc.baseId, ...replaced.map(item => item.baseId)];
   assertLibrariesWritable(scopes);
+  if (resume && (replaced.length > 1 || documentRevision(replaced[0]) !== expectedRevision))
+    throw new CloudDataConflict('同步期间本地数据已有修改，已保留两端版本。');
   if (!resume && previous && documentRevision(previous) !== expectedRevision) throw Error('同步期间本地文件已更改。');
+  guard();
   const release = holdOriginalReplacements(replaced.map(item => item.id));
   try {
     for (const item of replaced) await deactivateOriginal(item.id);
@@ -635,7 +638,7 @@ export async function restoreSyncedDocument(
             return;
           }
           const actual = Array.isArray(current.result) ? current.result[0] : current.result;
-          if (documentRevision(actual) !== expectedRevision) {
+          if ((resume && current.result.length !== replaced.length) || documentRevision(actual) !== expectedRevision) {
             tx.abort();
             return;
           }

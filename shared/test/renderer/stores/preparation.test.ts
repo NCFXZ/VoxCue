@@ -21,7 +21,7 @@ describe('准备聊天与个人信息', () => {
     });
     usePreparation.getState().reset();
     usePreparation.setState({ conversations: [], modelId: '' });
-    useChatConnection.setState({ service: null, live: false, models: [...chatModels] });
+    useChatConnection.setState({ service: null, live: false, models: [...chatModels], destination: undefined });
     useHistory.setState({ records: [], error: null });
   });
   afterEach(() => {
@@ -62,14 +62,14 @@ describe('准备聊天与个人信息', () => {
     useChatConnection.setState({ service: 'chatgpt', models: chatgpt });
     expect(usePreparation.getState()).toMatchObject({ modelId: 'shared', effort: 'high' });
     useChatConnection.setState({ service: null, live: false, models: [] });
-    useChatConnection.setState({ service: 'copilot', live: true, models: copilot });
+    useChatConnection.setState({ service: 'copilot', live: true, models: copilot, destination: 'copilot' });
     expect(usePreparation.getState()).toMatchObject({ modelId: 'shared', effort: 'low' });
     const chatSend = vi.fn().mockResolvedValue({ ok: true, answerText: 'Synthetic answer' });
     vi.stubGlobal('window', { desktop: {
       onChatEvent: () => () => {}, chatSend, chatAccountUsage: vi.fn().mockResolvedValue({ ok: true, usage: null }),
     } });
     await usePreparation.getState().send('Synthetic request');
-    expect(chatSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'shared', effort: 'low' }));
+    expect(chatSend).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'shared', effort: 'low' }), 'copilot');
     useChatConnection.setState({ models: [model('copilot-default')] });
     expect(usePreparation.getState().error).toContain('所选模型当前不可用');
     await usePreparation.getState().send('Do not silently switch models');
@@ -203,12 +203,17 @@ describe('准备聊天与个人信息', () => {
         options: { modelId: chatModels[0].id, webSearch: true, attachments: [files[0]] },
       }],
       attachments: [files[1]],
+      draft: '合成上下文预算检查',
     });
     useChatConnection.setState({ live: true });
+    const history = usePreparation.getState().messages;
     await usePreparation.getState().send('合成上下文预算检查');
     expect(files.map(({ read }) => read.mock.calls.length)).toEqual([0, 0]);
     expect(chatSend).not.toHaveBeenCalled();
-    expect(usePreparation.getState().messages.at(-1)?.status).toBe('failed');
+    expect(usePreparation.getState().messages).toBe(history);
+    expect(usePreparation.getState().messages.map(message => message.id)).toEqual(['old-message']);
+    expect(usePreparation.getState().draft).toBe('合成上下文预算检查');
+    expect(usePreparation.getState().attachments).toEqual([files[1]]);
     expect(usePreparation.getState().error).toContain('合计 32 MB');
     expect(usePreparation.getState().streaming).toBe(false);
   });

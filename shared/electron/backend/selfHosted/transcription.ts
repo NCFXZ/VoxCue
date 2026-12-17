@@ -58,8 +58,14 @@ export async function transcribeSentence(
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
 ) {
+  return transcribeWav(server, wav16k(samples), signal, fetcher);
+}
+
+export async function transcribeWav(
+  server: TranscriptionServer, wav: Uint8Array<ArrayBuffer>, signal: AbortSignal, fetcher: typeof fetch,
+) {
   const form = new FormData();
-  form.append('file', new Blob([wav16k(samples)], { type: 'audio/wav' }), 'speech.wav');
+  form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   form.append('model', server.model ?? 'whisper-1');
   form.append('response_format', 'json');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);

@@ -56,6 +56,7 @@ try {
         provider: { id: 'chatgpt', name: 'ChatGPT', dataRecipient: 'OpenAI' },
       });
       if (question === '自动恢复' && attempt === 4) {
+        emit({ id: request.id, type: 'delta', text: '本次未完成的正文。' });
         emit({
           id: request.id,
           type: 'activity',
@@ -63,7 +64,7 @@ try {
         });
         return new Promise((resolve) => {
           fixture.complete = () => {
-            emit({ id: request.id, type: 'delta', text: '本次完整回答。' });
+            emit({ id: request.id, type: 'delta', text: '本次完整回答。', replace: true });
             resolve({ answerText: '本次完整回答。', usage: null, sources: [] });
           };
         });
@@ -108,7 +109,7 @@ try {
         });
       if (question === '未知错误') throw Error('合成网络错误文案不授予重试权限。');
       if (question === '空回答') return { answerText: '', usage: null, sources: [] };
-      if (attempt === 1 && ['自动恢复', '全部失败'].includes(question))
+      if (attempt === 4 && question === '全部失败')
         emit({ id: request.id, type: 'delta', text: '前次未完成的正文。' });
       throw new ChatServiceError({
         code: 'network_error',
@@ -385,7 +386,7 @@ try {
       .evaluate((node) => getComputedStyle(node).fontSize),
     '12px',
   );
-  assert.equal(await latest().locator('.answer-bubble').innerText(), '前次未完成的正文。');
+  assert.equal(await latest().locator('.answer-bubble').innerText(), '本次未完成的正文。');
   assert.equal(
     await page.locator('.floating-composer').getByText('正在重试', { exact: false }).count(),
     0,

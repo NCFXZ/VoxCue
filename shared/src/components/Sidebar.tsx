@@ -77,7 +77,7 @@ export function Sidebar({
     t(checked ? '未连接 AI 服务' : '暂未验证连接状态')
   ) : connection.loadingUsage && !connection.usageLoaded ? (
     t('正在读取 AI 服务用量…')
-  ) : provider && provider !== 'demo' && connection.usage?.status !== 'available' ? (
+  ) : provider && provider !== 'demo' && !connection.usageError && connection.usage?.status !== 'available' ? (
     t('{0} 已连接', [providerInfo(provider).name])
   ) : connection.usageError ? (
     t(connection.usageError)

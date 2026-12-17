@@ -15,6 +15,7 @@ import type { AudioPacket } from './buffer';
 import { InterviewRecording, recordingBacklog } from './recording';
 import { loadAudioPreprocessor, type AudioPreprocessor } from './preprocessor';
 import { RecordingChannel } from './recordingChannel';
+import { speechRelay } from './networkPort';
 import {
   inputSources,
   inputSourceEnabled,
@@ -25,6 +26,11 @@ import {
   speechSwitchCancelled,
   speechSelection,
 } from '../../contracts/speechSettings';
+// Both platform entry points receive this private port with the utility's init message.
+let relay: ReturnType<typeof speechRelay> | undefined;
+process.parentPort?.once('message', ({ ports }) => {
+  if (ports?.[0]) relay = speechRelay(ports[0]);
+});
 function sameServer(a?: SpeechServerAccess, b?: SpeechServerAccess) {
   // The usage owner changes on resume. Credentials, provider and account changes still retire the worker.
   const config = (server?: SpeechServerAccess) => server?.usage
@@ -543,6 +549,11 @@ export class SpeechController {
       );
       this.loadingTimer = timer;
       worker.on('message', (m) => {
+        if (m.speechPort) {
+          if (this.worker === worker && relay) relay(m.speechPort);
+          else m.speechPort.close();
+          return;
+        }
         if (m.event?.type === 'usage' || m.event?.type === 'api-transfer-meter') { this.emit(m.event); return; }
         if (this.worker !== worker) return;
         // The router owns an audio clock across recognizer swaps. A switch ACK includes

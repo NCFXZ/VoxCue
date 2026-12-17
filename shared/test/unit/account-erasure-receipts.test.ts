@@ -94,6 +94,44 @@ it('keeps old servers and wrong-account or unavailable receipts unconfirmed and 
   expect((await journal.prepare(legacy, false)).fresh).toBe(false);
 });
 
+it.each([false, true])('starts local erasure after acknowledgement even if writing the marker fails (persistent=%s)', async persistent => {
+  const id = randomUUID();
+  const fetcher = vi.fn<typeof fetch>(async url => String(url).endsWith('/capabilities')
+    ? json({ accountDeletion: 'account-erasure-v1' }) : json({ deleted: true }));
+  const journal = receipts(fetcher);
+  const commit = vi.spyOn(journal, 'commit').mockRejectedValueOnce(Error('busy'));
+  if (persistent) commit.mockRejectedValue(Error('unavailable'));
+  const vault = { read: async () => ({ origin, credentials: session(id) }), write: vi.fn(), clear: vi.fn(async () => {}) };
+  const client = new CloudAccountClient({ origin, deviceLabel: 'test', erasures: journal, fetcher, vault });
+  expect(await client.call(deletion, 'account:' + id)).toMatchObject({ ok: true, state: { user: null, verified: false } });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(journal.hasPending(id)).toBe(true);
+  expect(vault.clear).toHaveBeenCalledTimes(persistent ? 1 : 0);
+  const erase = vi.fn(async () => {});
+  await receipts(fetcher).recover(erase);
+  expect(erase).toHaveBeenCalledTimes(persistent ? 0 : 1);
+});
+it('never restores a pending deleted account offline when neither local confirmation nor logout could persist', async () => {
+  const id = randomUUID(), saved = { origin, credentials: session(id) };
+  const vault = { read: async () => saved, write: vi.fn(), clear: vi.fn(async () => { throw Error('locked'); }) };
+  const fetcher: typeof fetch = async url => String(url).endsWith('/capabilities')
+    ? json({ accountDeletion: 'account-erasure-v1', accountDeletionReceipt: 'sha256-v1' }) : json({ deleted: true });
+  const journal = receipts(fetcher);
+  vi.spyOn(journal, 'commit').mockRejectedValue(Error('locked'));
+  const client = new CloudAccountClient({ origin, deviceLabel: 'test', erasures: journal, fetcher, vault });
+  expect((await client.call(deletion)).ok).toBe(true);
+  const offline = async () => { throw Error('offline'); };
+  const restarted = receipts(offline), erase = vi.fn(async () => {});
+  const blocked = await restarted.recover(erase);
+  const restored = new CloudAccountClient({
+    origin, deviceLabel: 'test', erasures: restarted, fetcher: offline, vault,
+    blockedErasureOwner: owner => blocked.has(owner),
+  });
+  expect((await restored.call({ action: 'status' })).state.user).toBeNull();
+  expect(restored.snapshot().user).toBeNull();
+  expect(erase).not.toHaveBeenCalled();
+  expect(restarted.hasPending(id)).toBe(true);
+});
 it('discards a fresh explicit rejection but retains an older unresolved intent on retry', async () => {
   const id = randomUUID();
   const fetcher: typeof fetch = async url => String(url).endsWith('/capabilities')

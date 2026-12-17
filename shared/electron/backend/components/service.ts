@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { mkdir, lstat, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, lstat, open, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   hasReadySpeechModel,
@@ -168,7 +168,15 @@ export class ComponentService {
         !(await this.verify(directory, pkg))
       )
         throw Error('Unknown component content is protected');
-      await rm(directory, { recursive: true });
+      // Retire the entire cache first. A locked file must never leave a partial
+      // model at the live path, even if its marker has already been removed.
+      const { stage, release } = await this.beginStage(pkg);
+      try {
+        await rename(directory, path.join(stage, 'retired'));
+        await this.finishRemoval(stage, pkg);
+      } finally {
+        await release();
+      }
       item.phase = 'pending';
       item.received = 0;
       this.checking = undefined;
@@ -248,14 +256,26 @@ export class ComponentService {
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw Error('Unsafe component directory');
   }
-  private async verify(directory: string, pkg: ComponentPackage, signal?: AbortSignal) {
+  private verify(directory: string, pkg: ComponentPackage, signal?: AbortSignal) {
+    return this.inspectCache(directory, pkg, 'verify', signal);
+  }
+  private async inspectCache(directory: string, pkg: ComponentPackage, mode: 'verify' | 'repair' | 'staging' | 'retire',
+    signal?: AbortSignal, removal?: { files: string[]; folders: string[] }) {
+    const repair = mode === 'repair' || mode === 'staging';
     try {
       signal?.throwIfAborted();
       const info = await lstat(directory);
       if (!info.isDirectory() || info.isSymbolicLink()) return false;
-      const marker = await this.readMarker(directory);
-      if (marker.sha256 !== pkg.sha256) return false;
+      const marked = !repair || (await readdir(directory)).includes('.voxcue-component.json');
+      if (marked) {
+        const marker = await this.readMarker(directory);
+        if (marker.sha256 !== pkg.sha256 || (mode === 'retire' && marker.ownership !== 1)) return false;
+      }
       const expected = new Map(pkg.files.map((file) => [file.path, file]));
+      const folders = new Set(pkg.files.flatMap(file => {
+        const parts = file.path.split('/');
+        return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
+      }));
       let count = 0;
       const visit = async (folder: string, relative = '') => {
         const directoryInfo = await lstat(folder);
@@ -268,12 +288,19 @@ export class ComponentService {
           const stat = await lstat(file);
           if (stat.isSymbolicLink()) throw Error('Unsafe cache');
           if (stat.isDirectory()) {
+            if (!folders.has(rel)) throw Error('Unknown cache directory');
             await visit(file, rel);
             continue;
           }
           const descriptor = expected.get(rel);
-          if (!stat.isFile() || !descriptor || stat.size !== descriptor.bytes)
+          if (!stat.isFile() || stat.nlink !== 1 || !descriptor)
             throw Error('Invalid cache');
+          removal?.files.push(file);
+          // Repair may replace missing or damaged weights, never unrelated entries.
+          // A legacy interruption can remove the marker first. In that case
+          // every remaining published file must still match its pinned hash.
+          if (repair && (marked || mode === 'staging')) continue;
+          if (stat.size !== descriptor.bytes) throw Error('Invalid cache size');
           if (process.platform !== 'win32' && descriptor.mode & 0o111 && !(stat.mode & 0o111))
             throw Error('Missing executable mode');
           const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -289,9 +316,10 @@ export class ComponentService {
           if (hash.digest('hex') !== descriptor.sha256) throw Error('Invalid cache');
           count++;
         }
+        removal?.folders.push(folder);
       };
-      await visit(path.join(directory, 'files'));
-      return count === expected.size;
+      if (!repair || (await readdir(directory)).includes('files')) await visit(path.join(directory, 'files'));
+      return repair || count === expected.size;
     } catch {
       signal?.throwIfAborted();
       return false;
@@ -300,7 +328,7 @@ export class ComponentService {
   private async readMarker(directory: string): Promise<{ sha256: string; ownership?: number }> {
     const file = path.join(directory, '.voxcue-component.json');
     const info = await lstat(file);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 1024)
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024)
       throw Error('Invalid cache marker');
     return JSON.parse(await readFile(file, 'utf8'));
   }
@@ -313,23 +341,84 @@ export class ComponentService {
       (name) => name === 'files' || name === '.voxcue-component.json',
     );
   }
+  private async beginStage(pkg: ComponentPackage) {
+    const stage = path.join(this.options.root, '.stage-' + pkg.id + '-' + randomUUID());
+    const lease = randomBytes(16).toString('hex');
+    const release = await holdComponentLease(lease);
+    const marker = stage + '.owner.json';
+    // Keep a second receipt for the lifetime of the download. Only the
+    // post-allocation receipt can recover a nonempty stage.
+    try {
+      const owner = {
+        kind: 'voxcue-component-stage', version: 3, lease, stage: path.basename(stage),
+        target: path.basename(componentLocation(this.options.root, pkg)),
+      };
+      await writeFile(marker, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
+      await mkdir(stage, { mode: 0o700 });
+      await rename(marker, path.join(stage, '.owner.json'));
+      await writeFile(marker, JSON.stringify({ ...owner, allocated: true }), { flag: 'wx', mode: 0o600 });
+      return { stage, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+  private async finishRemoval(stage: string, pkg: ComponentPackage) {
+    await this.removeCache(path.join(stage, 'retired'), pkg);
+    await this.finishStage(stage, pkg);
+  }
+  private async removeCache(directory: string, pkg: ComponentPackage, mode: 'repair' | 'staging' | 'retire' = 'repair',
+    signal?: AbortSignal) {
+    if (!(await this.knownRoot(directory))) throw Error('Unknown component content is protected');
+    const entries = await readdir(directory);
+    if (entries.length || mode === 'retire') {
+      const removal = { files: [] as string[], folders: [] as string[] };
+      if (!(await this.inspectCache(directory, pkg, mode, signal, removal)))
+        throw Error('Unknown component files');
+      signal?.throwIfAborted();
+      // A new entry appearing after inspection must make rmdir fail, never
+      // become part of a recursive deletion.
+      for (const file of removal.files) await unlink(file);
+      for (const folder of removal.folders) await rmdir(folder);
+      if (entries.includes('.voxcue-component.json')) await unlink(path.join(directory, '.voxcue-component.json'));
+    }
+    await rmdir(directory);
+  }
+  private async finishStage(stage: string, pkg?: ComponentPackage) {
+    // A busy ZIP must not lose its ownership marker during recursive cleanup.
+    for (const entry of await readdir(stage, { withFileTypes: true })) {
+      if (entry.name === '.owner.json') continue;
+      const file = path.join(stage, entry.name);
+      if (pkg && entry.isDirectory() && (entry.name === 'next' || entry.name === 'previous'))
+        await this.removeCache(file, pkg, entry.name === 'next' ? 'staging' : 'repair');
+      else if (entry.isFile() && /^(?:download-\d+|partial)\.zip$/.test(entry.name) &&
+          (await lstat(file)).nlink === 1) await unlink(file);
+      else throw Error('Unknown component stage content is protected');
+    }
+    const marker = stage + '.owner.json';
+    const receipt = path.join(stage, '.owner.json');
+    const sibling = await lstat(marker).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (sibling) {
+      if (!sibling.isFile() || sibling.isSymbolicLink() || sibling.nlink !== 1 || sibling.size > 1024)
+        throw Error('Unsafe component receipt');
+      const owner = JSON.parse(await readFile(receipt, 'utf8'));
+      if (await readFile(marker, 'utf8') !== JSON.stringify({ ...owner, allocated: true }))
+        throw Error('Component receipt changed');
+      await unlink(receipt);
+    } else await rename(receipt, marker);
+    await rmdir(stage);
+    await unlink(marker);
+  }
   private async install(pkg: ComponentPackage, signal: AbortSignal, source: DownloadSource) {
     const item = this.value.items.find((value) => value.id === pkg.id)!;
-    const stage = path.join(this.options.root, '.stage-' + pkg.id + '-' + randomUUID());
+    const { stage, release } = await this.beginStage(pkg);
     const next = path.join(stage, 'next');
     const previous = path.join(stage, 'previous');
     const destination = componentLocation(this.options.root, pkg);
-    await this.directory(stage);
-    let releaseLease: (() => Promise<void>) | undefined;
     let restorePrevious = false;
     try {
-      const lease = randomBytes(16).toString('hex');
-      releaseLease = await holdComponentLease(lease);
-      await writeFile(
-        path.join(stage, '.owner.json'),
-        JSON.stringify({ kind: 'voxcue-component-stage', version: 3, lease, target: path.basename(destination) }),
-        { flag: 'wx' },
-      );
       await this.directory(next);
       item.phase = 'downloading';
       item.received = 0;
@@ -373,7 +462,7 @@ export class ComponentService {
           !existing.isDirectory() ||
           existing.isSymbolicLink() ||
           !(await this.knownRoot(destination)) ||
-          (await this.readMarker(destination)).sha256 !== pkg.sha256
+          !(await this.inspectCache(destination, pkg, 'repair', signal))
         )
           throw Error('Unknown cache content is protected');
         await rename(destination, previous);
@@ -398,9 +487,9 @@ export class ComponentService {
       return source;
     } finally {
       try {
-        if (!restorePrevious) await rm(stage, { recursive: true, force: true });
+        if (!restorePrevious) await this.finishStage(stage, pkg);
       } finally {
-        await releaseLease?.();
+        await release();
       }
     }
   }
@@ -430,7 +519,7 @@ export class ComponentService {
           !(await this.options.prepareRemove(old.id))
         ) continue;
         if (!signal.aborted && !this.disposed)
-          await rm(directory, { recursive: true });
+          await this.removeCache(directory, old, 'retire', signal);
       } catch {
         // Occupied, changed, unknown or protected predecessors remain in place;
         // optional housekeeping must never invalidate the completed new install.
@@ -529,7 +618,7 @@ export class ComponentService {
     const hasPrevious = (await readdir(stage)).includes('previous');
     if (!pkg) return !hasPrevious;
     if (hasPrevious && (!(await this.knownRoot(previous)) ||
-      (await this.readMarker(previous)).sha256 !== pkg.sha256)) return false;
+      !(await this.inspectCache(previous, pkg, 'repair', signal)))) return false;
 
     const destination = componentLocation(this.options.root, pkg);
     const installed = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
@@ -546,29 +635,64 @@ export class ComponentService {
   private async cleanAbandoned(signal: AbortSignal) {
     for (const name of await readdir(this.options.root)) {
       signal.throwIfAborted();
-      if (!/^\.stage-(speech|qwen|rag)-[a-f0-9-]{36}$/.test(name)) continue;
-      const directory = path.join(this.options.root, name);
+      const match = /^(\.stage-(speech|qwen|rag)-[a-f0-9-]{36})(\.owner\.json)?$/.exec(name);
+      if (!match) continue;
+      const directory = path.join(this.options.root, match[1]);
       try {
+        if (match[3]) {
+          const marker = path.join(this.options.root, name);
+          const stat = await lstat(marker);
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 1024) continue;
+          const owner = JSON.parse(await readFile(marker, 'utf8'));
+          if (owner.kind !== 'voxcue-component-stage' || owner.version !== 3 || owner.stage !== match[1] ||
+              !validComponentLease(owner.lease) || !(await componentLeaseAbsent(owner.lease))) continue;
+          const dir = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          if (dir) {
+            if (!dir.isDirectory() || dir.isSymbolicLink()) continue;
+            await rmdir(directory); // An allocation may never own any contents.
+          }
+          await unlink(marker);
+          continue;
+        }
         const stat = await lstat(directory);
         if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
-        const file = path.join(directory, '.owner.json'),
-          info = await lstat(file);
-        if (!info.isFile() || info.isSymbolicLink() || info.size > 1024) continue;
+        const file = path.join(directory, '.owner.json');
+        if (!(await readdir(directory)).includes('.owner.json')) {
+          const sibling = directory + '.owner.json';
+          const info = await lstat(sibling);
+          if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024) continue;
+          const { allocated, ...owner } = JSON.parse(await readFile(sibling, 'utf8'));
+          if (allocated !== true || owner.kind !== 'voxcue-component-stage' || owner.version !== 3 ||
+              owner.stage !== name || !validComponentLease(owner.lease) || !(await componentLeaseAbsent(owner.lease))) continue;
+          await writeFile(file, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
+        }
+        const info = await lstat(file);
+        if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 1024) continue;
         const owner = JSON.parse(await readFile(file, 'utf8'));
         if (
           owner.kind !== 'voxcue-component-stage' ||
           (owner.version !== 2 && owner.version !== 3) ||
+          (owner.stage !== undefined && owner.stage !== name) ||
           !validComponentLease(owner.lease)
         )
           continue;
         if (!(await componentLeaseAbsent(owner.lease))) continue;
+        let pkg: ComponentPackage | undefined;
         if (owner.version === 3) {
-          const pkg = this.options.packages.find(item =>
-            name.startsWith('.stage-' + item.id + '-') &&
-            path.basename(componentLocation(this.options.root, item)) === owner.target);
+          const current = this.options.packages.find(item => item.id === match[2]);
+          const matches = (item: ComponentPackage) => item.id === match[2] &&
+            path.basename(componentLocation(this.options.root, item)) === owner.target;
+          pkg = current && matches(current) ? current : undefined;
+          if ((await readdir(directory)).includes('retired')) {
+            pkg ??= current?.previous?.find(old => !old.preserve && matches(old.package))?.package;
+            if (pkg && owner.stage === name) await this.finishRemoval(directory, pkg);
+            continue;
+          }
           if (!(await this.recoverReplacement(directory, pkg, signal))) continue;
         }
-        await rm(directory, { recursive: true, force: true });
+        await this.finishStage(directory, pkg);
       } catch {
         signal.throwIfAborted();
         /* Unknown or occupied files remain protected. */

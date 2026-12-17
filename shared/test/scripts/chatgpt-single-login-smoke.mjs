@@ -10,7 +10,7 @@ const fixture = path.join(testRoot, 'single-login.cjs');
 await writeFile(
   fixture,
   `
-const {shell}=require('electron');
+const {shell,net}=require('electron');
 const fs=require('node:fs');const path=require('node:path');const root=process.cwd();
 const file=path.join(process.env.COPILOT_TEST_USER_DATA,'synthetic-session.json');
 const state=globalThis.singleLoginFixture=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{active:false,opens:0,quotaReads:0,chatCalls:0};
@@ -59,10 +59,11 @@ CodexUsageRuntime.prototype.login=async(open,signal)=>{
   state.active=true;save();
 };
 CodexUsageRuntime.prototype.logout=async()=>{state.active=false;save();};
-CodexUsageRuntime.prototype.limits=async()=>{reads.chatgpt++;if(!state.active)throw Error('not signed in');state.quotaReads++;save();return{accountId:'workspace',rateLimits:{planType:'plus',primary:{usedPercent:24.754,windowDurationMins:300},secondary:{usedPercent:81,windowDurationMins:10080}}};};
-const previousFetch=globalThis.fetch;
-globalThis.fetch=async(url,options)=>{
+CodexUsageRuntime.prototype.limits=async()=>{reads.chatgpt++;if(!state.active)throw Error('not signed in');state.quotaReads++;save();if(globalThis.emptyQuota)return{accountId:'workspace',rateLimits:{planType:'plus'}};return{accountId:'workspace',rateLimits:{planType:'plus',primary:{usedPercent:24.754,windowDurationMins:300},secondary:{usedPercent:81,windowDurationMins:10080}}};};
+const previousFetch=net.fetch.bind(net);
+net.fetch=async(url,options)=>{
   if(!String(url).startsWith('https://chatgpt.com/backend-api/codex/'))return previousFetch(url,options);
+  if(options.credentials!=='omit'||options.redirect!=='error'||options.cache!=='no-store'||options.referrerPolicy!=='no-referrer')throw Error('Unexpected ChatGPT network policy');
   if(options.headers.authorization!=='Bearer synthetic-private'||options.headers['ChatGPT-Account-Id']!=='workspace')throw Error('Wrong session');
   if(String(url).includes('/models?')){
     state.modelReads=(state.modelReads??0)+1;
@@ -307,6 +308,12 @@ try {
   const sidebarQuota = page.locator('.sidebar .user-info .account-usage-summary');
   await sidebarQuota.getByText('ChatGPT 用量', { exact: true }).waitFor();
   await sidebarQuota.getByText('5小时 75%', { exact: true }).waitFor();
+  await sidebarQuota.getByText('每周 19%', { exact: true }).waitFor();
+  await app.evaluate(() => { globalThis.emptyQuota = true; });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('.sidebar .user-info').getByText('用量暂不可用。', { exact: true }).waitFor();
+  await app.evaluate(() => { globalThis.emptyQuota = false; });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await sidebarQuota.getByText('每周 19%', { exact: true }).waitFor();
   assert.ok(await app.evaluate(() => globalThis.providerReads.chatgpt > 0));
   assert.equal(await app.evaluate(() => globalThis.providerReads.copilot), 0);

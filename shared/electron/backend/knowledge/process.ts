@@ -91,7 +91,7 @@ async function drain() {
               value = await core.invalidateDocument(m.documentId, signal);
               break;
             case 'remove':
-              value = await core.removeDocument(m.documentId, signal);
+              value = await core.removeDocument(m.documentId, signal, erasureProgress);
               break;
             case 'remove-base':
               value = await core.removeBase(m.baseId, signal, erasureProgress, deleting);

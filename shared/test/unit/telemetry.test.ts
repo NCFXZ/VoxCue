@@ -1689,6 +1689,22 @@ it.each([2, 3] as const)('preserves a damaged v%s spool while delivering the hea
   expect(await readFile(file, 'utf8')).toBe(original);
 });
 
+it('drops an expired deferred reference only after the vault can rule out a covering proof', async () => {
+  let locked = true;
+  const f = await fixture(undefined, undefined, true, {
+    proofVault: { read: async () => { if (locked) throw Error('locked'); return null; }, write: async () => {} },
+  });
+  f.service.setIdentity({ accountMode: 'account', userId: randomUUID() });
+  f.service.activity('history_view');
+  expect((await f.saved()).events).toHaveLength(1);
+  f.advance(301000);
+  await f.service.flush();
+  expect((await f.saved()).events).toHaveLength(1);
+  locked = false;
+  f.advance(61000);
+  await f.service.flush();
+  expect(await f.saved()).toMatchObject({ events: [], dropped: 1 });
+});
 it('retains original account refs while the vault is unreadable, delivers anonymous work, then recovers all protocols', async () => {
   const first = await fixture();
   const owner = randomUUID();

@@ -2,12 +2,11 @@ import { createHash } from 'node:crypto';
 import { apiProviders, type ApiBalance, type ApiProvider } from '../../contracts/apiConnections';
 import type { ChatEvent, ModelProvider } from '../../contracts/chat';
 import { abortable } from '../cancellable';
-import { boundedJson } from '../boundedJson';
 import { ChatGPTService } from '../chat/service';
 import { ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
 import { ModelCatalog } from '../chat/modelCatalog';
 import { modelId, record } from '../chat/models';
-import { requestResponse } from '../chat/responses';
+import { requestResponse, serviceJson } from '../chat/responses';
 import { recoverApiProfileOutput } from '../chat/profileRecovery';
 import { validateRequest } from '../chat/validation';
 import type { UsageLedger } from '../chat/usage';
@@ -136,12 +135,7 @@ function getJson(
       signal,
     );
     checkApiResponse(response);
-    try {
-      return await boundedJson(response, 4 * 1024 * 1024, signal);
-    } catch {
-      signal.throwIfAborted();
-      throw Error('API 服务返回的数据格式无效或过大。');
-    }
+    return serviceJson(response, signal, () => Error('API 服务返回的数据格式无效或过大。'));
   };
 }
 

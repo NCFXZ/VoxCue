@@ -33,6 +33,19 @@ function fixture(http: typeof fetch) {
 }
 
 describe('Gemini API', () => {
+  it.each([false, true])('keeps a safety withdrawal on stop during metering (profile=%s)', async withProfile => {
+    const controller = new AbortController();
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ models: [model] }))
+      .mockResolvedValueOnce(sse([candidate(withProfile ? '{"answer":"partial' : 'partial'), {
+        ...candidate('', 'SAFETY'), usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+      }]));
+    const { service, ledger } = fixture(http);
+    ledger.add.mockImplementationOnce(() => controller.abort());
+    const request = input(withProfile ? { profile: { name: '', background: '', jobDescription: '' } } : {});
+    await expect(service.stream(request, vi.fn(), controller.signal)).rejects
+      .toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(controller.signal.aborted).toBe(true);
+  });
   it.each(['gemini-4-hydrogen', 'gemini-2.5-flash'])('accepts profile replies from the shared preview transport for %s', async modelId => {
     const { transport } = createRequire(import.meta.url)('../fixtures/api-interactive-preview.cjs');
     const { service } = fixture(transport('gemini', key));
@@ -68,6 +81,12 @@ describe('Gemini API', () => {
     expect(new URL(String(http.mock.calls[1][0])).searchParams.get('pageToken')).toBe('next-page');
   });
 
+  it('reads one complete Gemini candidate under a streaming content type', async () => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ models: [model] }))
+      .mockResolvedValueOnce(Response.json(candidate('合成回答', 'STOP'), { headers: { 'content-type': 'text/event-stream' } }));
+    await expect(fixture(http).service.stream(input(), vi.fn(), new AbortController().signal))
+      .resolves.toMatchObject({ answerText: '合成回答' });
+  });
   it('streams an interview with history and image input, counts thinking tokens and keeps thoughts private', async () => {
     const http = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ models: [model] }))
@@ -284,6 +303,25 @@ describe('Gemini API', () => {
     await expect(failure).rejects.not.toThrow(key);
     expect(ledger.add).toHaveBeenCalledWith(expect.stringMatching(/^gemini:[a-f0-9]{64}$/),
       'synthetic-gemini-response', { inputTokens: 12, outputTokens: 8, totalTokens: 20 });
+  });
+
+  it.each(['SAFETY', 'prompt', 'interrupted'])('keeps only unfiltered Gemini text on a broken stream (%s)', async reason => {
+    const payload = [candidate('partial'), reason === 'prompt' ? { promptFeedback: { blockReason: 'SAFETY' } }
+      : candidate('terminal', reason === 'SAFETY' ? reason : undefined),
+      { ...candidate('late', 'STOP'), usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 } }];
+    const broken = new Response(await sse(payload).text() + 'data: {\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ models: [model] })).mockResolvedValueOnce(broken);
+    const { service, ledger } = fixture(http);
+    const emit = vi.fn();
+    const failure = service.stream(input(), emit, new AbortController().signal);
+    if (reason === 'interrupted') {
+      await expect(failure).rejects.toThrow('JSON 不完整');
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' }));
+    } else {
+      await expect(failure).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+      expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'late' }));
+    }
+    expect(ledger.add).toHaveBeenCalledOnce();
   });
 
   it('keeps a prompt safety block effective when a later candidate reports STOP', async () => {

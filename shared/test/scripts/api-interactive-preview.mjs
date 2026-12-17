@@ -281,11 +281,12 @@ async function runPreview() {
     }, page.url());
     const originalUrl = page.url();
     const begin = async () => {
-      const id = await page.evaluate(() => {
+      const id = await page.evaluate(async () => {
         const id = crypto.randomUUID();
+        const { destination } = await window.desktop.chatModels();
         window.navigationPending = window.desktop.chatSend({ id, modelId: 'gemini-4-hydrogen',
           instructions: 'Synthetic main-document lifetime probe', webSearch: false,
-          turns: [{ role: 'user', content: 'Synthetic navigation ownership check' }] });
+          turns: [{ role: 'user', content: 'Synthetic navigation ownership check' }] }, destination);
         window.navigationPending.catch(() => {});
         return id;
       });

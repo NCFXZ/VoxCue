@@ -30,6 +30,7 @@ async function readPlatformRelease(
   source: DownloadSource,
   signal: AbortSignal,
   fetcher: ReleaseFetch,
+  pinned?: ReleaseCandidate,
 ) {
   let releases: unknown[] | undefined;
   if (source === 'cnb') {
@@ -50,13 +51,28 @@ async function readPlatformRelease(
     url.searchParams.set('per_page', String(releasePageSize));
     url.searchParams.set('page', String(page));
     return JSON.parse(await readPublicText(fetcher, url, signal, 8 * 1024 * 1024));
-  });
+  }, pinned);
 }
 
-async function readPlatformManifest(candidate: ReleaseCandidate, signal: AbortSignal, fetcher: ReleaseFetch) {
+async function readPlatformManifest(candidate: ReleaseCandidate, signal: AbortSignal, fetcher: ReleaseFetch,
+  refresh?: (deadline?: AbortSignal) => Promise<ReleaseCandidate>) {
   const url = releaseAssetUrl(candidate, candidate.manifest);
   const raw = await readPublicText(fetcher, url, signal, manifestByteLimit);
   const metadata = parseUpdateInfo(raw, candidate.manifest, url);
+  // An incorrect size in the first index must not poison an otherwise valid
+  // mirror. Only the same release and filename may refresh this assertion.
+  const file = Array.isArray(metadata.files) && metadata.files.find(item => item?.url === candidate.binary.name);
+  if (refresh && metadata.version === candidate.version && file) {
+    if (file.size !== candidate.binary.size) candidate = { ...await refresh(), source: candidate.source };
+    else if (candidate.manifest === 'latest-mac.yml' && (['delta', 'olderDelta'] as const).some(field => {
+      const plan = (file as Partial<Record<typeof field, { size: number }>>)[field];
+      return plan && plan.size !== candidate[field]?.size;
+    })) {
+      // An optional plan cannot invalidate the independently signed full ZIP.
+      const mirror = await refresh(AbortSignal.any([signal, AbortSignal.timeout(5000)])).catch(() => undefined);
+      if (mirror?.binary.size === file.size) candidate = { ...mirror, source: candidate.source };
+    }
+  }
   const selected = manifestFile(metadata, candidate);
   signal.throwIfAborted();
   return { candidate, selected, metadata };
@@ -80,8 +96,10 @@ export async function fetchPlatformUpdate<T>(
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(45000)]);
     // Once a release has been selected, the mirror may only supply that same
     // version, manifest and asset. A failed index can still use the other index.
-    selected ??= await readPlatformRelease(target, source, signal, fetcher);
-    const release = await readPlatformManifest(source === 'cnb' ? { ...selected, source } : selected, signal, fetcher);
+    const index = (deadline = signal) => readPlatformRelease(target, source, deadline, fetcher, selected);
+    const refresh = selected ? index : undefined;
+    selected ??= await index();
+    const release = await readPlatformManifest(source === 'cnb' ? { ...selected, source } : selected, signal, fetcher, refresh);
     return authenticate ? authenticate(release) : release;
   };
   try {

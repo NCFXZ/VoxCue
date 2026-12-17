@@ -280,12 +280,15 @@ export class UpdateService {
     if (this.downloadJob) return this.downloadJob;
     // A manual click during local cache verification waits for that result.
     // A reusable installer must never race a new HTTP download.
-    if (this.checkController)
+    if (this.checkController) {
+      const offered = this.value.availableVersion;
       return (
         this.checkJob?.then((state) =>
+          (!offered || offered === state.availableVersion) &&
           ['available', 'downloading'].includes(state.phase) ? this.download() : state,
         ) ?? Promise.resolve(this.state())
       );
+    }
     if (
       this.disposed ||
       !this.options.driver ||
@@ -293,6 +296,15 @@ export class UpdateService {
       !['available', 'error'].includes(this.value.phase)
     )
       return Promise.resolve(this.state());
+    // A failed offer may have been withdrawn or replaced. A deliberate retry
+    // refreshes it first. Manual downloads never silently accept a new version.
+    if (this.value.phase === 'error') {
+      const offered = this.value.availableVersion;
+      return this.check(true).then(state => {
+        if (this.downloadJob) return this.downloadJob;
+        return state.phase === 'available' && state.availableVersion === offered ? this.download() : state;
+      });
+    }
     const controller = new AbortController();
     const scope = this.options.captureOperations?.();
     let method: UpdateDownloadMethod = 'unknown';

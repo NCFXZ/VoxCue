@@ -382,6 +382,10 @@ try {
   const floating = await opened;
   floating.on('pageerror', (e) => errors.push(e.message));
   await floating.getByRole('textbox', { name: '面试提问', exact: true }).waitFor();
+  if (process.env.VOXCUE_TEST_SCALE_FACTOR) {
+    assert.equal(await floating.evaluate(() => devicePixelRatio), Number(process.env.VOXCUE_TEST_SCALE_FACTOR));
+    assert.equal(await (await app.browserWindow(floating)).evaluate(win => win.webContents.getZoomFactor()), 1);
+  }
   assert.equal(await floating.getByText(/面试额度|剩余面试时长/).count(), 0);
   const usageNotice = floating.locator('.floating-usage-notice');
   const twoLowQuotas = 'ChatGPT 剩余: 5小时 19% · 每周 15%';
@@ -458,27 +462,29 @@ try {
   const extraNotice = floating.getByText('合成麦克风提示：请检查连接', { exact: true });
   await extraNotice.waitFor();
   await settledNotices(3);
-  const overflowLayout = await floating.locator('.floating-notices').evaluate((node) => {
+  const notices = floating.locator('.floating-notices');
+  const measureOverflow = () => notices.evaluate((node) => {
     const viewport = node.getBoundingClientRect();
-    const rows = [...node.querySelectorAll('.floating-notice')].map((notice) => notice.getBoundingClientRect());
+    const messages = [...node.querySelectorAll('.floating-notice')];
+    const rows = messages.map((notice) => notice.getBoundingClientRect());
     const third = rows[2];
     const visibleHeight = Math.max(0, Math.min(third.bottom, viewport.bottom) - third.top);
-    const visibleFraction = visibleHeight / third.height;
     node.scrollTop = node.scrollHeight;
     const scrollTop = node.scrollTop;
     node.scrollTop = 0;
     return {
-      rows: rows.length,
+      rows: messages.map(n => n.innerText),
       secondVisible: rows[1].bottom <= viewport.bottom,
-      visibleFraction,
-      visibleHeight,
-      thirdHeight: third.height,
+      // Discard float noise from subtracting DOMRects at different screen origins.
+      visibleHeight: Math.round(visibleHeight * 64) / 64,
+      thirdHeight: Math.round(third.height * 64) / 64,
       scrollHeight: node.scrollHeight,
       clientHeight: node.clientHeight,
       scrollTop,
     };
   });
-  assert.equal(overflowLayout.rows, 3);
+  const overflowLayout = await measureOverflow();
+  assert.deepEqual(overflowLayout.rows, [twoLowQuotas, '此窗口未隐藏', '合成麦克风提示：请检查连接']);
   assert.equal(overflowLayout.secondVisible, true);
   assert.ok(
     // Fractional scrollport heights can move this edge by one layout unit.
@@ -490,6 +496,39 @@ try {
     overflowLayout.scrollHeight > overflowLayout.clientHeight && overflowLayout.scrollTop > 0,
   );
   await captureRequested(floating, 'free-floating-overflow');
+  await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
+  await floating.locator('.is-collapsed:not([data-panel-motion])').waitFor();
+  assert.equal(await notices.locator('.floating-notice').count(), 3, 'Folding keeps every notice');
+  await settledNotices(3);
+  assert.deepEqual(await measureOverflow(), overflowLayout);
+  await captureRequested(floating.locator('.floating-shell'), 'collapsed-notice-overflow');
+  const frame = await notices.boundingBox();
+  assert.ok(frame.y + frame.height <= (await floating.locator('.floating-viewport').boundingBox()).height);
+  await floating.locator('.floating-capture-notice').hover();
+  await floating.mouse.wheel(0, 120);
+  const atBottom = () => {
+    const node = document.querySelector('.floating-notices');
+    return node.scrollTop > 0 && Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
+  };
+  await floating.waitForFunction(atBottom, undefined, { timeout: 3000 });
+  await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
+  await floating.locator('.floating-shell:not(.is-collapsed):not([data-panel-motion])').waitFor();
+  await settledNotices(3);
+  assert.ok(await floating.evaluate(atBottom), 'Opening retains the notice scroll position');
+  assert.ok(await usageNotice.isVisible() && await extraNotice.isVisible());
+  await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
+  await floating.locator('.is-collapsed:not([data-panel-motion])').waitFor();
+  assert.ok(await floating.evaluate(atBottom), 'Folding retains the notice scroll position');
+  const track = await notices.evaluate(node => parseFloat(getComputedStyle(node).getPropertyValue('--scrollbar-inline-end')));
+  if (track > 0) {
+    const x = frame.x + frame.width - track / 2;
+    await floating.mouse.move(x, frame.y + frame.height - 12);
+    await floating.mouse.down();
+    await floating.mouse.move(x, frame.y + 12, { steps: 8 });
+    await floating.mouse.up();
+    await floating.waitForFunction(() => document.querySelector('.floating-notices').scrollTop === 0,
+      undefined, { timeout: 3000 });
+  }
   await app.evaluate(() => {
     globalThis.freeSpeechHost.emit({
       type: 'activity',
@@ -501,6 +540,22 @@ try {
   await extraNotice.waitFor({ state: 'detached' });
   await floating.getByRole('button', { name: '开启截图保护', exact: true }).click();
   await floating.locator('.floating-capture-notice').waitFor({ state: 'detached' });
+  await settledNotices(1);
+  assert.equal(await usageNotice.innerText(), twoLowQuotas);
+  // A long source warning can arrive while folded and protected.
+  await app.evaluate(() => globalThis.freeSpeechHost.emit({
+    type: 'gap', source: 'system', message: 'Synthetic system audio warning. '.repeat(8),
+  }));
+  await settledNotices(2);
+  assert.ok(await notices.evaluate((node, height) =>
+    node.clientHeight === height && node.scrollHeight > height && node.scrollWidth <= node.clientWidth,
+    overflowLayout.clientHeight));
+  await app.evaluate(() => globalThis.freeSpeechHost.emit({
+    type: 'activity', source: 'system', speaking: false, level: 0,
+  }));
+  await settledNotices(1);
+  await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
+  await floating.locator('.floating-shell:not(.is-collapsed):not([data-panel-motion])').waitFor();
   const refreshFloatingUsage = () =>
     floating.evaluate(() => window.dispatchEvent(new Event('focus')));
   await app.evaluate(() => {
@@ -564,7 +619,7 @@ try {
   await settings.getByRole('button', { name: '刷新账户额度', exact: true }).click();
   await main
     .locator('.user-info small')
-    .getByText('ChatGPT 已连接', { exact: true })
+    .getByText('用量暂不可用。', { exact: true })
     .waitFor();
   await settings.getByRole('button', { name: '退出登录', exact: true }).click();
   await main.locator('.user-info small').getByText('未连接 AI 服务', { exact: true }).waitFor();

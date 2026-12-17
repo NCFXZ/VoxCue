@@ -1,7 +1,7 @@
 {
   "name": "voxcue",
   "productName": "VoxCue",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "VoxCue cross-platform desktop interview preparation assistant",
@@ -76,8 +76,8 @@
     "tailwind-merge": "^3.7.2",
     "zustand": "^5.1.0",
     "ws": "8.23.1",
-    "@microsoft/copilot-sdk": "2.0.11",
-    "@openai/codex": "0.177.1"
+    "@microsoft/copilot-sdk": "2.0.15",
+    "@openai/codex": "0.178.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

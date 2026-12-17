@@ -3,8 +3,14 @@ import { historyRepository, type InterviewRecord } from './history';
 
 // IndexedDB and Web Locks share the renderer's account-specific storage partition.
 const databaseName = 'voxcue-interview-drafts';
-type Header = Pick<InterviewRecord, 'id' | 'title' | 'knowledgeBaseName' | 'startedAt' | 'endedAt'>;
+type Header = Pick<InterviewRecord, 'id' | 'title' | 'knowledgeBaseName' | 'startedAt' | 'endedAt' |
+  'titleDestination' | 'titleModelId'>;
 type Entry = { transcript: Transcript } | { answer: Answer };
+export function interruptedAnswer(answer: Answer): Answer {
+  if (answer.status !== 'streaming') return answer;
+  const { retry, ...rest } = answer;
+  return { ...rest, status: 'stopped' };
+}
 const range = (id: string) => IDBKeyRange.bound([id], [id, []]);
 function openDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -120,7 +126,9 @@ async function recover(selected?: ReadonlySet<string>) {
         const saved = await historyRepository.get(id);
         if (saved?.status !== 'ended') {
           const { failedArchive, ...metadata } = header.result;
-          if (failedArchive) await historyRepository.save(failedArchive);
+          if (failedArchive) await historyRepository.save({
+            ...failedArchive, answers: failedArchive.answers.map(interruptedAnswer),
+          });
           else {
             const entries = rows.result as (Entry | { checkpoint: InterviewRecord })[];
             const checkpoint = entries.find(entry => 'checkpoint' in entry)?.checkpoint;
@@ -130,11 +138,18 @@ async function recover(selected?: ReadonlySet<string>) {
             for (const entry of entries) {
               if ('checkpoint' in entry) continue;
               if ('transcript' in entry) transcripts.set(entry.transcript.id, entry.transcript);
-              else answers.set(entry.answer.id, entry.answer);
+            else {
+              const prior = answers.get(entry.answer.id);
+              if (entry.answer.status !== 'streaming' || !prior ||
+                  (prior.status === 'stopped' && entry.answer.content.length > prior.content.length &&
+                   entry.answer.content.startsWith(prior.content)))
+                answers.set(entry.answer.id, entry.answer);
+            }
             }
             await historyRepository.save({
               ...metadata, ...latest, endedAt: Math.max(metadata.endedAt, latest?.endedAt ?? 0),
-              status: 'interrupted', mock: false, transcripts: [...transcripts.values()], answers: [...answers.values()],
+              status: 'interrupted', mock: false, transcripts: [...transcripts.values()],
+              answers: [...answers.values()].map(interruptedAnswer),
             });
           }
           changed = true;

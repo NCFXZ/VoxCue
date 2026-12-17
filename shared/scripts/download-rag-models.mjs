@@ -18,7 +18,6 @@ console.log(
 );
 for (const [name, expected] of Object.entries(manifest.files)) {
   const file = path.join(root, name);
-  await mkdir(path.dirname(file), { recursive: true });
   let exists = true;
   try {
     await access(file);
@@ -28,19 +27,18 @@ for (const [name, expected] of Object.entries(manifest.files)) {
   if (exists) {
     if ((await digest(file)) !== expected)
       throw Error('已有模型文件校验失败，已保留，请先备份后人工处理：' + name);
+    continue;
   }
+  await mkdir(path.dirname(file), { recursive: true });
   const cached = await cachedPublicFile(expected, async (temporary) => {
-    if (exists) return copyFile(file, temporary);
     console.log('下载：' + name);
     const response = await fetch(
       `https://huggingface.co/${manifest.modelId}/resolve/${manifest.revision}/${name}`,
     );
     if (!response.ok) throw Error('模型下载失败：HTTP ' + response.status);
     await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
-  });
-  if (!exists) {
-    await copyFile(cached, file + '.partial');
-    await rename(file + '.partial', file);
-  }
+  }, { recoverCorrupt: true });
+  await copyFile(cached, file + '.partial');
+  await rename(file + '.partial', file);
 }
 console.log('本地 RAG 模型已校验，可以离线加载。');

@@ -111,6 +111,7 @@ export class WasapiCapture {
     private device: string | undefined,
     private audio: (p: AudioPacket) => void,
     private failure: (message: string, recoverable?: boolean) => void,
+    private audioLost?: () => void,
   ) {}
   start(): Promise<void> {
     if (this.stopTask || (this.child && !this.nativeClosed))
@@ -226,7 +227,9 @@ export class WasapiCapture {
         clearTimeout(exitTimer);
         if (!started) reject(Error('音频采集启动失败。'));
         else if (!this.stopping) fail('音频设备已断开或采集进程退出，请重新开始。', true);
-        done(!audioDamaged && !decoder.hasPartialPacket);
+        const complete = !audioDamaged && !decoder.hasPartialPacket;
+        if (!complete && started) this.audioLost?.();
+        done(complete);
       }));
     });
   }

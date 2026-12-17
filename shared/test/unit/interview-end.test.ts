@@ -12,7 +12,7 @@ afterEach(() => {
   useInterview.setState({ configurationLocked: false });
   vi.unstubAllGlobals();
 });
-async function fixture() {
+async function fixture(destination?: string) {
   const values = new Map<string, string>();
   let fail = false,
     receive: (event: SpeechEvent) => void = () => {};
@@ -40,7 +40,8 @@ async function fixture() {
   });
   useInterview.getState().reset();
   useInterview.setState({ configurationLocked: false });
-  useInterview.getState().configure({ mode: 'local', aiEnabled: false, modelId: '' });
+  useInterview.getState().configure({ mode: 'local', aiEnabled: !!destination, modelId: destination ? 'model' : '' });
+  useInterview.setState({ destination });
   useInterview.getState().setAutoAnswer(false);
   useInterview.getState().start();
   await Promise.resolve();
@@ -55,6 +56,66 @@ async function fixture() {
     },
   };
 }
+it.each([
+  { destination: 'chatgpt', existing: false, expected: '已收到正文' },
+  { destination: 'chatgpt', existing: true, expected: '已收到正文' },
+  { destination: 'gemini', existing: true, expected: '' },
+])('recovers safe partial text after losing the live $destination renderer (archive $existing)', async ({ destination, existing, expected }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  await fixture(destination);
+  const pending = Promise.withResolvers<void>();
+  let delta!: (event: unknown) => void;
+  let request!: string;
+  Object.assign(window.desktop!, {
+    onChatEvent(callback: typeof delta) { delta = callback; return () => {}; },
+    interviewAnswer: async ({ id }: { id: string }) => {
+      request = id;
+      await pending.promise;
+      return { ok: true, answerText: '完整正文' };
+    },
+  });
+  const id = useInterview.getState().sessionId!;
+  const answer = useInterview.getState().ask('手动问题');
+  try {
+    if (existing) await useInterview.getState().archive('interrupted');
+    delta({ id: request, type: 'delta', text: '已收到正文' });
+    expect(useInterview.getState().answers.at(-1)?.content).toBe('已收到正文');
+    if (destination === 'gemini') await useInterview.getState().archive('interrupted');
+    useInterview.setState({ sessionId: null });
+    await navigator.locks.request('voxcue-interview-drafts' + id, () => {});
+    expect(await recoverInterviewDrafts()).toBe(true);
+    const record = await historyRepository.get(id);
+    expect(record).toMatchObject({ titleDestination: destination, titleModelId: 'model' });
+    expect(record?.answers[0]).toMatchObject({ content: expected, status: 'stopped' });
+  } finally {
+    pending.resolve();
+    await answer;
+  }
+});
+it('recovers a submitted manual question before the response is finished', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  await fixture();
+  const pending = Promise.withResolvers<void>();
+  const generate = vi.spyOn(mockAI, 'streamAnswer').mockImplementationOnce(async (_, send) => {
+    send('未确认片段');
+    await pending.promise;
+  });
+  const id = useInterview.getState().sessionId!;
+  const answer = useInterview.getState().ask('手动问题');
+  try {
+    useInterview.setState({ sessionId: null });
+    await navigator.locks.request('voxcue-interview-drafts' + id, () => {});
+    expect(await recoverInterviewDrafts()).toBe(true);
+    const [record] = await historyRepository.list();
+    expect(record).toMatchObject({ status: 'interrupted', answers: [{ question: '手动问题', content: '', status: 'stopped' }] });
+  } finally {
+    pending.resolve();
+    await answer;
+    generate.mockRestore();
+  }
+});
 it('recovers final speech, completed answers and recording-only interviews after their writer disappears', async () => {
   const ownerDatabase = new IDBFactory();
   vi.stubGlobal('indexedDB', ownerDatabase);
@@ -199,6 +260,25 @@ it('serializes end requests, flushes the final tail and archives before completi
   expect(records[0].transcripts[0].text).toBe('最后一段完整转写');
   expect(records[0].mock).toBe(false);
   expect(f.title).not.toHaveBeenCalled();
+});
+it('does not restart an answer during or after the final audio drain', async () => {
+  const f = await fixture();
+  const drain = Promise.withResolvers<{ state: string; model: string }>();
+  f.speech.mockReturnValueOnce(drain.promise);
+  const state = useInterview.getState;
+  useInterview.setState({ answers: [{ id: 'stopped', question: '合成问题', content: '', status: 'stopped' }] });
+  const sessionId = state().sessionId;
+  const ending = state().end();
+  await state().retryAnswer('stopped');
+  await state().submitTranscript('晚到的远程问题');
+  await state().ask('晚到的提问');
+  expect(state().answers).toHaveLength(1);
+  drain.resolve({ state: 'idle', model: 'test' });
+  await ending;
+  await state().retryAnswer('stopped');
+  expect(state().sessionId).toBe(sessionId);
+  expect(state().status).toBe('ended');
+  expect(state().answers).toHaveLength(1);
 });
 it('keeps an empty expired interview and saves the same session only once', async () => {
   await fixture();

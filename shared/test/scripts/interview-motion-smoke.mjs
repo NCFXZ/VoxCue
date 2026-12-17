@@ -4,7 +4,7 @@ import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { testRoot, electron } from './test-workspace.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
-import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
+import { installUiAccount, closeUiApp, showInterviewWindow } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
 import { waitForAsync } from './wait-for-async.mjs';
 import { opening, ending, longMarkdown } from '../fixtures/long-markdown.mjs';
@@ -483,12 +483,44 @@ try {
   await click(toggle);
   await idle();
   assert.equal(await page.evaluate(() => window.motionPlayers.length), 0);
+  await showInterviewWindow(page, click);
   await click(page.locator('.floating-brand'));
   await idle();
+  assert.ok(await page.locator('.is-collapsed .floating-capture-notice').isVisible());
   await click(page.locator('.floating-brand'));
   await idle();
   assert.equal(await page.evaluate(() => window.motionPlayers.length), 0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // Sample the warning at each anchor in both directions, including a repeated click.
+  await page.evaluate(() => { window.panelPlayback = 'inspect'; });
+  for (const folding of [true, false]) {
+    await click(page.locator('.floating-brand'));
+    for (const entering of [false, true]) {
+      await page.waitForFunction(() => window.motionPlayers.some(a =>
+        a.effect.target.matches('.floating-notices') && a.playState === 'paused'));
+      const frame = await page.locator('.floating-notices').evaluate(footer => {
+        const player = footer.getAnimations()[0];
+        const sample = fraction => {
+          player.currentTime = player.effect.getTiming().duration * fraction;
+          return Number(getComputedStyle(footer).opacity);
+        };
+        return { folded: !!footer.closest('.is-collapsed'), alpha: [sample(0), sample(0.3), sample(1)] };
+      });
+      assert.equal(frame.folded, folding === entering);
+      const [start, middle, end] = frame.alpha;
+      assert.equal(start, entering ? 0 : 1);
+      assert.ok(middle > 0 && middle < 1);
+      assert.equal(end, entering ? 1 : 0);
+      if (frame.folded) await click(page.locator('.floating-brand'));
+      await finish();
+    }
+    await idle();
+    assert.equal((await nativeState()).collapsed, folding);
+    assert.equal(await page.locator('.floating-capture-notice').count(), 1);
+  }
+  await click(page.getByRole('button', { name: '开启截图保护', exact: true }));
+  await page.locator('.floating-capture-notice').waitFor({ state: 'detached' });
+  await page.evaluate(() => { window.panelPlayback = 'live'; });
   // Exercise real uninterrupted timing and confirm animations release their fill.
   for (let i = 0; i < 4; i++) {
     await click(toggle);

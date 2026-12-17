@@ -28,6 +28,7 @@ export function registerInterviewIpc(d: {
   captureScreen: (signal: AbortSignal) => Promise<{ file: ChatFile; preview: string }>;
   archiveImages: (
     images: { id: string; preview: string; file: ChatFile }[],
+    check: () => void,
   ) => Promise<InterviewImage[]>;
 }) {
   let active: { id: string; controller: AbortController } | undefined;
@@ -74,7 +75,11 @@ export function registerInterviewIpc(d: {
     if (call.op === 'archive') {
       const images = call.ids.map((id) => ({ id, ...screenshots.get(id)! }));
       try {
-        const saved = await d.archiveImages(images);
+        const saved = await d.archiveImages(images, () => {
+          d.requireInterview(e);
+          if (e.sender.isDestroyed() || call.ids.some((id: string) => !screenshots.has(id)))
+            throw new DOMException('Aborted', 'AbortError');
+        });
         d.requireInterview(e);
         return { ok: true, images: saved };
       } catch {
@@ -201,9 +206,9 @@ export function registerInterviewIpc(d: {
       modelId: v.modelId, effort: v.effort, automaticTranscriptId: v.automaticTranscriptId, speech: d.speechSource?.(),
     });
     current.controller.signal.addEventListener('abort', dispose, { once: true });
+    let answerText = '';
     try {
       if (ids.length) snapshot.turns.at(-1)!.files = ids.map((id) => screenshots.get(id)!.file);
-      let answerText = '';
       const request = {
         id: v.id,
         modelId: v.modelId,
@@ -245,7 +250,7 @@ export function registerInterviewIpc(d: {
                 !current.controller.signal.aborted &&
                 !e.sender.isDestroyed()
               ) {
-                if (event.type === 'delta') answerText = ((event.replace ? '' : answerText) + event.text).slice(0, 6000);
+                if (event.type === 'delta') answerText = ((event.replace ? '' : answerText) + event.text).slice(0, 1000000);
                 if (event.type === 'delta' && event.text.trim()) metric?.first();
                 events.emit(event);
               }
@@ -261,12 +266,15 @@ export function registerInterviewIpc(d: {
             });
           break;
         } catch (error) {
+          const withdrawn = publicFailure(error).discardPartial;
+          if (withdrawn) receiving = false;
           events.finish();
           receiving = false;
+          if (withdrawn) throw error;
           current.controller.signal.throwIfAborted();
           if (active !== current || e.sender.isDestroyed())
             throw new DOMException('Aborted', 'AbortError');
-          if (attempt === 3 || !retryableChatError(error)) throw error;
+          if (answerText.trim() || attempt === 3 || !retryableChatError(error)) throw error;
           sendDesktop(e.sender, 'chat:event', {
             id: v.id,
             type: 'interview-retry',
@@ -300,17 +308,20 @@ export function registerInterviewIpc(d: {
         throw new DOMException('Aborted', 'AbortError');
       if (!result)
         throw new ChatServiceError({ code: 'empty_response', message: '未收到有效回答，请重试。' });
-      if (!result.warning) d.context.answer(snapshot, result.answerText ?? answerText);
+      const completeWithWarning = completedWithNonFatalWarning(result.answerText ?? answerText, result.warning);
+      if (!result.warning || completeWithWarning) d.context.answer(snapshot, result.answerText ?? answerText);
       for (const id of ids) screenshots.delete(id);
       metric?.first();
       metric?.finish(result.warning ? 'failure' : 'success', {
-        completedAnswer: completedWithNonFatalWarning(result.answerText, result.warning), usage: result.usage,
+        completedAnswer: completeWithWarning, usage: result.usage,
       });
       return { ok: true, ...result };
     } catch (error) {
       const failure = publicFailure(error);
       metric?.finish(current.controller.signal.aborted ? 'cancelled' : 'failure', { error: aiErrorCategory(failure) });
-      return { ok: false, error: failure };
+      // The invoke reply can reach the renderer before the last streamed delta.
+      const keep = answerText && !failure.discardPartial && !current.controller.signal.aborted && active === current;
+      return { ok: false, error: failure, ...(keep ? { partial: { answerText } } : {}) };
     } finally {
       scope?.dispose();
       current.controller.signal.removeEventListener('abort', dispose);

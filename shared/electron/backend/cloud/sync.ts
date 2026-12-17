@@ -1,4 +1,5 @@
 import { CloudAccountClient, CloudFailure } from './client';
+import { abortable } from '../cancellable';
 import {
   validCloudSyncCall,
   validCloudResourceName,
@@ -18,11 +19,15 @@ function publicResource(resource: unknown) {
 
 /** Narrow IPC-to-HTTP adapter. Credentials and URLs never cross the preload. */
 export class CloudSyncClient {
-  private busy = false;
+  private pending?: Promise<CloudSyncResult>;
   constructor(
     private account: CloudAccountClient,
     private restoreImage?: (id: string, bytes: Uint8Array, preview: string) => Promise<void>,
   ) {}
+  async settleForInterview(signal: AbortSignal) {
+    if (this.pending) await abortable(this.pending, signal);
+    signal.throwIfAborted();
+  }
   async call(input: CloudSyncCall): Promise<CloudSyncResult> {
     if (input?.action === 'cancel') {
       if (!validCloudSyncCall(input)) return { ok: false, error: '同步请求无效。', status: 400 };
@@ -31,14 +36,18 @@ export class CloudSyncClient {
       this.account.cancelTransfers(input.userId, input.syncId);
       return { ok: true, value: { cancelled: true } };
     }
-    if (this.busy)
+    if (this.pending)
       return {
         ok: false,
         error: '同步传输正在进行，请稍后重试。',
         status: 503,
         retryAfterSeconds: 1,
       };
-    this.busy = true;
+    this.pending = this.transfer(input);
+    try { return await this.pending; }
+    finally { this.pending = undefined; }
+  }
+  private async transfer(input: Exclude<CloudSyncCall, { action: 'cancel' }>): Promise<CloudSyncResult> {
     try {
       if (!validCloudSyncCall(input)) throw new CloudFailure('同步请求无效。', 400);
       if (input.userId !== this.account.snapshot().user?.id)
@@ -126,8 +135,6 @@ export class CloudSyncClient {
           ? { retryAfterSeconds: error.retryAfterSeconds }
           : {}),
       };
-    } finally {
-      this.busy = false;
     }
   }
 }

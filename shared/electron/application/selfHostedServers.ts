@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AuthSession } from '../contracts/auth';
 import {
   parseSelfHostedServerInput,
@@ -26,10 +27,16 @@ const speechAccess = ({ config, token }: ServerAccess): SpeechServerAccess => ({
 
 /** One instance per VoxCue profile. Only verified configurations reach the store. */
 export class ProfileSelfHostedServers {
-  private service?: ApiChatService;
+  private service?: ApiChatService & { takeDiscovery?(server: ServerAccess): SelfHostedServerStatus | undefined };
   private readonly lifetime = new AbortController();
   private mutation = false;
   private selectionEpoch = 0;
+  private endpoints = new Map<string, string>();
+  get destination() {
+    const endpoint = this.selectedId && this.endpoints.get(this.selectedId);
+    if (!endpoint) throw Error('请先在设置中启用自建服务器。');
+    return 'self-hosted:' + createHash('sha256').update(JSON.stringify([this.selectedId, endpoint])).digest('hex');
+  }
   /** Last known model server choice, for synchronous change guards. */
   selectedId: string | null = null;
   constructor(
@@ -51,6 +58,7 @@ export class ProfileSelfHostedServers {
       // An atomic selection write can finish while this read still holds the old file.
       if (epoch !== this.selectionEpoch) continue;
       this.selectedId = value.selected;
+      this.endpoints = new Map(value.servers.map(({ id, url }) => [id, url]));
       return value;
     }
   }
@@ -143,7 +151,11 @@ export class ProfileSelfHostedServers {
       check();
       const id = await observeConfiguration(scope, target, input.id ? 'edit' : 'add',
         () => this.store.save(input, input.id && !token ? null : token, signal).catch(recordFailure), signal);
-      if (input.kind === 'model' && id === this.selectedId) this.invalidateModels();
+      if (input.kind === 'model') {
+        ++this.selectionEpoch;
+        this.endpoints.set(id, input.url);
+        if (id === this.selectedId) this.invalidateModels();
+      }
       return true;
     });
   }
@@ -166,6 +178,7 @@ export class ProfileSelfHostedServers {
       if (kind) await observeConfiguration(this.ports.captureOperations?.(), serverConfigurationTarget(kind), 'remove', remove, this.lifetime.signal);
       else await remove();
       ++this.selectionEpoch;
+      this.endpoints.delete(id);
       if (this.selectedId === id) {
         this.selectedId = null;
         this.invalidateModels();
@@ -186,7 +199,7 @@ export class ProfileSelfHostedServers {
   async status(id: string) {
     const access = await this.store.read(id).catch(recordFailure);
     if (!access) throw Error('该服务器已被移除，请刷新后重试。');
-    return this.ports.probe(access, this.lifetime.signal);
+    return this.service?.takeDiscovery?.(access) ?? this.ports.probe(access, this.lifetime.signal);
   }
   /** Credentials for the speech process of one interview; never published in status. */
   async speech(id: string): Promise<SpeechServerAccess> {

@@ -71,7 +71,7 @@ try {
     .locator('.chat-answer')
     .getByText('Synthetic saved partial', { exact: true })
     .waitFor();
-  const next = await page.evaluate(() =>
+  const next = await page.evaluate(async () =>
     window.desktop.chatSend({
       id: 'after-reload',
       modelId: 'test-model',
@@ -79,7 +79,7 @@ try {
       webSearch: false,
       knowledgeBaseId: null,
       turns: [{ role: 'user', content: 'new request' }],
-    }),
+    }, (await window.desktop.chatModels()).destination),
   );
   assert.equal(next.ok, true, JSON.stringify(next));
   await app.evaluate(() => {

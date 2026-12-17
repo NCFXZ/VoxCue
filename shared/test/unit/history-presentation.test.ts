@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HistoryDetail } from '../../src/components/HistoryDetail';
 import type { InterviewRecord } from '../../../shared/src/services/history';
-import { createHistoryService } from '../../../shared/src/services/history';
+import { createHistoryService, historyRepository } from '../../../shared/src/services/history';
 import {
   answerSourceLookup,
   titleQuestions,
@@ -12,7 +12,9 @@ import {
   relativeTime,
 } from '../../../shared/src/services/historyPresentation';
 import { useHistory } from '../../../shared/src/stores/history';
+import { removeHistoryRecord } from '../../src/services/historyRecordingRemoval';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
+import { useChatConnection } from '../../src/stores/chatConnection';
 const record = (): InterviewRecord => ({
   id: 'history-r',
   title: '面试记录',
@@ -39,8 +41,81 @@ beforeEach(() => {
   useGeneralSettings.setState({ language: 'zh-CN' });
   values = new Map();
   vi.stubGlobal('localStorage', storage);
-  vi.stubGlobal('window', { desktop: { generateInterviewTitle: vi.fn(async () => {}) } });
+  vi.stubGlobal('window', { desktop: {
+    generateInterviewTitle: vi.fn(async () => {}), cancelInterviewTitle: vi.fn(async () => {}),
+  } });
   useHistory.setState({ records: [], error: null });
+});
+it('legacy failed titles without a destination do not offer an impossible retry or rewrite history', async () => {
+  const history = useHistory.getState();
+  const legacy = { ...record(), titleStatus: 'failed' as const, titleError: '连接中断' };
+  await history.save(legacy);
+  const detail = await history.getRecord(legacy.id);
+  expect(detail?.titleStatus).toBeUndefined();
+  expect(detail?.titleError).toBeUndefined();
+  await history.generateTitle(legacy.id);
+  expect(window.desktop!.generateInterviewTitle).not.toHaveBeenCalled();
+  expect(createHistoryService(storage).list()[0]).toEqual(legacy);
+});
+it('starts a pending title even if a focus refresh supersedes the list read', async () => {
+  const history = useHistory.getState();
+  const row = { ...record(), id: 'focus-refresh', titleDestination: 'chatgpt', titleModelId: 'original' };
+  useChatConnection.setState({ destination: 'chatgpt', models: [{ id: 'original', label: 'Original', description: '' }] });
+  await history.save(row);
+  const read = historyRepository.summaries;
+  const settled = Promise.withResolvers<void>();
+  let focus: Promise<void> | undefined;
+  const list = vi.spyOn(historyRepository, 'summaries')
+    .mockImplementationOnce(async () => {
+      const result = await read();
+      focus = history.load();
+      return result;
+    })
+    .mockImplementationOnce(async () => { await settled.promise; return read(); });
+  try {
+    await history.generateTitle(row.id);
+    expect(window.desktop!.generateInterviewTitle).toHaveBeenCalledWith(expect.objectContaining({
+      recordId: row.id, destination: 'chatgpt', modelId: 'original',
+    }));
+  } finally {
+    settled.resolve();
+    await focus;
+    list.mockRestore();
+    await history.applyTitle({ recordId: row.id, title: '自动标题' });
+  }
+});
+it('does not dispatch old questions if a pending title was replaced during the list read', async () => {
+  const history = useHistory.getState();
+  const row = { ...record(), id: 'changed-target', titleDestination: 'chatgpt', titleModelId: 'original' };
+  useChatConnection.setState({ destination: 'chatgpt', models: [{ id: 'original', label: 'Original', description: '' }] });
+  await history.save(row);
+  const read = historyRepository.summaries;
+  const list = vi.spyOn(historyRepository, 'summaries').mockImplementationOnce(async () => {
+    const snapshot = await read();
+    await historyRepository.save({ ...row, titleStatus: 'pending', titleDestination: 'copilot' });
+    return snapshot;
+  });
+  try {
+    await history.generateTitle(row.id);
+    expect(window.desktop!.generateInterviewTitle).not.toHaveBeenCalled();
+    expect((await history.getRecord(row.id))?.titleDestination).toBe('copilot');
+  } finally { list.mockRestore(); }
+});
+it('only resumes a history title on its original model and destination', async () => {
+  const generate = window.desktop!.generateInterviewTitle;
+  const history = useHistory.getState();
+  const models = ['first', 'original'].map(id => ({ id, label: id, description: '' }));
+  useChatConnection.setState({ destination: 'copilot', models });
+  await history.save(record());
+  await history.generateTitle('history-r');
+  expect(generate).not.toHaveBeenCalled();
+  await history.save({ ...record(), titleDestination: 'chatgpt', titleModelId: 'original' });
+  await history.generateTitle('history-r');
+  expect(generate).not.toHaveBeenCalled();
+  useChatConnection.setState({ destination: 'chatgpt' });
+  await history.generateTitle('history-r');
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({ destination: 'chatgpt', modelId: 'original' }));
+  await history.applyTitle({ recordId: 'history-r', title: '项目' });
 });
 it('知识库名称按本场快照添加到AI标题，重试不重复添加且保留手动命名', async () => {
   await useHistory.getState().save({ ...record(), knowledgeBaseName: '研发面试' });
@@ -58,6 +133,34 @@ it('知识库名称按本场快照添加到AI标题，重试不重复添加且�
   expect(useHistory.getState().records.find((r) => r.id === 'no-kb')?.title).toBe('无知识库的面试');
 });
 describe('历史时间线、关联与持久化', () => {
+  it('distinguishes shared microphones from remote answers in details and exports', () => {
+    const value = record();
+    value.transcripts[1].inputMode = 'transcription';
+    const html = renderToStaticMarkup(createElement(HistoryDetail, {
+      record: value, onBack() {}, onDelete: async () => false,
+    }));
+    expect(html).toContain('麦克风');
+    expect(exportRecord(value)).toContain('麦克风\r\n私人回答');
+    value.transcripts.shift();
+    delete value.transcripts[0].inputMode;
+    expect(exportRecord(value)).toContain('麦克风\r\n私人回答');
+    value.transcripts[0].inputMode = 'remote';
+    expect(exportRecord(value)).toContain('我\r\n私人回答');
+  });
+  it('reserves the local transcription label for confirmed local speech', () => {
+    const value = record();
+    const render = () => renderToStaticMarkup(createElement(HistoryDetail, {
+      record: value, onBack() {}, onDelete: async () => false,
+    }));
+    expect(render()).not.toContain('本地语音转录');
+    value.transcripts[0].speechModel = 'paraformer';
+    value.transcripts[1].speechModel = 'qwen';
+    expect(render()).toContain('本地语音转录');
+    for (const model of ['api', 'server'] as const) {
+      value.transcripts[1].speechModel = model;
+      expect(render()).not.toContain('本地语音转录');
+    }
+  });
   it('关闭的回答栏首屏保留回答入口，同时推迟渲染正文和截图', () => {
     const value = record();
     value.answers[0].sourceTranscriptIds = [];
@@ -172,6 +275,8 @@ describe('历史时间线、关联与持久化', () => {
       reason: 'discontinuity',
     });
     expect(titleQuestions(value)).not.toContain('中断半句');
+    value.transcripts.push({ id: 'partial', source: 'system', text: '未确认片段', time: '', final: false });
+    expect(titleQuestions(value)).not.toContain('未确认片段');
     expect(exportRecord(value)).toContain('（音频间断，可能不完整）');
     expect(exportRecord(value)).toContain('中断半句');
   });
@@ -182,6 +287,23 @@ describe('历史时间线、关联与持久化', () => {
     service.save({ ...record(), titleStatus: 'failed' });
     expect(service.list()[0]).toMatchObject({ title: 'AI标题', titleStatus: 'ready' });
   });
+  it.each(['同步', '手动'])('%s删除失败将已取消的待生成标题恢复为可重试', async via => {
+    const id = crypto.randomUUID();
+    const history = useHistory.getState();
+    await history.save({ ...record(), id, titleDestination: 'copilot', titleModelId: 'model' });
+    await history.generateTitle(id, 'model');
+    Object.assign(window.desktop!, { recordings: vi.fn().mockRejectedValue(Error('busy')) });
+    if (via === '同步') {
+      await expect(removeHistoryRecord(id, { notify: false })).rejects.toThrow('面试记录已保留');
+      await history.load();
+    } else expect(await history.remove(id)).toBe(false);
+    expect(window.desktop!.cancelInterviewTitle).toHaveBeenCalledWith(id);
+    expect(useHistory.getState().records[0].titleStatus).toBe('failed');
+    expect((await history.getRecord(id))?.titleStatus).toBe('failed');
+    await history.generateTitle(id, 'model');
+    expect(window.desktop!.generateInterviewTitle).toHaveBeenCalledTimes(2);
+    await history.applyTitle({ recordId: id, title: '面试记录' });
+  });
   it('标题任务失败可重试，删除后迟到事件不复活记录', async () => {
     await useHistory.getState().save(record());
     await useHistory.getState().generateTitle('history-r', 'model');
@@ -190,14 +312,28 @@ describe('历史时间线、关联与持久化', () => {
     expect(useHistory.getState().records[0].titleStatus).toBe('failed');
     await useHistory.getState().generateTitle('history-r', 'model');
     await useHistory.getState().remove('history-r');
+    expect(window.desktop!.cancelInterviewTitle).toHaveBeenCalledWith('history-r');
     await useHistory.getState().applyTitle({ recordId: 'history-r', title: '迟到标题' });
     expect(useHistory.getState().records).toEqual([]);
+  });
+  it('后台取消失败不会将已提交的手动标题误报为重命名失败', async () => {
+    const history = useHistory.getState();
+    const { id } = record();
+    await history.save(record());
+    await history.generateTitle(id, 'model');
+    vi.mocked(window.desktop!.cancelInterviewTitle).mockRejectedValueOnce(Error('IPC interrupted'));
+    expect(await history.rename(id, '人工标题')).toBe(true);
+    expect(useHistory.getState().records[0].title).toBe('人工标题');
+    expect(useHistory.getState().error).toBeNull();
+    await history.applyTitle({ recordId: id, title: '迟到的标题' });
+    expect((await history.getRecord(id))?.title).toBe('人工标题');
   });
   it('手动重命名持久保存且保留正文，迟到标题和旧归档不能覆盖；可再次重命名', async () => {
     const original = record();
     await useHistory.getState().save(original);
     await useHistory.getState().generateTitle(original.id, 'model');
     expect(await useHistory.getState().rename(original.id, '  技术交流  ')).toBe(true);
+    expect(window.desktop!.cancelInterviewTitle).toHaveBeenCalledWith(original.id);
     await useHistory.getState().applyTitle({ recordId: original.id, title: '迟到自动标题' });
     await useHistory.getState().applyTitle({ recordId: original.id, error: '迟到失败' });
     await useHistory.getState().save({ ...original, title: '旧归档标题', titleStatus: 'ready' });

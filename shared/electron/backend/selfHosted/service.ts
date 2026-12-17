@@ -2,18 +2,18 @@ import { createHash } from 'node:crypto';
 import type { ChatEvent, ChatRequest, ModelProvider } from '../../contracts/chat';
 import type { SelfHostedServerStatus } from '../../contracts/selfHostedServers';
 import { abortable } from '../cancellable';
-import { boundedJson } from '../boundedJson';
 import { ChatServiceError, invalidatesModelCatalog } from '../chat/errors';
 import { ModelCatalog } from '../chat/modelCatalog';
 import { record } from '../chat/models';
 import { recoverApiProfileOutput } from '../chat/profileRecovery';
-import { requestResponse } from '../chat/responses';
+import { requestResponse, serviceJson } from '../chat/responses';
 import { validateRequest } from '../chat/validation';
 import type { UsageLedger } from '../chat/usage';
 import { deepSeekProfileRecovery, deepSeekStructureRequest } from '../api/deepseekProfile';
 import { messagesBody, receiveMessages } from '../api/messages';
 import { catalogModel, type ApiChatService, type ApiModel } from '../api/types';
 import { verifyRemoteSpeechHandshake } from '../speech/remote';
+import type { ConnectSpeech } from '../speech/socket';
 import type { ServerAccess } from './store';
 import { serverFailureMessage } from './transcription';
 
@@ -56,13 +56,10 @@ export async function readServerModels(access: ServerAccess, signal: AbortSignal
   const response = await requestResponse(fetcher, access.config.url + '/models',
     { headers: headers(access), cache: 'no-store', redirect: 'error' }, signal, 15000);
   check(response);
-  let body: unknown;
-  try {
-    body = await boundedJson(response, 4 * 1024 * 1024, signal);
-  } catch {
-    signal.throwIfAborted();
-    throw Error('自建服务器返回的模型列表格式无效。');
-  }
+  return parseModels(response, signal);
+}
+async function parseModels(response: Response, signal: AbortSignal) {
+  const body = await serviceJson(response, signal, () => Error('自建服务器返回的模型列表格式无效。'));
   const data = record(body)?.data;
   const models = new Map<string, ApiModel>();
   for (const item of Array.isArray(data) ? data.slice(0, 500) : []) {
@@ -87,13 +84,7 @@ export async function verifyServerModels(access: ServerAccess, signal: AbortSign
       messages: [{ role: 'user', content: 'Reply with OK.' }] }),
   }, deadline, 30000);
   check(response);
-  let body: unknown;
-  try {
-    body = await boundedJson(response, 64 * 1024, deadline);
-  } catch {
-    deadline.throwIfAborted();
-    throw Error('自建服务器返回的数据格式无效。');
-  }
+  const body = await serviceJson(response, deadline, () => Error('自建服务器返回的数据格式无效。'), 64 * 1024);
   const choices = record(body)?.choices;
   const message = Array.isArray(choices) && choices.length ? record(record(choices[0])?.message) : undefined;
   if (!message || !(typeof message.content === 'string' || message.content === null || typeof message.reasoning_content === 'string'))
@@ -105,12 +96,13 @@ export async function verifyServerModels(access: ServerAccess, signal: AbortSign
 /** Checks transport reachability without uploading audio or starting a recognition task. */
 export async function probeServer(
   access: ServerAccess, signal: AbortSignal, fetcher: typeof fetch = fetch,
+  connect?: ConnectSpeech,
 ): Promise<SelfHostedServerStatus> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
   const started = performance.now();
   try {
     if (access.config.kind === 'speech' && access.config.protocol === 'streaming') {
-      await verifyRemoteSpeechHandshake({ url: access.config.url, token: access.token }, deadline);
+      await verifyRemoteSpeechHandshake({ url: access.config.url, token: access.token, connect }, deadline);
       return { reachable: true, latencyMs: Math.round(performance.now() - started) };
     }
     const speech = access.config.kind === 'speech';
@@ -119,12 +111,12 @@ export async function probeServer(
     const latencyMs = Math.round(performance.now() - started);
     if (access.config.kind === 'speech' || !response.ok || access.config.model) {
       void response.body?.cancel().catch(() => {});
-      return { reachable: response.status !== 401 && response.status !== 403, latencyMs };
+      // OPTIONS and optional model discovery can legitimately be unsupported.
+      const optional = (speech || !!access.config.model) && [404, 405].includes(response.status);
+      return { reachable: response.ok || optional, latencyMs };
     }
-    void response.body?.cancel().catch(() => {});
-    const models = await readServerModels({ ...access, config: { ...access.config, model: undefined } }, deadline, fetcher)
-      .catch(() => undefined);
-    return { reachable: true, latencyMs, ...(models ? { models: models.length } : {}) };
+    const models = await parseModels(response, deadline);
+    return { reachable: models.length > 0, latencyMs, models: models.length };
   } catch {
     signal.throwIfAborted();
     return { reachable: false };
@@ -135,16 +127,34 @@ export function createServerChatService(
   access: () => Promise<ServerAccess>,
   ledger: UsageLedger,
   fetcher: typeof fetch = fetch,
-): ApiChatService {
+): ApiChatService & { takeDiscovery(server: ServerAccess): SelfHostedServerStatus | undefined } {
   const catalog = new ModelCatalog<ApiModel>();
+  let discovery: { owner: string; at: number; status: SelfHostedServerStatus } | undefined;
   const readModels = (server: ServerAccess, force: boolean, signal: AbortSignal) => {
     const owner = serverIdentity(server);
-    return catalog.read(accountOf(server), force, signal, async (deadline) =>
-      (await readServerModels(server, deadline, fetcher)).map((model) => ({ ...model, provider: owner })));
+    return catalog.read(accountOf(server), force, signal, async (deadline) => {
+      discovery = undefined;
+      const start = performance.now();
+      const models = await readServerModels(server, deadline, fetcher);
+      deadline.throwIfAborted();
+      if (!server.config.model && models.length) {
+        const at = performance.now();
+        discovery = { owner: accountOf(server), at, status: {
+          reachable: true, latencyMs: Math.round(at - start), models: models.length,
+        } };
+      }
+      return models.map(model => ({ ...model, provider: owner }));
+    });
   };
   const current = (signal: AbortSignal) => abortable(access(), AbortSignal.any([signal, AbortSignal.timeout(20000)]));
   return {
-    invalidateModels: () => catalog.clear(),
+    invalidateModels() { discovery = undefined; catalog.clear(); },
+    takeDiscovery(server) {
+      if (!discovery || discovery.owner !== accountOf(server)) return;
+      const recent = discovery;
+      discovery = undefined;
+      if (performance.now() - recent.at < 2000) return recent.status;
+    },
     async models(force = false, caller?: AbortSignal) {
       const signal = catalog.signal(caller);
       return readModels(await current(signal), force, signal);

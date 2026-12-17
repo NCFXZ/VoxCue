@@ -1,4 +1,5 @@
 import type { ChatFailure } from '../../contracts/chat';
+import { isFetchTransportError } from '../boundedJson';
 export const chatCompletionWarnings = {
   usageWrite: '回答已接收，但本机用量保存失败。',
   searchUnavailable: 'Google 搜索额度已用完，本次未联网回答。',
@@ -24,11 +25,20 @@ export function networkFailure(error: unknown): unknown {
       code: 'response_headers_timeout',
       message: '等待模型服务响应超时，请稍后重试。',
     });
-  if (error instanceof TypeError && !(error instanceof ChatServiceError))
+  if (!(error instanceof ChatServiceError) && isFetchTransportError(error)) {
+    // Only retry Chromium failures which can reasonably clear between attempts.
+    const code = error instanceof Error && /^net::ERR_([A-Z0-9_]+)/.exec(error.message)?.[1];
+    const permanent = error instanceof TypeError && (
+      /^(?:invalid url|failed to parse url|unsupported protocol)\b/i.test(error.message) ||
+      /^(?:CERT_|ERR_(?:TLS_|SSL_|INVALID_URL)|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|UNABLE_TO_(?:VERIFY|GET_ISSUER))/.test(
+        (error.cause as NodeJS.ErrnoException | undefined)?.code ?? ''));
+    if (permanent || (code && !/^(?:CONNECTION_(?:CLOSED|RESET|REFUSED|ABORTED|FAILED|TIMED_OUT)|NETWORK_CHANGED|PROXY_CONNECTION_FAILED|INTERNET_DISCONNECTED|TIMED_OUT|CONTENT_LENGTH_MISMATCH|INCOMPLETE_CHUNKED_ENCODING|HTTP2_PING_FAILED|NAME_NOT_RESOLVED)$/.test(code)))
+      return new ChatServiceError({ code: 'network_configuration', message: '连接中断或请求失败，请检查网络后重试。' });
     return new ChatServiceError({
       code: 'network_error',
       message: '模型服务连接中断，请稍后重试。',
     });
+  }
   return error;
 }
 function diagnostic(value: unknown) {

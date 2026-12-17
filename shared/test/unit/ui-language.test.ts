@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isUILanguage, systemUILanguage, translateUI } from '../../electron/contracts/uiLanguage';
 import { uiMessages } from '../../electron/contracts/uiMessages';
+import { knowledgeBatchChanged } from '../../electron/contracts/knowledge';
+import { mobileText } from '../../src/mobile/copy';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -76,7 +78,7 @@ describe('interface language', () => {
       expect(translateUI(message, 'zh-CN')).toBe(message);
     }
   });
-  it('provides translations for literal UI keys used by renderers and native dialogs', () => {
+  it('provides translations for literal UI keys, native dialogs, service errors and phone commands', () => {
     const files: string[] = [];
     const visitDirectory = (directory: string) => {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -86,37 +88,49 @@ describe('interface language', () => {
       }
     };
     visitDirectory(path.resolve('../shared/src'));
-    files.push(
-      path.resolve('../shared/electron/main.ts'),
-    );
-    const missing: string[] = [];
+    visitDirectory(path.resolve('../shared/electron'));
+    visitDirectory(path.resolve('electron'));
+    const missing = new Set<string>();
     for (const file of files) {
+      const mobile = file.includes(path.sep + 'mobile' + path.sep);
+      const phoneCommand = file.endsWith(path.join('services', 'remoteInterview.ts')) ||
+        file.endsWith(path.join('application', 'remoteConnection.ts'));
       const source = ts.createSourceFile(
         file,
         fs.readFileSync(file, 'utf8'),
         ts.ScriptTarget.Latest,
-        true,
+        false,
       );
+      const check = (key?: ts.Expression, phone = false) => {
+        if (key && ts.isConditionalExpression(key)) {
+          check(key.whenTrue, phone);
+          check(key.whenFalse, phone);
+        } else if (key && ts.isStringLiteralLike(key) && /\p{Script=Han}/u.test(key.text) &&
+          (phone ? mobileText(key.text, 'en') === key.text :
+            !Object.hasOwn(uiMessages, key.text) && !Object.hasOwn(uiMessages, key.text.trim()))) {
+          missing.add(path.basename(file) + ': ' + key.text);
+        }
+      };
       const visit = (node: ts.Node) => {
-        if (
-          ts.isCallExpression(node) &&
-          ['t', 'nativeText'].includes(node.expression.getText(source))
-        ) {
-          const key = node.arguments[0];
-          if (
-            key &&
-            ts.isStringLiteral(key) &&
-            /\p{Script=Han}/u.test(key.text) &&
-            !Object.hasOwn(uiMessages, key.text) &&
-            !Object.hasOwn(uiMessages, key.text.trim())
-          )
-            missing.push(path.basename(file) + ': ' + key.text);
+        if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && ts.isIdentifier(node.expression)) {
+          const name = node.expression.text;
+          if (['t', 'nativeText', 'Error', 'speechTransportError'].includes(name)) check(node.arguments?.[0]);
+          if (name === 'KnowledgeError') check(node.arguments?.[1]);
+          if (mobile && name === 'text') check(node.arguments?.[0], true);
+          if (phoneCommand && name === 'result') check(node.arguments?.[1], true);
+        }
+        if (!mobile && ts.isObjectLiteralExpression(node)) {
+          const reply = phoneCommand && node.properties.some(p => p.name && ts.isIdentifier(p.name) && p.name.text === 'requestId');
+          for (const p of node.properties)
+            if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) &&
+                ['error', 'message', 'warning'].includes(p.name.text)) check(p.initializer, reply);
         }
         ts.forEachChild(node, visit);
       };
       visit(source);
     }
-    expect(missing).toEqual([]);
+    expect([...missing]).toEqual([]);
+    expect(translateUI(knowledgeBatchChanged, 'en')).not.toMatch(/\p{Script=Han}/u);
   });
   it('uses Simplified Chinese only for a Simplified Chinese system language', () => {
     for (const value of ['zh-CN', 'zh-Hans', 'zh-Hans-SG', 'zh-SG', 'zh'])
@@ -183,6 +197,8 @@ describe('interface language', () => {
       .toBe('DeepSeek did not state whether this reply changes your profile. Your profile is unchanged.');
   });
   it('translates per-skill proposal errors and keeps the skill title as data', () => {
+    expect(translateUI('查看技能：嵌入式运动控制', 'en')).toBe('View skill: 嵌入式运动控制');
+    expect(translateUI('{0}技能：{1}', 'en', ['Edit', '嵌入式运动控制'])).toBe('Edit skill: 嵌入式运动控制');
     expect(translateUI('技能「嵌入式运动控制」的正文为空或超过 6000 个字符，未修改个人信息。', 'en'))
       .toBe('The content of skill "嵌入式运动控制" is empty or longer than 6,000 characters. Your profile is unchanged.');
     expect(translateUI('技能「合成技能」包含未知字段：level，未修改个人信息。', 'en'))

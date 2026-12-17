@@ -22,6 +22,7 @@ interface Source {
   rate: number;
   samples: number;
   active: boolean;
+  limitEnd?: number;
   resampler?: {
     resample(samples: Float32Array): Float32Array;
     flush(samples: Float32Array): Float32Array;
@@ -226,6 +227,7 @@ export class QwenEngine {
       return;
     }
     if (value.type === 'speech_start') {
+      state.limitEnd = undefined;
       state.active = true;
       this.emit({ type: 'speech-start', source });
       return;
@@ -235,6 +237,7 @@ export class QwenEngine {
     const final = value.type !== 'partial';
     const origin = state.origin + (state.nativeOffset ?? 0) / 16;
     const end = origin + Number(value.type === 'committed' ? value.cut_ms : value.audio_ms);
+    state.limitEnd = value.type === 'tail_final' && value.reason === 'safety_limit' ? end : undefined;
     // Only an actual native pause or a finish issued at a confirmed VAD cut is silence.
     const silenceStart = value.type !== 'tail_final' || state.reason ? undefined
       : value.reason === 'pause' ? end - this.nativeSilenceMs
@@ -371,7 +374,11 @@ export class QwenEngine {
     return state ? state.origin + Math.floor(state.samples / 512) * 32 : undefined;
   }
   canSwitch(source: AudioSource) {
-    return !this.sources.get(source)?.active;
+    const state = this.sources.get(source);
+    // The native VAD resets at a safety cut. Only a complete, subsequently
+    // processed quiet interval without a new speech_start permits handoff.
+    return !state?.active || (state.limitEnd !== undefined && !state.awaitingAudio &&
+      this.processedThrough(source)! - state.limitEnd >= speechSegmentationSilenceMs);
   }
   async discontinuity(source: AudioSource) {
     const state = this.sources.get(source);

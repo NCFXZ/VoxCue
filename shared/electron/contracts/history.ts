@@ -1,5 +1,6 @@
 export interface InterviewTitleRequest {
   recordId: string;
+  destination?: string;
   modelId: string;
   questions: string[];
 }

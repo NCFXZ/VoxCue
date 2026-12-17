@@ -87,6 +87,17 @@ function pcm(sample: number) {
   bytes.writeFloatLE(sample, 21);
   return bytes;
 }
+it('records a partial PCM tail even if the interview ends during device recovery', async () => {
+  const { service } = await start(['system']);
+  const child = children[0];
+  child.stderr.write(invalidated + '\n');
+  child.stdout.write(pcm(0.25).subarray(0, 12));
+  await vi.advanceTimersByTimeAsync(0);
+  const stopping = service.call({ op: 'stop' });
+  child.close(1);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await stopping).toMatchObject({ transcriptTailIncomplete: true });
+});
 it('delivers complete PCM before and after the recovery stop starts, then reports the device gap', async () => {
   const { service, events } = await start(['system']);
   const child = children[0];

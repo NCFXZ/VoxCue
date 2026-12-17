@@ -280,6 +280,7 @@ export function FloatingInterview() {
     if (!desktop?.presentation?.interviewMousePassthrough) return;
     const surfaces =
       '.floating-toolbar, .floating-panel, .floating-resize, .floating-notice, dialog[open]';
+    const notices = shell.current?.querySelector<HTMLElement>('.floating-notices');
     let disposed = false;
     let ignored: boolean | undefined;
     let pointer: { x: number; y: number; buttons: number } | undefined;
@@ -309,11 +310,18 @@ export function FloatingInterview() {
       }
       if (disposed || !pointer || pointer.buttons || dragging.current || windowDrag.active.current)
         return;
-      const target = document.elementFromPoint(
-        pointer.x - window.screenX,
-        pointer.y - window.screenY,
-      );
-      apply(!target?.closest(surfaces));
+      const x = pointer.x - window.screenX;
+      const y = pointer.y - window.screenY;
+      const surface = document.elementFromPoint(x, y)?.closest(surfaces);
+      // Only the scrollbar itself should intercept input in the transparent gutter.
+      let onTrack = false;
+      if (!surface && notices && notices.scrollHeight > notices.clientHeight) {
+        const { top, bottom, right } = notices.getBoundingClientRect();
+        const width = parseFloat(notices.style.getPropertyValue('--scrollbar-inline-end'));
+        onTrack = y >= top && y < bottom && x >= right - width && x < right;
+      }
+      notices?.toggleAttribute('data-scrollbar-hit', onTrack);
+      apply(!surface && !onTrack);
     };
     const move = (event: MouseEvent) => {
       // Forwarded events can report screen coordinates relative to the view.
@@ -449,7 +457,7 @@ export function FloatingInterview() {
         applyLayout(value.layout);
         setWindowReady(true);
         setRendererRevision(value.rendererRevision);
-        useInterview.getState().initialize(value.configuration, value.inputState);
+        useInterview.getState().initialize(value.configuration, value.inputState, value.destination);
       })
       .catch(() => {
         setWindowReady(true);
@@ -657,6 +665,7 @@ export function FloatingInterview() {
       style={
         {
           visibility: windowReady ? undefined : 'hidden',
+          '--folded-notices-height': `${interviewLayout.collapsedWithNoticesHeight}px`,
           ...(canvasLayout && {
             '--interview-width': `${canvasLayout.width}px`,
             '--interview-height': `${canvasLayout.height}px`,
@@ -1061,32 +1070,30 @@ export function FloatingInterview() {
             {resizeHandle('right')}
           </>
         )}
-        {!collapsed && (
-          <footer className="floating-notices" aria-label={t('面试状态提示')}>
-            <InterviewReveal>{lowUsage ? (
-              <div className="floating-notice floating-warning floating-usage-notice" role="status">
-                {accountUsageSummary(connection.usage)}
+        <footer className="floating-notices" aria-label={t('面试状态提示')}>
+          <InterviewReveal>{lowUsage ? (
+            <div className="floating-notice floating-warning floating-usage-notice" role="status">
+              {accountUsageSummary(connection.usage)}
+            </div>
+          ) : null}</InterviewReveal>
+          <InterviewReveal>{!protectedWindow ? (
+            <div className="floating-notice floating-warning floating-capture-notice" role="status">
+              {t('此窗口未隐藏')}
+            </div>
+          ) : null}</InterviewReveal>
+          <InterviewReveal resizeKey={t(noticeError)}>{noticeError ? (
+            <div className="floating-notice floating-error" role="alert">
+              {t(noticeError)}
+            </div>
+          ) : null}</InterviewReveal>
+          {(['microphone', 'system'] as const).map(source => (
+            <InterviewReveal key={source} resizeKey={t(state.speechWarnings[source])}>{state.speechWarnings[source] ? (
+              <div className="floating-notice floating-warning" role="status">
+                {t(state.speechWarnings[source])}
               </div>
             ) : null}</InterviewReveal>
-            <InterviewReveal>{!protectedWindow ? (
-              <div className="floating-notice floating-warning floating-capture-notice" role="status">
-                {t('此窗口未隐藏')}
-              </div>
-            ) : null}</InterviewReveal>
-            <InterviewReveal resizeKey={t(noticeError)}>{noticeError ? (
-              <div className="floating-notice floating-error" role="alert">
-                {t(noticeError)}
-              </div>
-            ) : null}</InterviewReveal>
-            {(['microphone', 'system'] as const).map(source => (
-              <InterviewReveal key={source} resizeKey={t(state.speechWarnings[source])}>{state.speechWarnings[source] ? (
-                <div className="floating-notice floating-warning" role="status">
-                  {t(state.speechWarnings[source])}
-                </div>
-              ) : null}</InterviewReveal>
-            ))}
-          </footer>
-        )}
+          ))}
+        </footer>
       </div>
       <InterviewAudioRecovery container={noticeContainer} onSettings={() => {
         const source = state.speech.failureSource;

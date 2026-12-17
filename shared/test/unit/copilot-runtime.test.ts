@@ -52,6 +52,39 @@ afterEach(async () => {
   sdk.create.mockReset();
 });
 
+it('运行时按目标解析系统代理，保留显式直连，解析失败、取消及不支持的代理不得绕行', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'voxcue-copilot-network-'));
+  roots.push(root);
+  const resolve = vi.fn<(url: string) => Promise<string>>();
+  sdk.create.mockReturnValue(client());
+  const runtime = new CopilotRuntime(root, undefined, resolve);
+  runtimes.push(runtime);
+  await runtime.client();
+  const { network } = sdk.create.mock.calls[0][0];
+  expect(network.scope).toBe('runtime');
+  const controller = new AbortController();
+  const route = (url = 'https://api.github.test/') => network.resolveProxy({ url }, controller.signal);
+  for (const proxy of ['PROXY 127.0.0.1:8080; DIRECT', 'HTTPS [::1]:9000', 'DIRECT']) {
+    resolve.mockResolvedValueOnce(proxy);
+    await expect(route()).resolves.toBe(proxy);
+  }
+  resolve.mockResolvedValueOnce('PROXY 127.0.0.1:7890; SOCKS5 127.0.0.1:7891; DIRECT');
+  await expect(route()).resolves.toBe('PROXY 127.0.0.1:7890');
+  resolve.mockResolvedValueOnce('SOCKS5 127.0.0.1:7891; PROXY 127.0.0.1:7890; DIRECT');
+  await expect(route()).resolves.toBe('PROXY 127.0.0.1:7890');
+  for (const unsupported of ['', 'SOCKS5 127.0.0.1:1080; DIRECT', 'QUIC proxy.example:443']) {
+    resolve.mockResolvedValueOnce(unsupported);
+    await expect(route()).rejects.toThrow('Unsupported');
+  }
+  resolve.mockRejectedValueOnce(Error('no route'));
+  await expect(route()).rejects.toThrow('no route');
+  resolve.mockReturnValueOnce(deferred<string>().promise);
+  const pending = route('wss://example.test/');
+  expect(resolve).toHaveBeenLastCalledWith('wss://example.test/');
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 it('握手卡住时仍可退休 SDK，迟到旧启动不替换新的运行时', async () => {
   const first = client(),
     second = client();

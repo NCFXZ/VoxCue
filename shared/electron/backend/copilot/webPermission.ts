@@ -44,18 +44,29 @@ function connectedNetworks() {
 // OS resolution shares Node's I/O thread pool and cannot be cancelled in flight.
 // Keep the slot until lookup actually settles, including after an approval timeout.
 let pendingLookups = 0;
-async function publicHost(host: string) {
+export type ResolveProxiedHost = (url: URL) => Promise<string[]>;
+async function publicHost(url: URL, resolveProxiedHost?: ResolveProxiedHost) {
   if (pendingLookups >= 2) return [];
   pendingLookups++;
   try {
-    const addresses = await dns.lookup(host, { all: true });
-    return addresses.every(({ address }) => publicAddress(address)) ? addresses.map(({ address }) => address) : [];
+    let addresses = (await dns.lookup(url.hostname, { all: true })).map(item => item.address);
+    // Fake-IP alone never grants permission. The proxied session must be able
+    // to independently resolve the name to exclusively public, off-link IPs.
+    const fake = (ip: string) => /^198\.1[89]\./.test(ip);
+    if (resolveProxiedHost && addresses.some(fake)) {
+      const others = addresses.filter(ip => !fake(ip));
+      if (!others.every(publicAddress)) return [];
+      const resolved = await resolveProxiedHost(url);
+      if (!resolved.length) return [];
+      addresses = [...others, ...resolved];
+    }
+    return addresses.every(publicAddress) ? addresses : [];
   } finally {
     pendingLookups--;
   }
 }
 
-async function publicWebAddresses(value: unknown, signal: AbortSignal) {
+async function publicWebAddresses(value: unknown, signal: AbortSignal, resolveProxiedHost?: ResolveProxiedHost) {
   if (typeof value !== 'string' || value.length > 4096 || !/^https?:\/\//i.test(value) ||
       /[\\\s\x00-\x1f\x7f]/.test(value) || signal.aborted) return [];
   const url = new URL(value);
@@ -64,10 +75,10 @@ async function publicWebAddresses(value: unknown, signal: AbortSignal) {
   if (isIP(host)) return publicAddress(host) ? [host] : [];
   if (!host.includes('.') || /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(host) ||
       !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return [];
-  return abortable(publicHost(url.hostname), signal);
+  return abortable(publicHost(url, resolveProxiedHost), signal);
 }
 
-export function webPermission(enabled: boolean, session: AbortSignal): PermissionHandler {
+export function webPermission(enabled: boolean, session: AbortSignal, resolveProxiedHost?: ResolveProxiedHost): PermissionHandler {
   return (request) => {
     if (!enabled || session.aborted || request.kind !== 'url' ||
         request.managedApprovalRequired || request.requestSandboxBypass) return { kind: 'reject' };
@@ -75,10 +86,10 @@ export function webPermission(enabled: boolean, session: AbortSignal): Permissio
     // A redirect is a fresh permission request. Never cache permission by hostname.
     return (async () => {
       try {
-        const addresses = await publicWebAddresses(request.url, signal);
+        const addresses = await publicWebAddresses(request.url, signal, resolveProxiedHost);
         if (!addresses.length) return { kind: 'reject' } as const;
         if (request.redirectedFrom !== undefined) {
-          const source = await publicWebAddresses(request.redirectedFrom, signal);
+          const source = await publicWebAddresses(request.redirectedFrom, signal, resolveProxiedHost);
           if (!source.length) return { kind: 'reject' } as const;
           addresses.push(...source);
         }

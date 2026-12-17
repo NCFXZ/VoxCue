@@ -75,7 +75,7 @@ export function duration(record: InterviewRecord) {
 export function titleQuestions(record: InterviewRecord): string[] {
   const questions = [
     ...record.transcripts
-      .filter((t) => t.source === 'system' && t.reason !== 'discontinuity' && t.text.trim())
+      .filter((t) => t.final && t.source === 'system' && t.reason !== 'discontinuity' && t.text.trim())
       .map((t) => t.text),
     ...visibleAnswers(record).map((a) => a.question),
   ];
@@ -83,7 +83,18 @@ export function titleQuestions(record: InterviewRecord): string[] {
   if (unique.length <= 24) return unique;
   return Array.from({ length: 24 }, (_, i) => unique[Math.round((i * (unique.length - 1)) / 23)]);
 }
+export function transcriptSpeaker(record: InterviewRecord) {
+  const legacyMicOnly = !record.transcripts.some(row => row.source !== 'microphone');
+  const micQuestions = new Set(record.answers.flatMap(answer =>
+    answer.questionSource === 'microphone' ? answer.sourceTranscriptIds ?? [] : []));
+  return (row: Transcript) => {
+    if (row.source !== 'microphone') return t('面试官');
+    const shared = row.inputMode ? row.inputMode === 'transcription' : legacyMicOnly || micQuestions.has(row.id);
+    return t(shared ? '麦克风' : '我');
+  };
+}
 export function exportRecord(record: InterviewRecord): string {
+  const speaker = transcriptSpeaker(record);
   const date = (time: number) => new Date(time).toLocaleString(uiLocale(), { hour12: false });
   const lines = [
     record.title,
@@ -94,7 +105,7 @@ export function exportRecord(record: InterviewRecord): string {
   ];
   for (const row of record.transcripts)
     lines.push(
-      `[${relativeTime(record, row)}] ${t(row.source === 'microphone' ? '我' : '面试官')}${t(row.reason === 'discontinuity' ? '（音频间断，可能不完整）' : row.final ? '' : '（未完成）')}`,
+      `[${relativeTime(record, row)}] ${speaker(row)}${t(row.reason === 'discontinuity' ? '（音频间断，可能不完整）' : row.final ? '' : '（未完成）')}`,
       row.text,
       '',
     );

@@ -170,6 +170,16 @@ it('removes only selected profile fields, original libraries and interviews, pro
   expect(await restarted.removeSelected(plan, owner)).toEqual(moved);
 });
 
+it('a receipt alone never deletes a surviving original during preview, and a completed removal can resume', async () => {
+  values.set(profileStorageKey, JSON.stringify({ name: 'Original', background: '', jobDescription: '' }));
+  const source = await createProfileImportReader();
+  const plan = await source.planRemoval(['profile:name']);
+  await expect(source.removeSelected(plan, owner, true)).rejects.toThrow('来源资料已改变');
+  expect(JSON.parse(values.get(profileStorageKey)!).name).toBe('Original');
+  const removed = await source.removeSelected(plan, owner);
+  expect(await source.removeSelected(plan, owner, true)).toEqual(removed);
+});
+
 it('updates the local revision after each successful removal and clears it when the last original leaves', async () => {
   values.set(profileStorageKey, JSON.stringify({ name: 'A', background: '', jobDescription: '' }));
   await localKnowledge.importDocuments('personal-resume', [new File(['resume'], 'cv.txt')]);

@@ -156,10 +156,20 @@ it('只清理仍和迁移快照一致的截图和缩略图，重试不影响其�
   await expect(store.checkOrRemoveMoved(selected.id, hash, '0'.repeat(64), true)).rejects.toThrow('已改变');
   expect(await store.read(selected.id)).toBe(preview);
   await store.checkOrRemoveMoved(selected.id, hash, previewHash, false);
+  const missing = async () => { throw Error('target removed'); };
+  await expect(store.checkOrRemoveMoved(selected.id, hash, previewHash, true, missing)).rejects.toThrow('target removed');
   expect(await store.read(selected.id)).toBe(preview);
   await store.checkOrRemoveMoved(selected.id, hash, previewHash, true);
-  await store.checkOrRemoveMoved(selected.id, hash, previewHash, true);
+  await store.checkOrRemoveMoved(selected.id, hash, previewHash, true, missing);
   expect((await readdir(directory)).sort()).toEqual([other.id + '.image', other.id + '.preview']);
+});
+
+it('截图写入时窗口归属改变，仅回收本次新增的原件和预览', async () => {
+  const { directory, store } = await fixture();
+  const kept = image(), late = image();
+  await store.save([kept]);
+  await expect(store.save([kept, late], () => { throw Error('closed'); })).rejects.toThrow('closed');
+  expect((await readdir(directory)).sort()).toEqual([kept.id + '.image', kept.id + '.preview']);
 });
 
 it('重试幂等且串行读取等待保存，批量失败只清理本次新建文件', async () => {

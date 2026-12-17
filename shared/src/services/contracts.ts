@@ -9,6 +9,8 @@ export interface AIModelService {
   ): Promise<void>;
 }
 export interface Transcript {
+  inputMode?: import('../../electron/contracts/speech').InterviewInputMode;
+  speechModel?: import('../../electron/contracts/speech').SpeechModelId;
   reason?: import('../../electron/contracts/speech').SpeechSegment['reason'];
   source?: 'microphone' | 'system';
   startMs?: number;

@@ -93,7 +93,19 @@ Function VoxCueCheckInstallDirectory
           ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
           StrCmp $1 $VoxCueRegisteredDirectory 0 voxcue_directory_checked
           ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
-          StrCmp $1 '$\"$0\${UNINSTALL_FILENAME}$\" /currentuser' 0 voxcue_directory_checked
+          ${If} $1 == ""
+            ; A prior repair may have removed the uninstall key and stopped
+            ; before retiring the location. Only resume that exact path.
+            ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" VoxCueRepairLocation
+            StrCmp $1 $VoxCueRegisteredDirectory 0 voxcue_directory_checked
+            System::Call 'advapi32::RegOpenKeyExW(i 0x80000001,w "${UNINSTALL_REGISTRY_KEY}",i 0,i 0x20119,*p .r2)i.r3'
+            ${If} $3 == 0
+              System::Call 'advapi32::RegCloseKey(p r2)'
+            ${EndIf}
+            StrCmp $3 2 0 voxcue_directory_checked
+          ${Else}
+            StrCmp $1 '$\"$0\${UNINSTALL_FILENAME}$\" /currentuser' 0 voxcue_directory_checked
+          ${EndIf}
           !ifdef UNINSTALL_REGISTRY_KEY_2
             ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
             ${If} $1 != ""
@@ -189,9 +201,7 @@ Function VoxCuePrepareMissingInstallation
     ; absent. Do not touch userData or an existing/partially missing directory.
     Call VoxCueRequireInstallDirectory
     ClearErrors
-    DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}"
-    IfErrors voxcue_missing_repair_failed
-    DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+    WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" VoxCueRepairLocation "$VoxCueRegisteredDirectory"
     IfErrors voxcue_missing_repair_failed
     !ifdef UNINSTALL_REGISTRY_KEY_2
       ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
@@ -200,6 +210,15 @@ Function VoxCuePrepareMissingInstallation
         IfErrors voxcue_missing_repair_failed
       ${EndIf}
     !endif
+    ClearErrors
+    ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${If} $0 != ""
+      DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+      IfErrors voxcue_missing_repair_failed
+    ${EndIf}
+    ClearErrors
+    DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}"
+    IfErrors voxcue_missing_repair_failed
     ; The stock installer must see no old command, rather than relying on its
     ; copy/ExecWait failure handling for a stale uninstaller.
     ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation

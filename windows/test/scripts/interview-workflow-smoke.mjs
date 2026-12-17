@@ -148,6 +148,8 @@ async function size(page, width, height) {
         width: innerWidth,
         height: innerHeight,
         ratio: devicePixelRatio,
+        shell: document.querySelector('.floating-shell').getBoundingClientRect().toJSON(),
+        notices: [...document.querySelectorAll('.floating-notice')].map((node) => node.className),
       }));
       const native = await app.evaluate(({ BrowserWindow, screen }, url) => {
         const win = BrowserWindow.getAllWindows().find(
@@ -462,6 +464,19 @@ try {
   };
   const original = await toolbarPosition();
   await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
+  // System transcripts must not clear the microphone gap. The folded shell
+  // reserves room for the notice until the affected input actually recovers.
+  await size(floating, 420, 172);
+  const warning = floating.getByText('合成麦克风间断后恢复', { exact: true });
+  await warning.waitFor({ state: 'visible' });
+  const warningBox = await warning.boundingBox();
+  const toolbar = await floating.locator('.floating-toolbar').boundingBox();
+  assert.ok(warningBox.y >= toolbar.y + toolbar.height && warningBox.y + warningBox.height <= 172);
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('#interview'));
+    win.webContents.send('speech:event', { type: 'activity', source: 'microphone', speaking: false, level: 0 });
+  });
+  await warning.waitFor({ state: 'detached' });
   await size(floating, 420, 72);
   const collapsed = await toolbarPosition();
   assert.ok(Math.abs(original.center - collapsed.center) <= 1);

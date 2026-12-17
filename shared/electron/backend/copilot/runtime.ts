@@ -3,6 +3,7 @@ import {
   RuntimeConnection,
   type CopilotSession,
   type CreateSessionOptions,
+  type NetworkConfig,
 } from '@microsoft/copilot-sdk';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +29,7 @@ export function copilotRuntimeConnection(options: {
         : null;
   if (!target) throw Error('当前平台无法启动固定 Copilot 运行时。');
   const manifest = requirePackage.resolve(`@microsoft/copilot-sdk-${target}/package.json`);
-  if (requirePackage(manifest).version !== '2.0.11')
+  if (requirePackage(manifest).version !== '2.0.15')
     throw Error('固定 Copilot 运行时不可用，请重新安装软件。');
   const binary = path.join(
     path.dirname(manifest),
@@ -65,6 +66,32 @@ export const isolatedSession: CreateSessionOptions = {
   experiments: { enableExperimentalMode: false },
 };
 
+export function copilotRoutes(routes: string) {
+  const supported: string[] = [];
+  let skipped = false;
+  for (const entry of routes.split(';')) {
+    const route = entry.trim();
+    // The SDK cannot use SOCKS. A later explicit proxy is a valid fallback,
+    // but never turn an unsupported route into a direct connection.
+    if (/^SOCKS(?:4|5)? [^\s/@;]+:\d+$/i.test(route)) { skipped = true; continue; }
+    if (/^DIRECT$/i.test(route) ? skipped : !/^(?:PROXY|HTTPS) [^\s/@;]+:\d+$/i.test(route)) break;
+    supported.push(route);
+  }
+  if (!supported.length) throw Error('Unsupported Copilot proxy route');
+  return supported.join('; ');
+}
+export function copilotNetwork(resolve: (url: string) => Promise<string>): NetworkConfig {
+  return {
+    scope: 'runtime',
+    async resolveProxy({ url }, signal) {
+      signal.throwIfAborted();
+      if (!/^https?:\/\//i.test(url) && !/^wss?:\/\//i.test(url)) throw Error('Invalid proxy target');
+      const routes = await abortable(resolve(url), signal);
+      return copilotRoutes(routes);
+    },
+  };
+}
+
 /** Only the official subprocess handles OAuth credentials. Nothing secret crosses IPC. */
 export class CopilotRuntime {
   private clientPromise?: Promise<CopilotClient>;
@@ -76,6 +103,7 @@ export class CopilotRuntime {
   constructor(
     private directory: string,
     private credentialAccess?: ProviderCredentialAccess,
+    private resolveProxy?: (url: string) => Promise<string>,
   ) {}
   client() {
     if (this.credentialAccess?.denied) return Promise.reject(this.credentialAccess.block());
@@ -97,11 +125,12 @@ export class CopilotRuntime {
         const client = new CopilotClient({
           runtime: copilotRuntimeConnection({ baseDirectory: this.directory, workingDirectory, env }),
           // The SDK sets COPILOT_DISABLE_KEYTAR=1 in empty mode,
-          // which makes browser OAuth finish with needs-plaintext-consent.
+          // which makes browser OAuth finish with plaintext-consent-required.
           // This single-user desktop needs the OS vault; sessions stay isolated above.
           mode: 'coding-agent',
           observability: { logLevel: 'none' },
           github: { useLoggedInUser: true },
+          network: this.resolveProxy && copilotNetwork(this.resolveProxy),
           clientInfo: { applicationName: 'VoxCue', integrationName: 'VoxCue Copilot' },
         });
         this.clientValue = client;

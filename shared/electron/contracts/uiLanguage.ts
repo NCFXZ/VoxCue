@@ -19,13 +19,14 @@ const interpolate = (text: string, values: readonly unknown[]) =>
   );
 const patterns = Object.entries(uiMessages)
   .filter(([source]) => /\{\d+\}/.test(source) && /\p{Script=Han}/u.test(source))
-  .sort(([a], [b]) => b.length - a.length)
   .map(([source, english]) => ({
-    source,
+    // Prefer more literal text. Extra placeholders must not outrank a specific action label.
+    specificity: source.replace(/\{\d+\}/g, '').length,
     english,
     indices: [...source.matchAll(/\{(\d+)\}/g)].map((match) => Number(match[1])),
     parts: source.split(/\{\d+\}/),
-  }));
+  }))
+  .sort((a, b) => b.specificity - a.specificity);
 
 function captureValues(source: string, parts: string[]): string[] | undefined {
   const prefix = parts[0],

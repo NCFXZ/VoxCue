@@ -1,8 +1,9 @@
-import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises';
+import { constants, createReadStream, type BigIntStats } from 'node:fs';
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
 import { atomicFile } from './atomicFile';
 import { holdOperationLease, operationLeaseAbsent } from './operationLease';
 
@@ -54,15 +55,58 @@ export async function recoverExportOutputs(userData: string) {
   }
 }
 
-// Persist the identity while the file is empty, before copying any account data into it.
 export async function copyAccountExport(zip: string, destination: string, userData: string, signal: AbortSignal) {
-  signal.throwIfAborted();
+  await writeExportOutput(() => createReadStream(zip), destination, userData, signal);
+}
+
+const sameFile = (current: BigIntStats, original: BigIntStats) =>
+  current.isFile() && current.nlink === 1n && current.dev === original.dev &&
+  current.ino === original.ino && current.birthtimeNs === original.birthtimeNs;
+
+async function rollbackOutput(destination: string, output: BigIntStats, partial = false) {
+  const parent = path.dirname(destination);
+  if (await realpath(parent) !== parent) return;
+  const current = await lstat(destination, { bigint: true });
+  if (sameFile(current, output) && (partial ||
+      (current.mtimeNs === output.mtimeNs && current.size === output.size))) await unlink(destination);
+}
+
+// Volumes without hard links need a second copy. Both identities must come from
+// open handles: a path can already name somebody else's file when copying ends.
+async function copyExclusive(temporary: string, destination: string, finished: BigIntStats, signal?: AbortSignal) {
+  const input = await open(temporary, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let created: BigIntStats | undefined;
+  try {
+    const source = await input.stat({ bigint: true });
+    if (!sameFile(source, finished) || source.size !== finished.size || source.mtimeNs !== finished.mtimeNs)
+      throw Error('临时导出路径已变化。');
+    signal?.throwIfAborted();
+    const target = await open(destination, 'wx', 0o600);
+    try {
+      created = await target.stat({ bigint: true });
+      await pipeline(input.createReadStream(), target.createWriteStream(), { signal });
+    } finally { await target.close(); }
+    const output = await lstat(destination, { bigint: true });
+    if (!sameFile(output, created) || output.size !== finished.size) throw Error('临时导出路径已变化。');
+    signal?.throwIfAborted();
+    return output;
+  } catch (error) {
+    if (created) await rollbackOutput(destination, created, true);
+    throw error;
+  } finally { await input.close(); }
+}
+
+// Register the empty file before writing private data, including recording snapshots.
+export async function writeExportOutput(
+  source: () => Readable, destination: string, userData?: string, signal?: AbortSignal, check?: (size: number) => void,
+  exclusive = false,
+) {
+  signal?.throwIfAborted();
   const parent = await realpath(path.dirname(destination));
   if (parent !== path.dirname(destination)) throw Error('临时导出路径已变化。');
   const id = randomUUID();
-  const directory = journalFolder(userData);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const marker = path.join(directory, id);
+  const marker = userData && path.join(journalFolder(userData), id);
+  if (marker) await mkdir(path.dirname(marker), { recursive: true, mode: 0o700 });
   const temporary = path.join(parent, outputName(id));
   const handle = await open(temporary, 'wx', 0o600);
   let identity: OutputMarker | undefined;
@@ -73,20 +117,42 @@ export async function copyAccountExport(zip: string, destination: string, userDa
     try {
       const stat = await handle.stat({ bigint: true });
       identity = { parent, dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs), version: 2 };
-      releaseLease = await holdOperationLease('account-export', id.replaceAll('-', ''));
-      await atomicFile(marker, JSON.stringify(identity), signal);
-      registered = true;
-      await pipeline(createReadStream(zip), handle.createWriteStream(), { signal });
+      if (marker) {
+        releaseLease = await holdOperationLease('account-export', id.replaceAll('-', ''));
+        await atomicFile(marker, JSON.stringify(identity), signal);
+        registered = true;
+      }
+      await pipeline(source(), handle.createWriteStream(), { signal });
     } finally {
       await handle.close();
     }
-    signal.throwIfAborted();
+    const finished = await lstat(temporary, { bigint: true });
+    if (!finished.isFile() || finished.nlink !== 1n || String(finished.dev) !== identity.dev ||
+        String(finished.ino) !== identity.ino || String(finished.birthtimeNs) !== identity.birth)
+      throw Error('临时导出路径已变化。');
+    signal?.throwIfAborted();
+    check?.(Number(finished.size));
+    if (exclusive) {
+      // Hard links atomically publish only into a vacant name. The temporary
+      // name remains covered by its journal until the final cleanup.
+      let output = finished;
+      try { await link(temporary, destination); }
+      catch (error) {
+        // Removable volumes may lack hard links. Never overwrite a file which
+        // appeared after the export directory was created.
+        if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? ''))
+          throw error;
+        signal?.throwIfAborted();
+        output = await copyExclusive(temporary, destination, finished, signal);
+      }
+      return () => rollbackOutput(destination, output);
+    }
     await rename(temporary, destination);
     published = true;
   } finally {
     try {
       if (identity && !published) await removeIfOwned(id, identity);
-      if (registered) await unlink(marker).catch(() => { /* Retried on startup. */ });
+      if (registered && marker) await unlink(marker).catch(() => { /* Retried on startup. */ });
     } finally { await releaseLease?.(); }
   }
 }
