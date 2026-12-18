@@ -138,6 +138,13 @@ if (process.argv.includes('--check')) {
     'pnpm-workspace.yaml',
   ]);
   for (const name of fs.readdirSync(repositoryRoot)) {
+    if (name === 'assets') {
+      const assets = path.join(repositoryRoot, name);
+      if (fs.lstatSync(assets).isDirectory()) {
+        const files = fs.readdirSync(assets, { withFileTypes: true }).filter(file => !file.name.startsWith('.'));
+        if (files.length === 1 && files[0].isFile() && files[0].name === 'voxcue-logo.png') continue;
+      }
+    }
     if (!name.startsWith('.') && !allowed.has(name)) {
       console.error(`Unexpected root entry: ${name}`);
       stale = true;
