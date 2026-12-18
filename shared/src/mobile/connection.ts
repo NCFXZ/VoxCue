@@ -859,8 +859,14 @@ export class MobileConnection {
       remote.revision === request.expectedRevision + 1 &&
       remote.manual &&
       remote.text === request.text;
+    const ask = this.pendingRequest;
+    const consumed = !force && sameScene && ask?.sharedInputRevision !== undefined &&
+      ask.sessionId === remote.sessionId && ask.sessionEpoch === remote.sessionEpoch &&
+      remote.revision === ask.sharedInputRevision + 1 && !remote.manual && !remote.text;
     this.draftBase = remote;
-    if (ownWrite) {
+    if (consumed && ask.draftRevision !== this.draftRevision) {
+      this.acknowledgeDraft(remote);
+    } else if (ownWrite) {
       this.acknowledgeDraft(remote);
       this.releaseDraft(true);
       this.save();
@@ -875,7 +881,8 @@ export class MobileConnection {
   }
   private canSyncDraft() {
     const snapshot = this.state.snapshot,
-      base = this.draftBase;
+      base = this.draftBase,
+      ask = this.pendingRequest;
     return !!(
       this.active &&
       !this.composing &&
@@ -886,7 +893,11 @@ export class MobileConnection {
       ['running', 'paused'].includes(snapshot.status) &&
       base &&
       base.sessionId === snapshot.sessionId &&
-      base.sessionEpoch === snapshot.sessionEpoch
+      base.sessionEpoch === snapshot.sessionEpoch &&
+      // Only the revision submitted by this ask is in doubt. A newer desktop
+      // snapshot already supplies a safe CAS base even if the ask ACK was lost.
+      !(ask?.sharedInputRevision === base.revision &&
+        ask.sessionId === base.sessionId && ask.sessionEpoch === base.sessionEpoch)
     );
   }
   private scheduleDraft(delay = 400) {
@@ -1264,6 +1275,7 @@ export class MobileConnection {
         'command-result-unknown',
         '无法确认上次操作结果，请检查电脑或当前状态后再操作。',
       );
+      this.scheduleDraft();
       return;
     }
     if (this.send({ type: 'query-result', requestId: pending.requestId }))
@@ -1285,13 +1297,15 @@ export class MobileConnection {
         result.ok &&
         revision(result.inputDraftRevision) &&
         result.inputDraftRevision > this.draftBase.revision
-      )
+      ) {
         this.draftBase = {
           ...this.draftBase,
           text: '',
           manual: false,
           revision: result.inputDraftRevision,
         };
+        if (pending.draftRevision !== this.draftRevision) this.acknowledgeDraft(this.draftBase);
+      }
     }
     const code =
       result.error === 'request-unknown'

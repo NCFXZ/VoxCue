@@ -8,6 +8,10 @@
 
 ## 持久检查与完整包恢复
 
+1.5.7 沿用 `archive-ownership-v1.json` 格式，每页最多 64 项、256 KiB。写入将超限时，先原子保存带内容摘要的旧页，再发布新页。同名 ZIP 通过独立槽和文件身份区分。清理时逐项复核版本、占用、文件身份、签名元数据和内容摘要。当前增量基线、未知文件和无法验证的记录保留，单个旧包删除失败时下次再试。
+
+新 ZIP 从临时文件发布后，先登记并回读归属，再写完成状态。中途失败保留下载日志，重启后复核原件再尝试登记。离线恢复和交给 Sparkle 前再次核对，登记失败不能进入安装。旧版缺少身份的完成记录仅允许验签后复用，不能单独作为删除依据。见[更新驱动回归](../test/unit/update-driver.test.ts)。
+
 0.6.9 的 Mac 适配器复用共享 `UpdateCache`，在 main 受控的 `userData/updates/release-cache.json` 保存检查尝试、成功时刻、下载 journal、冷却及完整包元数据。启动和普通检查共用一小时窗口，失败尝试与时间回拨也保留限频；发网络请求前原子记录尝试，缓存损坏或读写失败明确报错。按钮长按五秒强查绕过 TTL 并清除自动下载冷却，失焦、隐藏、提前松开或移出仍取消计时。
 
 Mac 元数据保留 `edSignature` 与 `voxcueSignature`，每次缓存读取重新执行本平台选择及现有公钥认证，绑定版本、文件名、大小、SHA512、归档签名和最低系统版本。完整 ZIP 位于固定的 `userData/updates/archives`，普通退出保留；更高版本完整包优先离线恢复，自动下载关闭或检查缓存过期也无需重复联网。恢复重新核对路径、普通文件、大小与流式 SHA512，错误不会静默显示已下载。相同或更旧的包不阻止到期检查新版本。
@@ -18,11 +22,13 @@ Mac 元数据保留 `edSignature` 与 `voxcueSignature`，每次缓存读取重�
 
 恢复不启动安装。只有显式安装且通过原有面试限制和保存握手后，才重验归档、创建随机 token 的本地 feed，继续 `begin → ready → commit → quit`；Sparkle 的归档验签保持。验证入口为 Mac `update-driver.test.ts`、共享 `update-cache.test.ts`、`updates-smoke.mjs` 与本机 `updates-native-smoke.mjs`，后者包含真实 Electron 传输的 owner loopback 缓存矩阵及原生安装流程。
 
+若主归属文件内容损坏、超限或未通过签名校验，更新器只在确认它是身份与版本未变化的私有普通单链接文件后，将原件改名为带随机标识的 `.recovery` 文件。损坏记录不授予任何删除权限。恢复下载仍须独立核对下载日志和 ZIP。读写错误、链接或归属异常会中止本次操作并保留日志。
+
 ## 网络增量与全量兜底
 
-Mac 1.5.5 使用公共发行仓仍列出的两个最新 Mac 正式版 [1.5.3](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3) 和 [1.3.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.3.6) 生成增量计划。`latest-mac.yml` 中的 `delta` 兼容字段及 `VoxCue-1.5.5-arm64.zip.delta.json` 对应 1.5.3。第二份计划通过 `olderDelta` 声明，文件名为 `VoxCue-1.5.5-arm64.zip.from-1.3.6.delta.json`。两份计划各自通过 Ed25519 签名绑定计划文件、旧版 ZIP 及目标 ZIP。完整 ZIP 继续使用 v1 签名。
+Mac 1.5.8 使用 [1.5.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) 和 [1.5.5](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) 两个 Mac 正式版生成增量计划。`latest-mac.yml` 的 `delta` 和 `VoxCue-1.5.8-arm64.zip.delta.json` 对应 1.5.6。第二份计划通过 `olderDelta` 声明，文件名为 `VoxCue-1.5.8-arm64.zip.from-1.5.5.delta.json`。两份计划各自通过 Ed25519 签名绑定计划文件、旧版 ZIP 及目标 ZIP。完整 ZIP 继续使用 v1 签名。
 
-支持两份计划的更新器按当前运行版本选择计划，先核对 `userData/updates/archives` 中旧 ZIP 的大小和 SHA512，再从所选发行源获取匹配计划并直接组装目标版本。原版 1.5.3 支持兼容增量，有已认证的 1.5.3 ZIP 缓存时可使用。原版 1.3.6 仅识别兼容字段，其基线与 1.5.3 不同，直接下载签名全量 ZIP 升至 1.5.5。两个原版客户端均使用 GitHub `NCFXZ/VoxCue` 或 CNB 的发行入口。
+支持两份计划的更新器按当前运行版本选择计划，先核对 `userData/updates/archives` 中旧 ZIP 的大小和 SHA512，再从所选发行源获取匹配计划并直接组装目标版本。只识别兼容字段的旧版更新器若无法匹配基线，走签名全量 ZIP。
 
 增量计划列出可从旧 ZIP 复制的相同字节区间，其余区间由同源 HTTP Range 请求取得。下载器校验每次响应的 206 状态、`Content-Range` 和长度。拼出的 ZIP 必须与目标的签名清单长度和 SHA512 完全一致，才进入原有缓存与 Sparkle 安装流程。旧包缺失或不匹配、计划未提供或认证失败、Range 失败及组装错误会改走已认证的全量下载。用户取消时停止传输并清理半成品。
 
@@ -36,9 +42,9 @@ Mac 1.5.5 使用公共发行仓仍列出的两个最新 Mac 正式版 [1.5.3](ht
 
 ```sh
 node test/scripts/updates-differential-smoke.mjs \
-  --base=/绝对路径/1.5.3/VoxCue-1.5.3-arm64.zip \
-  --base=/绝对路径/1.3.6/VoxCue-1.3.6-arm64.zip \
-  --target=/绝对路径/1.5.5/VoxCue-1.5.5-arm64.zip
+  --base=/绝对路径/1.5.6/VoxCue-1.5.6-arm64.zip \
+  --base=/绝对路径/1.5.5/VoxCue-1.5.5-arm64.zip \
+  --target=/绝对路径/1.5.8/VoxCue-1.5.8-arm64.zip
 ```
 
 每个 ZIP 同目录需保留正式 `latest-mac.yml`，目标目录还需相应的原始增量计划。脚本用项目固定公钥认证清单及计划并核对 ZIP 摘要，通过当前更新器验收两条增量路径。原版应用的清单兼容和资料保留在客机单独验收。

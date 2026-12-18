@@ -473,6 +473,9 @@ export class RemoteConnectionService {
       (request.method === 'GET' || request.method === 'HEAD') &&
       (request.url === '/' || request.url?.startsWith('/assets/'))
     ) {
+      // Browsers can fetch six assets in parallel and use a separate connection
+      // for /pair. Idle asset sockets must not consume the pre-approval budget.
+      if (!this.authorization) response.shouldKeepAlive = false;
       try {
         if (!this.options.mobileAssets)
           return json(503, {

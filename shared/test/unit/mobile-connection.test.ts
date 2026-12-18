@@ -810,6 +810,81 @@ it('takes PC changes immediately while unrelated same-version snapshots do not s
   expect(socket.sent.filter((e) => e.type === 'command')).toHaveLength(0);
 });
 
+it.each([
+  { order: 'snapshot', next: 'Next' },
+  { order: 'result', next: 'Next' },
+  { order: 'snapshot', next: 'First' },
+  { order: 'result', next: 'First' },
+])('keeps the next phone question "$next" when the ask $order arrives first', async ({ order, next }) => {
+  const { controller, socket } = await connect(
+    snapshot({ inputDraft: { text: 'First', revision: 1, manual: true } }),
+  );
+  const request = controller.sendQuestion();
+  await vi.advanceTimersByTimeAsync(0);
+  const sent = socket.sent.at(-1)!;
+  if (sent.type !== 'command' || sent.command.action !== 'ask') throw Error('Missing ask');
+  controller.setDraft('Next');
+  controller.setDraft(next);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(socket.sent.at(-1)).toBe(sent);
+  const ack = { type: 'result', result: { requestId: sent.command.requestId, ok: true, inputDraftRevision: 2 } };
+  if (order === 'result') socket.receive(ack);
+  socket.receive({ type: 'snapshot', sequence: 2, snapshot: snapshot({
+    revision: 2, inputDraft: { text: '', revision: 2, manual: false },
+  }) });
+  if (order === 'snapshot') socket.receive(ack);
+  await request;
+  expect(controller.getState()).toMatchObject({ draft: next, draftDirty: true });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.sent.at(-1)).toMatchObject({ command: { action: 'set-draft', text: next, expectedRevision: 2 } });
+});
+
+it.each(['before', 'after'])('syncs edits made %s a clearing snapshot while the ask ACK is missing', async order => {
+  const { controller, socket } = await connect(
+    snapshot({ inputDraft: { text: 'First', revision: 1, manual: true } }),
+  );
+  const request = controller.sendQuestion();
+  await vi.advanceTimersByTimeAsync(0);
+  const sent = socket.sent.at(-1)!;
+  if (sent.type !== 'command' || sent.command.action !== 'ask') throw Error('Missing ask');
+  if (order === 'before') controller.setDraft('Next');
+  socket.receive({ type: 'snapshot', sequence: 2, snapshot: snapshot({
+    revision: 2, inputDraft: { text: '', revision: 2, manual: false },
+  }) });
+  if (order === 'after') controller.setDraft('Next');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.sent.at(-1)).toMatchObject({ command: { action: 'set-draft', text: 'Next', expectedRevision: 2 } });
+  expect(controller.getState()).toMatchObject({ pendingAction: 'sendQuestion', draft: 'Next', draftDirty: false });
+  socket.close();
+  await vi.advanceTimersByTimeAsync(1000);
+  const resumed = latest();
+  resumed.open();
+  paired(resumed, snapshot({ revision: 3, inputDraft: { text: 'PC newer', revision: 4, manual: true } }), 3);
+  resumed.receive({ type: 'result', result: { requestId: sent.command.requestId, ok: true, inputDraftRevision: 2 } });
+  await request;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(controller.getState()).toMatchObject({ status: 'ready', draft: 'PC newer', draftDirty: false });
+  expect(resumed.sent.filter(entry => entry.type === 'command')).toHaveLength(0);
+});
+
+it('resumes only the edited draft after ask result queries time out without a new snapshot', async () => {
+  const { controller, socket } = await connect(
+    snapshot({ inputDraft: { text: 'First', revision: 1, manual: true } }),
+  );
+  const request = controller.sendQuestion();
+  await vi.advanceTimersByTimeAsync(0);
+  controller.setDraft('Next');
+  await vi.advanceTimersByTimeAsync(24_000);
+  expect(socket.sent.filter(entry => entry.type === 'command')).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(3000);
+  await request;
+  expect(controller.getState()).toMatchObject({ draft: 'Next', draftDirty: false, errorCode: 'command-result-unknown' });
+  expect(socket.sent.filter(entry => entry.type === 'command').map(entry => entry.command)).toMatchObject([
+    { action: 'ask', text: 'First' },
+    { action: 'set-draft', text: 'Next', expectedRevision: 1 },
+  ]);
+});
+
 it('preserves a PC edit with identical text when an older send ACK finally arrives', async () => {
   const { controller, socket } = await connect(
     snapshot({ inputDraft: { text: 'Same question', revision: 1, manual: true } }),

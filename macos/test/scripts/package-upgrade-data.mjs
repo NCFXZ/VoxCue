@@ -25,7 +25,8 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 
 const targetVersion = workspace.platformRequire('./package.json').version;
-const usesCurrentProfile = (version) => ['1.3.1', '1.3.2', '1.3.3', '1.3.5', '1.3.6', '1.5.1', '1.5.3', '1.5.5', targetVersion].includes(version);
+const { compareVersions } = workspace.platformRequire('./dist-electron/shared/electron/contracts/versions.js');
+const usesCurrentProfile = (version) => compareVersions(version, '1.3.1') >= 0;
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
   if (result.error || result.status !== 0)
@@ -298,9 +299,9 @@ export async function verifyPreviousVersionData({
 }) {
   await requireGuestIsolation();
   const currentProfile = usesCurrentProfile(fromVersion);
-  const hasPerLibraryIndex = ['1.3.5', '1.3.6', '1.5.1', '1.5.3', '1.5.5'].includes(fromVersion);
-  const hasPendingAttachments = ['1.3.6', '1.5.1', '1.5.3', '1.5.5'].includes(fromVersion);
-  const hasRecording = ['1.5.3', '1.5.5'].includes(fromVersion);
+  const hasPerLibraryIndex = compareVersions(fromVersion, '1.3.5') >= 0;
+  const hasPendingAttachments = compareVersions(fromVersion, '1.3.6') >= 0;
+  const hasRecording = compareVersions(fromVersion, '1.5.3') >= 0;
   const previousZip = await verifiedUpgradeArchive(fromVersion);
   const original = `upgrademacoriginal ${fromVersion} original: 中文与 English remain byte-for-byte intact.\n`;
   const baseName = `${fromVersion} 覆盖升级资料`;
@@ -606,6 +607,10 @@ export async function verifyPreviousVersionData({
       offerCheckedAt = offer.checkedAt;
       assert.ok(Number.isSafeInteger(offerCheckedAt));
       assert.equal(offer.archiveSha512, update.sha512);
+      if (compareVersions(fromVersion, '1.5.5') >= 0) {
+        assert.equal(offer.deltaBase, update.delta?.base.version ?? null);
+        assert.equal(offer.olderDeltaBase, update.olderDelta?.base.version ?? null);
+      }
       if (targetVersion === '1.5.5' && ['1.5.3', '1.3.6'].includes(fromVersion)) {
         assert.equal(update.delta?.base.version, '1.5.3', 'The compatibility plan must target 1.5.3');
         assert.equal(update.olderDelta?.base.version, '1.3.6', 'The second plan must target 1.3.6');

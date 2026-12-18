@@ -533,6 +533,82 @@ describe('independent cloud account client', () => {
       vi.useRealTimers();
     }
   });
+  it.each([false, true])('retires consumed credentials after failed rotation persistence (clear fails=%s)', async locked => {
+    const saved = vault({ origin, credentials: { ...result(), expiresAt: 1 } });
+    const rotated = { ...result(), accessToken: 'd'.repeat(43), refreshToken: 'c'.repeat(43) };
+    const clear = vi.fn(async () => {
+      if (locked) throw Error('locked');
+      await saved.port.clear();
+    });
+    const code = 'VOXCUE_CREDENTIAL_UNAVAILABLE';
+    const routes: string[] = [];
+    let logoutToken: string | null = null;
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: {
+        ...saved.port, clear,
+        write: async () => { throw Object.assign(Error('write failed'), { code }); },
+      },
+      fetcher: async (url, options) => {
+        const route = String(url).slice(origin.length);
+        routes.push(route);
+        if (route.endsWith('/refresh')) return json(rotated);
+        logoutToken = new Headers(options?.headers).get('authorization');
+        return json({});
+      },
+    });
+    expect(await client.call({ action: 'status' })).toMatchObject({
+      ok: false, error: credentialProblemMessages[code], state: { user: null, verified: false },
+    });
+    expect(clear).toHaveBeenCalledOnce();
+    if (!locked) expect(saved.read()).toBeNull();
+    await expect(client.api('/v1/backups')).rejects.toMatchObject({ status: 401 });
+    expect(routes).toEqual(['/v1/auth/refresh', '/v1/auth/logout']);
+    expect(logoutToken).toBe('Bearer ' + rotated.accessToken);
+  });
+  it.each([
+    { mode: 'interrupted', reply: () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{')); },
+      pull(controller) { controller.error(new TypeError('connection reset')); },
+    })) },
+    { mode: 'oversized', reply: () => new Response('x'.repeat(32769)) },
+    { mode: 'missing', reply: () => new Response(null, { status: 204 }) },
+    { mode: 'invalid JSON', reply: () => new Response('{') },
+    { mode: 'array', reply: () => json([]) },
+    { mode: 'invalid credentials', reply: () => json({}) },
+  ])(
+    'retires the consumed token when a successful refresh has an unusable body ($mode)', async ({ reply }) => {
+      const saved = vault({ origin, credentials: { ...result(), expiresAt: 1 } });
+      const clear = vi.fn(saved.port.clear);
+      const response = reply();
+      const fetcher = vi.fn(async () => response);
+      const client = new CloudAccountClient({
+        origin, deviceLabel: 'Synthetic', vault: { ...saved.port, clear }, fetcher,
+      });
+      await expect(client.api('/v1/backups')).rejects.toThrow();
+      expect(client.snapshot()).toMatchObject({ user: null, verified: false });
+      expect(saved.read()).toBeNull();
+      expect(clear).toHaveBeenCalledOnce();
+      expect(response.body?.locked).not.toBe(true);
+      await expect(client.api('/v1/backups')).rejects.toMatchObject({ status: 401 });
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
+  it.each(['503', 'before headers'])('keeps the previous credentials when refresh fails (%s)', async mode => {
+    const initial = { origin, credentials: { ...result(), expiresAt: 1 } };
+    const saved = vault(initial);
+    const client = new CloudAccountClient({
+      origin, deviceLabel: 'Synthetic', vault: saved.port,
+      fetcher: async () => {
+        if (mode === 'before headers') throw new TypeError('connection reset');
+        return json({ error: { code: 'busy' } }, 503);
+      },
+    });
+    const pending = client.api('/v1/backups');
+    if (mode === '503') await expect(pending).rejects.toMatchObject({ status: 503 });
+    else await expect(pending).rejects.toThrow('connection reset');
+    expect(client.snapshot().user).toEqual(initial.credentials.user);
+    expect(saved.read()).toEqual(initial);
+  });
   it('persists a rotated token before honoring cancellation of the requesting transfer', async () => {
     const owner = { userId: result().user.id, syncId: '33333333-3333-4333-8333-333333333333' };
     const initial = { ...result(), expiresAt: 1 };

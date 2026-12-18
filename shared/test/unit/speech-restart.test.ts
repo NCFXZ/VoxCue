@@ -39,6 +39,14 @@ import { SpeechController } from '../../electron/backend/speech/controller';
 
 const controllers: SpeechController[] = [];
 const begin = { op: 'start' as const, options: { sources: ['system' as const], system: 'owned' } };
+const metered = {
+  ...begin,
+  options: { ...begin.options, speechModel: 'api' as const, speechProvider: 'openai' as const },
+  server: {
+    protocol: 'openai' as const, name: 'Synthetic', url: 'https://synthetic.invalid', token: '',
+    usage: { session: 'owner', provider: 'openai' as const, measurementId: 'first' },
+  },
+};
 beforeEach(() => {
   vi.useFakeTimers();
   runtime.workers = [];
@@ -186,6 +194,68 @@ it('never replaces a capture whose stop failed or whose close is unconfirmed', a
     error: '音频采集未能正常停止，请重新开始。',
     failureSource: 'service',
   });
+});
+
+it.each(['capture', 'echo'])('settles metered audio without reviving transcripts after %s shutdown failure', async failure => {
+  const f = fixture();
+  await f.service.call(metered);
+  f.captures[0].audio({ rate: 16000, samples: new Float32Array(320), timestamp: Date.now(), flags: 0 });
+  const worker = runtime.workers[0];
+  const disk = gate();
+  const message = failure === 'capture' ? '音频采集未能正常停止' : '本地回声消除';
+  if (failure === 'capture') f.captures[0].stop.mockRejectedValueOnce(Error('synthetic stop failure'));
+  else Object.assign(f.service, { interviewDsp: { flush() { throw Error('synthetic echo failure'); }, close() {} } });
+  Object.assign(f.service, { recording: { close: () => disk.pending } });
+  const post = vi.spyOn(worker, 'postMessage').mockImplementation(() => {});
+  let completed = false;
+  const stopped = expect(f.service.call({ op: failure === 'capture' ? 'stop' : 'pause' })
+    .finally(() => { completed = true; })).rejects.toThrow(message);
+  try {
+    await vi.advanceTimersByTimeAsync(501);
+    expect(await f.service.call({ op: 'status' })).toMatchObject({
+      state: 'error', failureSource: 'service', error: expect.stringContaining(message),
+    });
+    expect(post).toHaveBeenCalledWith({ op: 'close', id: expect.any(Number) });
+    expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'flush' }));
+    expect(worker.retired).toBe(false);
+    const usage = { ...metered.server.usage, id: 'socket', audioMs: 20 };
+    const transfer = { type: 'api-transfer-meter', measurementId: 'first',
+      sample: { id: usage.id, sequence: 1, minuteAt: 0, requests: 1, audioMs: 20 } };
+    worker.emit('message', { event: { type: 'segment', segment: { source: 'system', final: true, text: 'stale' } } });
+    worker.emit('message', { event: transfer });
+    worker.emit('message', { event: { type: 'usage', usage } });
+    worker.emit('message', { closed: (post.mock.calls[0][0] as { id: number }).id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.events.filter(event => event.type === 'segment' || event.type === 'usage' || event.type === 'api-transfer-meter'))
+      .toEqual([transfer, { type: 'usage', usage }]);
+    expect(worker.retired).toBe(true);
+    expect(completed).toBe(false);
+  } finally {
+    disk.release();
+    post.mockRestore();
+    await vi.advanceTimersByTimeAsync(1001);
+  }
+  await stopped;
+  expect(await f.service.call(begin)).toMatchObject({ state: 'running' });
+});
+
+it('bounds a stalled metered close after capture loss even when the switch acknowledgement is in flight', async () => {
+  const f = fixture();
+  await f.service.call(begin);
+  const switching = expect(f.service.call({ ...metered, op: 'switch-recognizer' })).rejects.toThrow('语音切换已取消');
+  const worker = runtime.workers[0];
+  f.captures[0].stop.mockRejectedValueOnce(Error('synthetic stop failure'));
+  const post = vi.spyOn(worker, 'postMessage').mockImplementation(() => {});
+  const stopped = expect(f.service.call({ op: 'stop' })).rejects.toThrow('音频采集未能正常停止');
+  const restart = f.service.call(begin);
+  await switching;
+  await vi.advanceTimersByTimeAsync(1001);
+  expect(post).toHaveBeenCalledWith({ op: 'close', id: expect.any(Number) });
+  post.mockRestore();
+  expect(worker.retired).toBe(true);
+  await stopped;
+  await expect(restart).resolves.toMatchObject({ state: 'running' });
+  expect(runtime.workers).toHaveLength(2);
 });
 
 it('uses 1/2/4 second delays, stops after three attempts, and does not reset for a brief successful open', async () => {

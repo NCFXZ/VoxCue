@@ -32,10 +32,10 @@ export async function verifyBundledProviderRuntimes(archive) {
     /\/node_modules\/(?:@github\/copilot-sdk(?:[-/]|$)|(?:@microsoft\/copilot-sdk-|@openai\/codex-)(?!darwin-arm64(?:\/|$)))/.test(entry),
   ), 'Unexpected Copilot or Codex platform package');
   for (const [name, version] of [
-    ['@microsoft/copilot-sdk', '2.0.11'],
-    ['@microsoft/copilot-sdk-darwin-arm64', '2.0.11'],
-    ['@openai/codex', '0.177.1'],
-    ['@openai/codex-darwin-arm64', '0.177.1-darwin-arm64'],
+    ['@microsoft/copilot-sdk', '2.0.15'],
+    ['@microsoft/copilot-sdk-darwin-arm64', '2.0.15'],
+    ['@openai/codex', '0.178.0'],
+    ['@openai/codex-darwin-arm64', '0.178.0-darwin-arm64'],
   ]) {
     const manifest = asar.extractFile(archive, `node_modules/${name}/package.json`);
     assert.equal(JSON.parse(manifest).version, version, name);

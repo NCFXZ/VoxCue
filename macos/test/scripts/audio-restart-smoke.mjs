@@ -1,7 +1,7 @@
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
 import workspace from '../../../shared/scripts/workspace.mjs';
 import { holdDesktopAwake, requireUnlockedDesktop } from './desktop-session.mjs';
-import { mkdir, writeFile, readFile, chmod } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, chmod, cp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -18,10 +18,14 @@ for (const file of [
   'macos/electron/speech/capture.ts',
   'shared/electron/backend/speech/controller.ts',
   'shared/electron/backend/speech/buffer.ts',
+  'shared/electron/backend/speech/networkPort.ts',
+  'shared/electron/backend/speech/socket.ts',
   'shared/electron/backend/speech/preprocessor.ts',
   'shared/electron/backend/speech/recording.ts',
   'shared/electron/backend/speech/recordingChannel.ts',
   'shared/electron/backend/speech/recordingVoiceFilter.ts',
+  'shared/electron/backend/selfHosted/transcription.ts',
+  'shared/electron/backend/boundedJson.ts',
   'shared/electron/backend/cancellable.ts',
   'shared/electron/contracts/speechApi.ts',
   'shared/electron/contracts/speechSettings.ts',
@@ -41,6 +45,8 @@ for (const file of [
     }).outputText,
   );
 }
+await cp(path.dirname(workspace.platformRequire.resolve('ws/package.json')),
+  path.join(root, 'node_modules/ws'), { recursive: true });
 await writeFile(
   path.join(root, 'shared/electron/backend/speech/worker.js'),
   `

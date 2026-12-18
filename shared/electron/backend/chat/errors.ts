@@ -1,4 +1,4 @@
-import type { ChatFailure } from '../../contracts/chat';
+import { chatDiagnostic as diagnostic, type ChatFailure } from '../../contracts/chat';
 import { isFetchTransportError } from '../boundedJson';
 export const chatCompletionWarnings = {
   usageWrite: '回答已接收，但本机用量保存失败。',
@@ -40,9 +40,6 @@ export function networkFailure(error: unknown): unknown {
     });
   }
   return error;
-}
-function diagnostic(value: unknown) {
-  return typeof value === 'string' && /^[\w.:[\]-]{1,160}$/.test(value) ? value : undefined;
 }
 export function apiError(
   status: number | undefined,

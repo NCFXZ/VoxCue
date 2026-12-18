@@ -70,7 +70,7 @@ export async function exportRecording(
     destination, options?.userData, signal, size => {
       if (size !== clip.size) throw Error('录音文件不完整。');
       check?.();
-    }, options?.exclusive);
+    }, options?.exclusive ? 'exclusive' : undefined);
 }
 export function validRecordingHeader(bytes: Buffer, size: number) {
   return !(

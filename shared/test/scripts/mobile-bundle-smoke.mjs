@@ -31,21 +31,21 @@ const service = new RemoteConnectionService({
   onState() {},
   onCommand: async (command) => ({ requestId: command.requestId, ok: false, error: 'not-an-interview' }),
 });
-const get = (origin, pathname, method = 'GET', headers = {}) => new Promise((resolve, reject) => {
-  const pending = request(origin + pathname, { method, headers }, (response) => {
+const send = (origin, pathname, method = 'GET', headers = {}, body) => new Promise((resolve, reject) => {
+  const pending = request(origin + pathname, { method, headers, agent: body ? false : undefined }, (response) => {
     const chunks = [];
     response.on('data', (chunk) => chunks.push(chunk));
     response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
   });
   pending.on('error', reject);
   pending.setTimeout(5000, () => pending.destroy(Error('Mobile bundle request timed out')));
-  pending.end();
+  pending.end(body);
 });
 try {
   const state = await service.start();
   assert.equal(state.status, 'waiting', state.error ?? 'No private interface');
   const origin = state.addresses[0];
-  const page = await get(origin, '/');
+  const page = await send(origin, '/');
   assert.equal(page.status, 200);
   assert.equal(page.body.toString(), html);
   assert.match(page.headers['content-security-policy'], /script-src 'self'/);
@@ -55,20 +55,31 @@ try {
   assert.ok(!page.headers['content-security-policy'].includes('unsafe-inline'));
   assert.equal(page.headers['referrer-policy'], 'no-referrer');
   assert.equal(page.headers['cache-control'], 'no-store');
-  assert.equal((await get(origin, '/', 'HEAD')).body.length, 0);
+  assert.equal((await send(origin, '/', 'HEAD')).body.length, 0);
   for (const reference of references) {
-    const response = await get(origin, reference);
+    const response = await send(origin, reference);
     assert.equal(response.status, 200, reference);
     assert.equal(response.headers['x-content-type-options'], 'nosniff');
   }
   const manifest = JSON.parse(await readFile(path.join(platformRoot, 'dist/.vite/manifest.json'), 'utf8'));
   const desktop = manifest['index.html'];
   assert.ok(desktop?.isEntry && desktop.file);
-  assert.equal((await get(origin, '/' + desktop.file)).status, 404);
+  assert.equal((await send(origin, '/' + desktop.file)).status, 404);
   for (const denied of ['/index.html', '/.vite/manifest.json', '/package.json', '/assets/%2e%2e/package.json'])
-    assert.equal((await get(origin, denied)).status, 404, denied);
-  assert.equal((await get(origin, '/', 'GET', { Origin: 'https://example.invalid' })).status, 403);
+    assert.equal((await send(origin, denied)).status, 404, denied);
+  assert.equal((await send(origin, '/', 'GET', { Origin: 'https://example.invalid' })).status, 403);
   assert.equal(service.state().status, 'waiting', 'Loading the page must not bypass phone approval');
+  // Chromium can open a separate connection for the credential-free pairing POST
+  // immediately after loading six static resources over parallel connections.
+  const token = new URLSearchParams(new URL(service.pairing().url).hash.slice(1)).get('pair');
+  const loaded = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    send(origin, references[i % references.length])));
+  for (const item of loaded) assert.equal(item.status, 200);
+  const pairing = await send(origin, '/pair', 'POST', { Origin: origin, 'Content-Type': 'application/json' },
+    JSON.stringify({ name: 'Synthetic phone', token }));
+  assert.equal(pairing.status, 200);
+  assert.match(JSON.parse(pairing.body.toString()).code, /^\d{6}$/);
+  assert.ok(service.state().pending, 'The phone still needs explicit desktop approval');
   console.log('PASS: built mobile HTML and assets are served locally with strict CSP; desktop files stay private; page loading does not bypass pairing.');
 } finally {
   await service.disconnect();

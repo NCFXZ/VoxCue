@@ -51,12 +51,12 @@ guest 还需在 `/opt/homebrew/bin/node` 准备与当前测试环境一致的 No
 node test/scripts/package-guest-smoke.mjs
 ```
 
-1.5.6 验收默认从 `macos/release/<版本>/` 读取原版 Mac 1.5.5 和 1.5.3 的 arm64 ZIP。runner 按 `package-upgrade-baselines.mjs` 固定的大小和摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档可通过显式 `--from` 做历史回归。[1.5.5 公开发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) · [1.5.3 公开发行](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.3)
+1.5.8 默认从 `macos/release/<版本>/` 读取 [1.5.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) 和 [1.5.5](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) 的原版 Mac arm64 ZIP。1.5.7 仅有 Windows 附件。runner 按 `package-upgrade-baselines.mjs` 固定的大小和摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档可通过显式 `--from` 做历史回归。
 
 按本轮两条路径单独执行覆盖升级：
 
 ```sh
-node test/scripts/package-guest-smoke.mjs --upgrades-only --from=1.5.5 --from=1.5.3
+node test/scripts/package-guest-smoke.mjs --upgrades-only --from=1.5.6 --from=1.5.5
 ```
 
 单独复测安装与覆盖升级时可传 `--install-only`。它执行正式安装包检查和所选归档版本的升级用例，并使用包内 Qwen 程序对合成音频做 CPU 转写。客机报告支持 Metal 时也执行 Metal 转写；缺少该能力时终端单列待验。镜像、来宾保护和临时资料校验与完整入口相同。

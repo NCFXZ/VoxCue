@@ -43,6 +43,11 @@ try {
   const save = list.getByRole('button', { name: '保留所选版本' });
   const header = list.locator(':scope > .dialog-heading');
   async function checkHeaderButtons() {
+    // The modal translates as it opens. Compare both scroll positions in its
+    // final viewport coordinates, including the fixed header and footer.
+    await list.evaluate(dialog => Promise.allSettled(dialog.getAnimations()
+      .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime))
+      .map(animation => animation.finished)));
     const buttons = header.getByRole('button');
     const names = await buttons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.textContent));
     assert.deepEqual(names, ['全选云端', '全选本地', '关闭对话框']);
@@ -50,7 +55,7 @@ try {
     for (const [i, icon] of ['CloudCheckmark24Regular', 'Desktop24Regular', 'Dismiss24Regular'].entries())
       await assertUiIcon(buttons.nth(i), icon, 16);
     const [dialog, title, subtitle, cloud, local, close] = await Promise.all([
-      list.boundingBox(), header.getByRole('heading').boundingBox(),
+      list.evaluate(el => el.getBoundingClientRect().toJSON()), header.getByRole('heading').boundingBox(),
       header.getByText('选择需要保留的资料。', { exact: true }).boundingBox(),
       ...[0, 1, 2].map(i => buttons.nth(i).boundingBox()),
     ]);

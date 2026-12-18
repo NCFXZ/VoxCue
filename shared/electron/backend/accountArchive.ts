@@ -6,48 +6,72 @@ import { spawn } from 'node:child_process';
 import type { FileHandle } from 'node:fs/promises';
 import type { AccountExportCall, AccountDataResult } from '../contracts/accountData';
 import { interviewImageMediaType, validImageId } from './interview/images';
-import { copyAccountExport, recoverExportOutputs } from './accountExportOutput';
+import { exportTarget, publishAccountExport, recoverExportOutputs, type ExportTarget } from './accountExportOutput';
+import { uiMessages } from '../contracts/uiMessages';
+import { createImageStage, imageReceipt, removeImageStage, stageIdentity } from './accountExportImages';
 import { holdOperationLease, operationLeaseAbsent, validLeaseToken } from './operationLease';
 
 const stagePrefix = 'voxcue-account-export-';
+type StageFolders = { data: string; moved: string };
 
-async function stageIdentity(root: string) {
-  const stat = await fs.lstat(root, { bigint: true });
-  if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root) !== root ||
-      (process.getuid && stat.uid !== BigInt(process.getuid())))
-    throw Error('临时导出路径已变化。');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
-}
 async function stageOwner(root: string) {
   const marker = path.join(root, '.owner'), info = await fs.lstat(marker);
-  if (!info.isFile() || info.nlink !== 1 || info.size > 256 || (process.getuid && info.uid !== process.getuid()))
+  if (!info.isFile() || info.nlink !== 1 || info.size > 512 || (process.getuid && info.uid !== process.getuid()))
     throw Error('临时导出路径已变化。');
   return JSON.parse(await fs.readFile(marker, 'utf8'));
 }
-function matchesOwner(owner: Record<string, unknown>, stage: string, identity: string, allowV2: boolean) {
+function matchesOwner(owner: Record<string, unknown>, stage: string, identity: string, legacy: boolean) {
   return owner?.kind === 'voxcue-account-export' && owner.stage === stage &&
     owner.token === stage.slice(stagePrefix.length) &&
-    ((allowV2 && owner.version === 2 && Object.keys(owner).length === 4) ||
-      (owner.version === 3 && owner.identity === identity && Object.keys(owner).length === 5));
+    ((legacy && owner.version === 2 && Object.keys(owner).length === 4) ||
+      (legacy && owner.version === 3 && owner.identity === identity && Object.keys(owner).length === 5) ||
+      (owner.version === 4 && owner.identity === identity && Object.keys(owner).length === 7 &&
+        typeof owner.data === 'string' && typeof owner.moved === 'string'));
 }
-async function checkLiveStage({ root, identity }: { root: string; identity: string }) {
+async function checkLiveStage({ root, identity, folders }: { root: string; identity: string; folders: StageFolders },
+  cleanup = false) {
   try {
-    if (await stageIdentity(root) === identity && matchesOwner(await stageOwner(root), path.basename(root), identity, false))
-      return;
+    if (await stageIdentity(root) !== identity) throw Error();
+    const owner = await stageOwner(root);
+    if (matchesOwner(owner, path.basename(root), identity, false) &&
+        owner.data === folders.data && owner.moved === folders.moved &&
+        (cleanup || (await stageIdentity(path.join(root, 'data')) === folders.data &&
+          await stageIdentity(path.join(root, 'moved-images')) === folders.moved))) return;
   } catch { /* Do not expose a path or invalid marker bytes in the IPC error. */ }
   throw Error('临时导出路径已变化。');
 }
 
-async function removeExportStage(root: string) {
+async function removeExportStage(root: string, identity: string, folders?: StageFolders) {
+  const verifyRoot = async () => {
+    if (await stageIdentity(root) !== identity) throw Error('临时导出路径已变化。');
+  };
   const entries = await fs.readdir(root, { withFileTypes: true });
   if (entries.some(entry => entry.isDirectory()
     ? !['data', 'images', 'moved-images'].includes(entry.name)
-    : !entry.isFile() || !['.owner', '资料.zip'].includes(entry.name)))
+    : !entry.isFile() || !['.owner', '资料.zip', imageReceipt].includes(entry.name)))
     throw Error('临时导出路径已变化。');
-  // Leave the marker for startup recovery if any plaintext is still busy.
-  for (const entry of entries)
-    if (entry.name !== '.owner') await fs.rm(path.join(root, entry.name), { recursive: entry.isDirectory(), force: true });
+  // A busy or replaced entry must not strand the other independent plaintext.
+  // Keep the owner marker until every recognized entry is gone.
+  let failure: unknown;
+  for (const entry of entries) {
+    if (['.owner', 'images', imageReceipt].includes(entry.name)) continue;
+    await verifyRoot();
+    const file = path.join(root, entry.name);
+    try {
+      if (entry.isDirectory() && folders &&
+          await stageIdentity(file) !== (entry.name === 'data' ? folders.data : folders.moved))
+        throw Error('临时导出路径已变化。');
+      await fs.rm(file, { recursive: entry.isDirectory(), force: true });
+    } catch (error) { failure ??= error; }
+  }
+  if (entries.some(entry => entry.name === 'images' || entry.name === imageReceipt)) {
+    await verifyRoot();
+    await removeImageStage(root);
+  }
+  if (failure) throw failure;
+  await verifyRoot();
   await fs.rm(path.join(root, '.owner'), { force: true });
+  await verifyRoot();
   await fs.rmdir(root);
 }
 
@@ -75,7 +99,7 @@ export async function recoverAccountExports(temporary = os.tmpdir()) {
             !(await operationLeaseAbsent('account-export-stage', token))) continue;
       }
       if (await stageIdentity(root) !== identity) continue;
-      await removeExportStage(root);
+      await removeExportStage(root, identity, owner.version === 4 ? owner : undefined);
     } catch { /* Preserve unknown, inaccessible and concurrently removed directories. */ }
   }
 }
@@ -155,7 +179,9 @@ export class AccountArchive {
     owner: string;
     root: string;
     identity: string;
+    folders: StageFolders;
     destination: string;
+    target: ExportTarget;
     remaining: number;
     personal: boolean;
     used: Set<string>;
@@ -204,8 +230,8 @@ export class AccountArchive {
     if (!active) return;
     try {
       await active.file?.handle.close();
-      await checkLiveStage(active);
-      await removeExportStage(active.root);
+      await checkLiveStage(active, true);
+      await removeExportStage(active.root, active.identity, active.folders);
     } finally {
       await active.releaseLease();
     }
@@ -254,6 +280,8 @@ export class AccountArchive {
         if (generation !== this.generation || this.closed) throw Error('导出已取消或账号已变化。');
         if (!destination) return { ok: true, canceled: true };
         const parent = await fs.realpath(path.dirname(destination));
+        const output = path.join(parent, path.basename(destination));
+        const target = await exportTarget(output);
         const data = await fs.realpath(this.ports.userData);
         const relative = path.relative(data, parent);
         if (
@@ -264,7 +292,7 @@ export class AccountArchive {
         const stageId = randomUUID().replaceAll('-', '');
         const root = path.join(await fs.realpath(os.tmpdir()), stagePrefix + stageId);
         const releaseLease = await holdOperationLease('account-export-stage', stageId);
-        let identity: string;
+        let identity: string, folders: StageFolders;
         try {
           await fs.mkdir(root, { mode: 0o700 });
           identity = await stageIdentity(root);
@@ -272,6 +300,12 @@ export class AccountArchive {
             await fs.rmdir(root);
             throw Error('导出已取消或账号已变化。');
           }
+          const allocate = async (name: string) => {
+            const folder = path.join(root, name);
+            await fs.mkdir(folder, { mode: 0o700 });
+            return stageIdentity(folder);
+          };
+          folders = { data: await allocate('data'), moved: await allocate('moved-images') };
         } catch (error) {
           await releaseLease();
           throw error;
@@ -284,7 +318,9 @@ export class AccountArchive {
           token: randomUUID(),
           root,
           identity,
-          destination: path.join(parent, path.basename(destination)),
+          folders,
+          destination: output,
+          target,
           remaining: call.files,
           personal: false,
           used: new Set(),
@@ -295,10 +331,10 @@ export class AccountArchive {
           releaseLease,
         };
         await fs.writeFile(path.join(root, '.owner'), JSON.stringify({
-          kind: 'voxcue-account-export', version: 3, stage: path.basename(root), token: stageId, identity,
+          kind: 'voxcue-account-export', version: 4, stage: path.basename(root), token: stageId, identity, ...folders,
         }), { mode: 0o600, flag: 'wx' });
         for (const folder of ['个人信息', '面试记录', '知识库'])
-          await fs.mkdir(path.join(root, 'data', folder), { recursive: true, mode: 0o700 });
+          await fs.mkdir(path.join(root, 'data', folder), { mode: 0o700 });
         if (generation !== this.generation || this.closed) throw Error('导出已取消或账号已变化。');
         return { ok: true, token: this.active.token };
       }
@@ -317,7 +353,6 @@ export class AccountArchive {
           throw Error('截图引用无效。');
         const extension = interviewImageMediaType(call.bytes) === 'image/png' ? 'png' : 'jpg';
         const folder = path.join(a.root, 'moved-images');
-        await fs.mkdir(folder, { recursive: true, mode: 0o700 });
         await fs.writeFile(path.join(folder, call.id), call.bytes, { flag: 'wx', mode: 0o600 });
         a.stagedImages.set(call.id, extension);
       } else if (call.action === 'base') {
@@ -388,27 +423,26 @@ export class AccountArchive {
           )
             throw Error('截图引用无效。');
           if (call.images.length) {
-            const images = path.join(a.root, 'images');
-            await fs.mkdir(images);
-            for (const [i, id] of [...new Set(call.images)].entries()) {
-              a.controller.signal.throwIfAborted();
-              const extension = a.stagedImages.get(id);
-              const image = extension
-                ? { extension, bytes: await fs.readFile(path.join(a.root, 'moved-images', id)) }
-                : await this.ports.image(id);
-              a.controller.signal.throwIfAborted();
-              await fs.writeFile(path.join(images, `${i + 1}.${image.extension}`), image.bytes, {
-                flag: 'wx',
-                mode: 0o600,
-                signal: a.controller.signal,
-              });
-            }
+            const images = await createImageStage(a.root);
+            try {
+              for (const [i, id] of [...new Set(call.images)].entries()) {
+                a.controller.signal.throwIfAborted();
+                const extension = a.stagedImages.get(id);
+                const image = extension
+                  ? { extension, bytes: await fs.readFile(path.join(a.root, 'moved-images', id)) }
+                  : await this.ports.image(id);
+                a.controller.signal.throwIfAborted();
+                await images.write(i + 1, image, a.controller.signal);
+              }
+            } finally { await images.close(); }
+            await checkLiveStage(a);
             await (this.ports.zip ?? zipDirectory)(
-              images,
+              images.folder,
               file.slice(0, -4) + '-截图.zip',
               a.controller.signal,
             );
-            await fs.rm(images, { recursive: true });
+            await checkLiveStage(a);
+            await removeImageStage(a.root);
           }
         }
       } else if (call.action === 'chunk') {
@@ -440,15 +474,10 @@ export class AccountArchive {
         await (this.ports.zip ?? zipDirectory)(path.join(a.root, 'data'), zip, a.controller.signal);
         await this.outputRecovery;
         await checkLiveStage(a);
-        if (await fs.realpath(path.dirname(a.destination)) !== path.dirname(a.destination)) throw Error('临时导出路径已变化。');
         if (this.active !== a) throw Error('导出已取消或账号已变化。');
-        try {
-          await fs.rename(zip, a.destination);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-          await copyAccountExport(zip, a.destination, this.ports.userData, a.controller.signal);
-        }
-        await this.cancelCurrent();
+        await publishAccountExport(zip, a.destination, this.ports.userData, a.controller.signal, a.target);
+        // Publication has committed. Busy plaintext remains covered by the stage marker for recovery.
+        await this.cancelCurrent().catch(() => {});
         return { ok: true, saved: true };
       } else throw Error('无效的导出请求。');
       if (this.active !== a) throw Error('导出已取消或账号已变化。');
@@ -459,7 +488,8 @@ export class AccountArchive {
         (call.action === 'begin' || this.active.token === call.token)
       )
         await this.cancelCurrent().catch(() => {});
-      return { ok: false, error: error instanceof Error ? error.message : '资料导出失败。' };
+      return { ok: false, error: error instanceof Error && Object.hasOwn(uiMessages, error.message)
+        ? error.message : '导出失败，请重新选择保存位置。' };
     } finally {
       this.busy = false;
       // Count inactivity from completion, including a timer that fired while busy.

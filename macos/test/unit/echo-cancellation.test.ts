@@ -34,6 +34,23 @@ beforeAll(async () => {
   const { dsp } = await processor();
   dsp.close();
 });
+
+it('retries a failed AEC load once for concurrent Mac sessions', async () => {
+  vi.resetModules();
+  const load = vi.fn((await import('@ennuicastr/webrtcaec3.js')).default)
+    .mockRejectedValueOnce(Error('interrupted WASM load'));
+  vi.doMock('@ennuicastr/webrtcaec3.js', () => ({ default: load }));
+  try {
+    const { createAudioPreprocessor } = await import('../../electron/speech/echoCancellation');
+    const open = () => createAudioPreprocessor(vi.fn(), vi.fn());
+    await expect(open()).rejects.toThrow('interrupted WASM load');
+    processors.push(...await Promise.all([open(), open()]));
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.doUnmock('@ennuicastr/webrtcaec3.js');
+  }
+});
+
 function waveform(length: number) {
   const signal = new Float32Array(length);
   let seed = 7,

@@ -232,6 +232,9 @@ export async function* responseEvents(
           return;
         }
       }
+      // The terminal decision is already known. Never synthesize deltas from withdrawn text.
+      if (value?.status === 'incomplete' && value.incomplete_details?.reason === 'content_filter')
+        value.output = [];
       if (
         value?.object !== 'response' ||
         typeof value.id !== 'string' ||
@@ -239,9 +242,6 @@ export async function* responseEvents(
         !Array.isArray(value.output)
       )
         throw new Error('服务返回了非预期的 JSON，未收到有效回答。');
-      // The terminal decision is already known. Never synthesize deltas from withdrawn text.
-      if (value.status === 'incomplete' && value.incomplete_details?.reason === 'content_filter')
-        value.output = [];
       for (const [output_index, output] of value.output.entries()) {
         yield { type: 'response.output_item.added', output_index, item: output };
         const message = !output.type || output.type === 'message';

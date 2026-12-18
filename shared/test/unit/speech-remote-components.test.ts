@@ -64,7 +64,17 @@ function worker() {
   const postMessage = vi.fn();
   const construct = vi.fn();
   const endpoint = vi.fn(async (_files: string[]) => 'verified-native/silero_vad.onnx');
-  class Engine { constructor(...args: unknown[]) { construct(...args); } }
+  const settlement = Promise.withResolvers<void>();
+  const flushed = Promise.withResolvers<void>();
+  const flush = vi.fn(() => flushed.promise);
+  const close = vi.fn(() => settlement.promise);
+  class Engine {
+    constructor(...args: unknown[]) { construct(...args); }
+    close = close;
+    flush = flush;
+    processedThrough() { return 0; }
+    canSwitch() { return true; }
+  }
   const code = ts.transpileModule(readFileSync(new URL('../../electron/backend/speech/recognizer-worker.ts', import.meta.url), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
   new Function('require', 'exports', code)((id: string) => {
@@ -75,8 +85,37 @@ function worker() {
     if (id === './models') return { loadEndpointModel: endpoint };
     throw Error('Unexpected worker dependency: ' + id);
   }, {});
-  return { receive, postMessage, construct, endpoint };
+  return { receive, postMessage, construct, endpoint, settlement, flushed, flush, close };
 }
+
+it('cancels promptly but returns a pending flush before acknowledging worker shutdown', async () => {
+  const f = worker();
+  f.receive({ id: 1, op: 'init', speechModel: 'server', server });
+  await vi.waitFor(() => expect(f.postMessage).toHaveBeenCalledOnce());
+  f.postMessage.mockClear();
+  f.receive({ id: 2, op: 'flush', reason: 'stop' });
+  await vi.waitFor(() => expect(f.flush).toHaveBeenCalledOnce());
+  f.receive({ id: 3, op: 'close' });
+  expect(f.close).toHaveBeenCalledOnce();
+  f.settlement.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.postMessage).not.toHaveBeenCalled();
+  f.flushed.resolve();
+  await vi.waitFor(() => expect(f.postMessage.mock.calls.map(([reply]) => reply.id)).toEqual([2, 3]));
+  expect(f.postMessage.mock.calls[0][0].error).toBeUndefined();
+});
+
+it('only acknowledges worker retirement after engine usage settlement', async () => {
+  const f = worker();
+  f.receive({ id: 1, op: 'init', speechModel: 'api', server });
+  await vi.waitFor(() => expect(f.postMessage).toHaveBeenCalledOnce());
+  f.postMessage.mockClear();
+  f.receive({ id: 2, op: 'close' });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.postMessage).not.toHaveBeenCalled();
+  f.settlement.resolve();
+  await vi.waitFor(() => expect(f.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 2 })));
+});
 
 it.each(['server', 'api', 'paraformer'] as const)('loads only the verified endpoint resource for %s initialization', async (speechModel: SpeechModelId) => {
   const f = worker();

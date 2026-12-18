@@ -8,6 +8,8 @@ import { speechHttpFailure, speechTransportError, transcribeSentence } from '../
 
 /** One recognition session per sentence found by the local VAD. */
 export interface RemoteStream {
+  /** Settles after usage has been reported, including cancellation before finish(). */
+  readonly result: Promise<string>;
   push(samples: Float32Array): void;
   /** Ends the audio and resolves with the final text. */
   finish(): Promise<string>;
@@ -62,7 +64,7 @@ abstract class SocketStream implements RemoteStream {
   private readonly cancel = () => this.abort();
   private resolve!: (text: string) => void;
   private reject!: (error: Error) => void;
-  protected readonly result = new Promise<string>((resolve, reject) => {
+  readonly result = new Promise<string>((resolve, reject) => {
     this.resolve = resolve;
     this.reject = reject;
   });

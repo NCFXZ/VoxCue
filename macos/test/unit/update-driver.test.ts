@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach, afterAll } from 'vitest';
 import { generateKeyPairSync, sign, createHash, randomUUID } from 'node:crypto';
-import { writeFile, readFile, access, mkdir, symlink, lstat, link, unlink, open, rename, chmod } from 'node:fs/promises';
+import { writeFile, readFile, readdir, access, mkdir, symlink, lstat, link, unlink, open, rename, chmod } from 'node:fs/promises';
 import path from 'node:path';
 import { MacUpdateDriver } from '../../electron/updates/driver';
 import * as archiveDownload from '../../electron/updates/download';
@@ -12,6 +12,10 @@ import { UpdateCache, updateInterval } from '../../../shared/electron/backend/up
 import { macDeltaName } from '../../../shared/electron/backend/updates/releases';
 import { UpdateService } from '../../../shared/electron/backend/updates/service';
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), quit: vi.fn(), version: '0.2.1' }));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, unlink: vi.fn(fs.unlink), rename: vi.fn(fs.rename) };
+});
 vi.mock('electron', () => ({
   app: { getVersion: () => mocks.version, quit: mocks.quit },
   net: { fetch: mocks.fetch },
@@ -281,7 +285,9 @@ it('preserves the complete authenticated offer through cache reload and download
   await restart.driver.downloadUpdate();
   expect(mocks.fetch).toHaveBeenCalledOnce();
   const cached = JSON.parse(await readFile(f.stateFile, 'utf8'));
-  expect(cached.completed).toEqual(fresh);
+  expect(cached.completed).toEqual({
+    ...fresh, archiveIdentity: archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true })),
+  });
   expect(await readFile(f.archive)).toEqual(f.bytes);
 });
 it('persists failed attempts and refuses to reuse a previous verified offer after a failed forced check', async () => {
@@ -626,14 +632,74 @@ it('aborted local restoration does not start native installation or discard a co
   expect(await readFile(f.archive)).toEqual(f.bytes);
 });
 
-it.each([false, true])('verifies a crash-published archive once across check and restore (forced: %s)', async (force) => {
+it.each(['missing', 'invalid'])('does not adopt an existing signed ZIP when a download identity is %s', async (mode) => {
   const f = setup();
   await f.driver.checkForUpdates();
   await f.driver.dispose();
   const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
+  await writeFile(f.archive, f.bytes, { mode: 0o600 });
+  const original = archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true }));
   state.download = state.info;
+  if (mode === 'invalid') state.partial = { identity: 'invalid' };
   await writeFile(f.stateFile, JSON.stringify(state));
-  await writeFile(f.archive, f.bytes);
+  mocks.fetch.mockClear();
+  const { driver, native } = f.create();
+  await driver.checkForUpdates();
+  expect(await driver.restoreDownloadedUpdate()).toBe(false);
+  expect(() => driver.quitAndInstall()).toThrow('No verified');
+  expect(native.begin).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  const recovered = JSON.parse(await readFile(f.stateFile, 'utf8'));
+  expect(recovered.download).toBeUndefined();
+  expect(recovered.completed).toBeUndefined();
+  expect(driver.isAutomaticDownloadAllowed()).toBe(false);
+  await driver.downloadUpdate();
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(await readFile(f.stateFile, 'utf8')).completed.archiveSlot).toMatch(/^[a-f0-9]{32}$/);
+  expect(archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true }))).toBe(original);
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+});
+
+it('reuses an authenticated legacy completion offline without granting cleanup rights', async () => {
+  const f = setup();
+  await f.driver.checkForUpdates();
+  await f.driver.dispose();
+  const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
+  await writeFile(f.archive, f.bytes, { mode: 0o600 });
+  await writeFile(f.stateFile, JSON.stringify({ ...state, completed: state.info }));
+  mocks.fetch.mockClear();
+  const restart = f.create();
+  await restart.driver.checkForUpdates();
+  expect(await restart.driver.restoreDownloadedUpdate()).toBe(true);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await restart.driver.dispose();
+  mocks.version = '0.2.3';
+  await f.create().driver.checkForUpdates();
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+  await expect(access(path.join(f.cache, 'archive-ownership-v1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+async function crashAfterPublication(slot?: string, linked = false) {
+  const f = setup();
+  await f.driver.checkForUpdates();
+  await f.driver.dispose();
+  const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
+  const file = slot ? path.join(path.dirname(f.archive), slot + '-' + f.update.url) : f.archive;
+  if (slot) await writeFile(f.archive, 'pre-existing original');
+  const handle = await open(file + '.partial', 'wx', 0o600);
+  try {
+    state.partial = { identity: archiveDownload.partialIdentity(await handle.stat({ bigint: true })), slot };
+    await writeFile(f.stateFile, JSON.stringify({ ...state, download: state.info }));
+    await handle.writeFile(f.bytes);
+    await handle.sync();
+  } finally { await handle.close(); }
+  await link(file + '.partial', file);
+  if (!linked) await unlink(file + '.partial');
+  return { f, file };
+}
+
+it.each([false, true])('verifies a crash-published archive once across check and restore (forced: %s)', async (force) => {
+  const { f } = await crashAfterPublication();
   mocks.fetch.mockClear();
   const restart = f.create();
   const verify = vi.spyOn(archiveDownload, 'verifyDownload');
@@ -645,16 +711,12 @@ it.each([false, true])('verifies a crash-published archive once across check and
   const recovered = JSON.parse(await readFile(f.stateFile, 'utf8'));
   expect(recovered.download).toBeUndefined();
   expect(recovered.completed.version).toBe('0.2.2');
+  expect(recovered.completed.archiveIdentity).toBe(archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true })));
   expect(recovered.notBefore).toBe(0);
 });
 
 it('quits during journal verification without rereading the ZIP and resumes recovery next launch', async () => {
-  const f = setup();
-  await f.driver.checkForUpdates();
-  await f.driver.dispose();
-  const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
-  await writeFile(f.stateFile, JSON.stringify({ ...state, download: state.info }));
-  await writeFile(f.archive, f.bytes);
+  const { f } = await crashAfterPublication();
   const original = archiveDownload.verifyDownload;
   const verifying = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -678,22 +740,7 @@ it('quits during journal verification without rereading the ZIP and resumes reco
 });
 
 it.each([true, false])('recovers ownership after exclusive publication (partial still linked: %s)', async (linked) => {
-  const f = setup();
-  await f.driver.checkForUpdates();
-  await f.driver.dispose();
-  const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
-  const slot = randomUUID().replaceAll('-', '');
-  const file = path.join(path.dirname(f.archive), slot + '-' + f.update.url);
-  await writeFile(f.archive, 'pre-existing original');
-  const handle = await open(file + '.partial', 'wx', 0o600);
-  try {
-    state.partial = { identity: archiveDownload.partialIdentity(await handle.stat({ bigint: true })), slot };
-    await writeFile(f.stateFile, JSON.stringify({ ...state, download: state.info }));
-    await handle.writeFile(f.bytes);
-    await handle.sync();
-  } finally { await handle.close(); }
-  await link(file + '.partial', file);
-  if (!linked) await unlink(file + '.partial');
+  const { f, file } = await crashAfterPublication(randomUUID().replaceAll('-', ''), linked);
   const restart = f.create().driver;
   mocks.fetch.mockRejectedValue(Error('offline'));
   await restart.checkForUpdates();
@@ -707,21 +754,108 @@ it.each([true, false])('recovers ownership after exclusive publication (partial 
   expect(await readFile(f.archive, 'utf8')).toBe('pre-existing original');
 });
 
-it('preserves a replacement when the partial identity cannot be persisted and allows a retry', async () => {
+it.each(['truncated', 'unknown', 'oversized', 'invalid-signature', 'invalid-slot'] as const)(
+  'isolates damaged ownership metadata (%s) before recovering a verified pending ZIP offline', async mode => {
+    const { f } = await crashAfterPublication();
+    const record = path.join(f.cache, 'archive-ownership-v1.json');
+    const { download, partial } = JSON.parse(await readFile(f.stateFile, 'utf8'));
+    const slot = randomUUID().replaceAll('-', '');
+    const unrelated = path.join(path.dirname(f.archive), slot + '-' + f.update.url);
+    await writeFile(unrelated, f.bytes, { mode: 0o600 });
+    const stat = await lstat(unrelated);
+    const item = { ...download, slot, fileIdentity: [stat.dev, stat.ino, stat.birthtimeMs].join('/') };
+    const broken = structuredClone(item);
+    if (mode === 'invalid-signature') broken.files[0].voxcueSignature = Buffer.alloc(64).toString('base64');
+    if (mode === 'invalid-slot') broken.slot = '../';
+    const raw = JSON.stringify({ version: mode === 'unknown' ? 99 : 1, items: [item, broken] });
+    const damaged = mode === 'truncated' ? raw.slice(0, -1) : mode === 'oversized' ? raw.padEnd(256 * 1024 + 1) : raw;
+    await writeFile(record, damaged, { mode: 0o600 });
+    mocks.fetch.mockClear();
+    mocks.fetch.mockRejectedValue(Error('offline'));
+    const { driver, native } = f.create();
+    await driver.checkForUpdates();
+    expect(await driver.restoreDownloadedUpdate()).toBe(true);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(native.begin).not.toHaveBeenCalled();
+    const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
+    expect(state.completed.archiveIdentity).toBe(partial.identity);
+    expect(state.download).toBeUndefined();
+    expect(JSON.parse(await readFile(record, 'utf8')).items).toHaveLength(1);
+    const saved = (await readdir(f.cache)).filter(name => name.startsWith(path.basename(record) + '.') && name.endsWith('.recovery'));
+    expect(saved).toHaveLength(1);
+    expect(await readFile(path.join(f.cache, saved[0]), 'utf8')).toBe(damaged);
+    await driver.dispose();
+    mocks.version = '0.2.3';
+    await f.create().driver.checkForUpdates();
+    await expect(access(f.archive)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(unrelated)).toEqual(f.bytes);
+  },
+);
+
+it.each(['corrupt', 'replaced'] as const)(
+  'does not adopt or discard a %s pending ZIP while isolating a damaged receipt', async mode => {
+    const { f } = await crashAfterPublication();
+    const record = path.join(f.cache, 'archive-ownership-v1.json');
+    await writeFile(record, '{broken', { mode: 0o600 });
+    if (mode === 'replaced') await rename(f.archive, f.archive + '.saved');
+    const contents = mode === 'replaced' ? f.bytes : Buffer.alloc(f.bytes.length);
+    await writeFile(f.archive, contents, { mode: 0o600 });
+    const { driver, native } = f.create();
+    await driver.checkForUpdates();
+    expect(await driver.restoreDownloadedUpdate()).toBe(false);
+    expect(() => driver.quitAndInstall()).toThrow('No verified');
+    expect(native.begin).not.toHaveBeenCalled();
+    expect(await readFile(f.archive)).toEqual(contents);
+    expect(JSON.parse(await readFile(f.stateFile, 'utf8')).completed).toBeUndefined();
+    await expect(access(record)).rejects.toMatchObject({ code: 'ENOENT' });
+  },
+);
+
+it.each(['symlink', 'hardlink', 'permissions', 'read-failure', 'rename-failure'] as const)(
+  'leaves the recovery journal intact on %s during ownership recovery', async mode => {
+    const { f } = await crashAfterPublication();
+    const record = path.join(f.cache, 'archive-ownership-v1.json');
+    const original = await readFile(f.stateFile);
+    await writeFile(record, '{invalid', { mode: 0o600 });
+    if (mode === 'symlink') {
+      await rename(record, record + '.original');
+      await symlink(record + '.original', record);
+    } else if (mode === 'hardlink') await link(record, record + '.original');
+    else if (mode === 'permissions') await chmod(record, 0o644);
+    else if (mode === 'read-failure') {
+      const openFile = archiveDownload.openArchive;
+      vi.spyOn(archiveDownload, 'openArchive').mockImplementation(async file => {
+        if (file === record) throw Object.assign(Error('synthetic read failure'), { code: 'EIO' });
+        return openFile(file);
+      });
+    } else vi.mocked(rename).mockRejectedValueOnce(Object.assign(Error('synthetic rename failure'), { code: 'EBUSY' }));
+    const { driver, native } = f.create();
+    await expect(driver.checkForUpdates()).rejects.toThrow(mode.endsWith('failure') ? 'synthetic' : 'Unsafe');
+    expect(() => driver.quitAndInstall()).toThrow('No verified');
+    expect(native.begin).not.toHaveBeenCalled();
+    expect(await readFile(f.stateFile)).toEqual(original);
+    expect(await readFile(f.archive)).toEqual(f.bytes);
+    expect(await readFile(record, 'utf8')).toBe('{invalid');
+    expect((await readdir(f.cache)).some(name => name.endsWith('.recovery'))).toBe(false);
+  },
+);
+
+it.each(['empty', 'filled', 'replaced'])('retires only a newly claimed empty partial after failed registration (%s)', async (mode) => {
   const f = setup();
   await f.driver.checkForUpdates();
   mocks.fetch.mockClear();
   const partial = f.archive + '.partial';
   vi.spyOn(UpdateCache.prototype, 'recordPartial').mockImplementationOnce(async () => {
-    await rename(partial, partial + '.saved');
-    await writeFile(partial, 'keep replacement', { mode: 0o600 });
+    if (mode === 'replaced') await rename(partial, partial + '.saved');
+    if (mode !== 'empty') await writeFile(partial, 'keep replacement', { mode: 0o600 });
     throw Error('synthetic journal write failure');
   });
   await expect(f.driver.downloadUpdate()).rejects.toThrow('journal write failure');
   expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github')]);
   await f.driver.downloadUpdate();
   expect(await f.driver.restoreDownloadedUpdate()).toBe(true);
-  expect(await readFile(partial, 'utf8')).toBe('keep replacement');
+  if (mode === 'empty') await expect(access(partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  else expect(await readFile(partial, 'utf8')).toBe('keep replacement');
 });
 
 it('retries failed ownership recording in the same process without downloading twice', async () => {
@@ -738,6 +872,150 @@ it('retries failed ownership recording in the same process without downloading t
   expect(await f.driver.restoreDownloadedUpdate()).toBe(true);
   expect(mocks.fetch.mock.calls.filter(([url]) => url.endsWith('.zip'))).toHaveLength(1);
   expect(await readFile(f.archive, 'utf8')).toBe('preserve occupied destination');
+});
+
+it.each(['64th', '65th', 'bytes', 'same name'] as const)(
+  'keeps every authenticated ZIP traceable across a restart at the %s boundary',
+  async (boundary) => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    await first.driver.dispose();
+    const { info } = JSON.parse(await readFile(first.stateFile, 'utf8'));
+    const count = boundary === '64th' ? 63 : boundary === '65th' ? 64 : 2;
+    const paths: string[] = [];
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      const slot = i.toString(16).padStart(32, '0');
+      const file = path.join(path.dirname(first.archive), slot + '-' + first.update.url);
+      await writeFile(file, first.bytes, { mode: 0o600 });
+      const stat = await lstat(file);
+      items.push({ ...info, slot, fileIdentity: [stat.dev, stat.ino, stat.birthtimeMs].join('/') });
+      paths.push(file);
+    }
+    const record = path.join(first.cache, 'archive-ownership-v1.json');
+    const serialize = () => JSON.stringify({ version: 1, items });
+    if (boundary === 'bytes') items[0].padding = 'x'.repeat(256 * 1024 - Buffer.byteLength(serialize()) - 64);
+    await writeFile(record, serialize(), { mode: 0o600 });
+    const next = boundary === 'same name' ? first : setup(undefined, '0.2.3', first.pair);
+    const { driver } = first.create();
+    await driver.checkForUpdates(true);
+    await driver.downloadUpdate();
+    await driver.dispose();
+    paths.push(path.join(path.dirname(first.archive), next.update.url));
+    expect((await lstat(record)).size).toBeLessThanOrEqual(256 * 1024);
+    const reopened = first.create().driver;
+    mocks.fetch.mockRejectedValue(Error('offline'));
+    await reopened.checkForUpdates();
+    expect(await reopened.restoreDownloadedUpdate()).toBe(true);
+    await reopened.dispose();
+    const pages = (await readdir(first.cache)).filter(name => name.startsWith('archive-ownership-v1-'));
+    expect(pages).toHaveLength(boundary === '65th' || boundary === 'bytes' ? 1 : 0);
+    for (const page of pages) {
+      const ownership = new MacArchiveOwnership(first.cache, first.publicKey);
+      const slot = await ownership.slot(first.update.url, first.update.sha512);
+      expect(slot).toBe(items.at(-1).slot);
+      const file = path.join(first.cache, page);
+      const original = await readFile(file);
+      await writeFile(file, Buffer.concat([original, Buffer.from(' ')]));
+      expect(await ownership.slot(first.update.url, first.update.sha512)).toBeUndefined();
+      await ownership.collect('0.2.3', () => false, new AbortController().signal);
+      expect(await readFile(paths[0])).toEqual(first.bytes);
+      await writeFile(file, original);
+    }
+    mocks.version = '0.2.4';
+    await first.create().driver.checkForUpdates();
+    for (const file of paths) await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const page of pages) await expect(access(path.join(first.cache, page))).rejects.toMatchObject({ code: 'ENOENT' });
+  },
+);
+
+it('preserves registration on one failed unlink while retiring other ZIPs and retaining the baseline', async () => {
+  const first = setup();
+  const files = [];
+  for (const version of ['0.2.2', '0.2.3', '0.2.4']) {
+    const target = setup(undefined, version, first.pair);
+    const { driver } = first.create();
+    await driver.checkForUpdates(true);
+    await driver.downloadUpdate();
+    await driver.dispose();
+    files.push(path.join(path.dirname(first.archive), target.update.url));
+  }
+  mocks.version = '0.2.4';
+  const { driver } = first.create();
+  const record = path.join(first.cache, 'archive-ownership-v1.json');
+  const retained = async () => JSON.parse(await readFile(record, 'utf8')).items.map((item: { version: string }) => item.version);
+  vi.mocked(unlink).mockRejectedValueOnce(Object.assign(Error('busy'), { code: 'EBUSY' }));
+  await driver.checkForUpdates();
+  expect(await retained()).toEqual(['0.2.2', '0.2.4']);
+  expect(await readFile(files[0])).toEqual(first.bytes);
+  await expect(access(files[1])).rejects.toMatchObject({ code: 'ENOENT' });
+  await driver.checkForUpdates();
+  await expect(access(files[0])).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await retained()).toEqual(['0.2.4']);
+  expect(await readFile(files[2])).toEqual(first.bytes);
+});
+
+it.each(['unlink', 'ownership', 'completion'] as const)('leaves a retryable journal after %s fails after publication', async (step) => {
+  const f = setup();
+  await f.driver.checkForUpdates();
+  const ready = vi.fn();
+  f.driver.on('update-downloaded', ready);
+  const failure = Error('interrupted publication');
+  if (step === 'unlink') vi.mocked(unlink).mockRejectedValueOnce(failure);
+  else if (step === 'ownership') vi.spyOn(MacArchiveOwnership.prototype, 'record').mockRejectedValueOnce(failure);
+  else vi.spyOn(UpdateCache.prototype, 'completeDownload').mockRejectedValueOnce(failure);
+  await expect(f.driver.downloadUpdate()).rejects.toThrow(failure.message);
+  expect(ready).not.toHaveBeenCalled();
+  expect(() => f.driver.quitAndInstall()).toThrow('No verified');
+  const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
+  expect(state.partial.identity).toBe(archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true })));
+  expect(state.completed).toBeUndefined();
+  await f.driver.dispose();
+  mocks.fetch.mockClear();
+  mocks.fetch.mockRejectedValue(Error('offline'));
+  const { driver } = f.create();
+  await driver.checkForUpdates();
+  expect(await driver.restoreDownloadedUpdate()).toBe(true);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(JSON.parse(await readFile(path.join(f.cache, 'archive-ownership-v1.json'), 'utf8')).items).toHaveLength(1);
+});
+
+it('does not adopt a matching replacement after a crash before recording an unslotted ZIP', async () => {
+  const f = setup();
+  await f.driver.checkForUpdates();
+  vi.spyOn(MacArchiveOwnership.prototype, 'record').mockRejectedValueOnce(Error('interrupted'));
+  await expect(f.driver.downloadUpdate()).rejects.toThrow('interrupted');
+  await f.driver.dispose();
+  await rename(f.archive, f.archive + '.saved');
+  await writeFile(f.archive, f.bytes, { mode: 0o600 });
+  const { driver } = f.create();
+  await driver.checkForUpdates();
+  expect(await driver.restoreDownloadedUpdate()).toBe(false);
+  await driver.downloadUpdate();
+  expect(JSON.parse(await readFile(f.stateFile, 'utf8')).completed.archiveSlot).toMatch(/^[a-f0-9]{32}$/);
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+});
+
+it.each(['receipt', 'replacement', 'permission'] as const)('blocks %s changes before installation and offline restore', async (mode) => {
+  const f = setup();
+  await f.driver.checkForUpdates();
+  await f.driver.downloadUpdate();
+  if (mode === 'receipt') await unlink(path.join(f.cache, 'archive-ownership-v1.json'));
+  if (mode === 'replacement') {
+    await rename(f.archive, f.archive + '.saved');
+    await writeFile(f.archive, f.bytes, { mode: 0o600 });
+  }
+  if (mode === 'permission') await chmod(f.archive, 0o644);
+  await expect(f.driver.quitAndInstall()).rejects.toThrow('ownership');
+  expect(f.native.begin).not.toHaveBeenCalled();
+  await f.driver.dispose();
+  const { driver } = f.create();
+  await driver.checkForUpdates();
+  expect(await driver.restoreDownloadedUpdate()).toBe(false);
+  await driver.downloadUpdate();
+  expect(await driver.restoreDownloadedUpdate()).toBe(true);
+  expect(JSON.parse(await readFile(f.stateFile, 'utf8')).completed.archiveSlot).toMatch(/^[a-f0-9]{32}$/);
+  expect(await readFile(f.archive)).toEqual(f.bytes);
 });
 
 it('bounds tiny-chunk progress notifications while publishing the first bytes and 100 percent', async () => {

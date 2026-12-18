@@ -1,6 +1,6 @@
 import { BrowserWindow, app, dialog, protocol } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rmdir } from 'node:fs/promises';
+import { mkdir, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { handleDesktop, isMainDocumentNavigation } from './handle';
 import { recordingRecordId } from '../contracts/recordings';
@@ -182,8 +182,14 @@ export function registerRecordings(d: {
           filters: [{ name: 'WAV', extensions: ['wav'] }],
         }), controller.signal);
         check();
-        if (!result.canceled && result.filePath)
-          await exportRecording(selected[0], result.filePath, controller.signal, check, { userData: app.getPath('userData') });
+        if (!result.canceled && result.filePath) {
+          // Resolve the chosen parent once, never the destination file. Publication
+          // and rollback must keep checking the same physical path.
+          const parent = await realpath(path.dirname(result.filePath));
+          check();
+          await exportRecording(selected[0], path.join(parent, path.basename(result.filePath)),
+            controller.signal, check, { userData: app.getPath('userData') });
+        }
       } else {
         const result = await abortable(dialog.showOpenDialog(win, {
           title: d.text('导出录音'),
@@ -192,7 +198,10 @@ export function registerRecordings(d: {
         check();
         controller.signal.throwIfAborted();
         if (result.canceled || !result.filePaths[0]) return [];
-        const directory = await createExportDirectory(result.filePaths[0], name);
+        const parent = await realpath(result.filePaths[0]);
+        controller.signal.throwIfAborted();
+        check();
+        const directory = await createExportDirectory(parent, name);
         const outputs: (() => Promise<void>)[] = [];
         try {
           for (const clip of selected) {

@@ -97,6 +97,26 @@ describe('API key providers', () => {
     await expect(pending).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta' }));
   });
+  it.each(['invalid item', 'invalid list', 'commentary', 'buffered'])('honours a filtered Responses decision before parsing %s', async mode => {
+    const response = {
+      object: 'response', id: 'response-id', status: 'incomplete', incomplete_details: { reason: 'content_filter' },
+      output: mode === 'invalid item' ? [null] : mode === 'commentary'
+        ? [{ type: 'message', id: 'm', phase: 'commentary', content: [{ type: 'output_text', text: 'withheld' }] }]
+        : {},
+      usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+    };
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-5' }] }))
+      .mockResolvedValueOnce(mode === 'buffered' ? Response.json(response) : sse([
+        { type: 'response.output_text.delta', delta: 'partial' },
+        { type: 'response.incomplete', response },
+      ]));
+    const { service, usage } = fixture('openai', http);
+    const emit = vi.fn();
+    await expect(service.stream(request('gpt-5'), emit, new AbortController().signal)).rejects
+      .toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(JSON.stringify(emit.mock.calls)).not.toContain('withheld');
+    expect(usage.add).toHaveBeenCalledOnce();
+  });
   it.each(['content_filter', 'max_output_tokens'])('honours the Responses incomplete reason %s after streaming text', async reason => {
     const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-5' }] }))
       .mockResolvedValueOnce(sse([
@@ -144,6 +164,20 @@ describe('API key providers', () => {
       await expect(pending).rejects.toThrow('JSON 不完整');
       expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' }));
     }
+  });
+  it.each(['stop', 'content_filter'])('keeps valid usage when a later %s trailer has incomplete counts', async reason => {
+    const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] }))
+      .mockResolvedValueOnce(sse([
+        { ...chunk({ content: 'answer' }, reason), usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } },
+        { id: 'response-id', choices: [], usage: { total_tokens: 5 } },
+      ]));
+    const { service, usage } = fixture('deepseek', http);
+    const pending = service.stream(request('sample'), vi.fn(), new AbortController().signal);
+    if (reason === 'stop') await expect(pending).resolves.toMatchObject({ answerText: 'answer' });
+    else await expect(pending).rejects.toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
+    expect(usage.add).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'response-id', {
+      inputTokens: 3, outputTokens: 2, totalTokens: 5,
+    });
   });
   it('keeps a normal answer containing refusal text when the provider reports a normal stop', async () => {
     const http = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ data: [deepModel] }))

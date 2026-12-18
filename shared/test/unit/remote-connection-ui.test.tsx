@@ -76,6 +76,16 @@ it('uses the existing two step confirmation control for disconnecting', () => {
   expect(html).not.toContain('删除');
 });
 
+it('localizes the browser fallback in the disconnect label without translating custom device names', () => {
+  useGeneralSettings.setState({ language: 'en' });
+  const label = (clientName: string) => {
+    useRemoteConnection.setState({ state: state({ status: 'connected', clientName }) });
+    return renderToStaticMarkup(<RemoteConnectionSettings />);
+  };
+  expect(label('设备浏览器')).toContain('aria-label="Disconnect: Web browser"');
+  expect(label('保存')).toContain('aria-label="Disconnect: 保存"');
+});
+
 it('offers listener shutdown in settings, during pairing and approval, and throughout reconnect', () => {
   const settings = () => renderToStaticMarkup(<RemoteConnectionSettings />);
   const dialogs = () => renderToStaticMarkup(<RemoteConnectionDialogs />);

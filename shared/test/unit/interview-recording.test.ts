@@ -15,6 +15,7 @@ import { openRecordingStage } from '../../electron/backend/recordingTransferStag
 import { holdOperationLease } from '../../electron/backend/operationLease';
 
 let root: string;
+let selectedRoot: string;
 let library: RecordingLibrary;
 const id = randomUUID();
 const start = 1800000000000;
@@ -93,7 +94,9 @@ it('保留损坏片段的次序和身份，完好录音仍能播放，迁移拒�
   await expect(library.list('first', id)).rejects.toThrow();
 });
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), 'voxcue-recording-test-'));
+  // A macOS picker can return /var/... while the export journal uses /private/var/...
+  selectedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'voxcue-recording-test-'));
+  root = await fs.realpath(selectedRoot);
   library = new RecordingLibrary(path.join(root, 'recordings'));
 });
 it('已封存录音完整写入后才替换目标，读取中断保留原导出文件', async () => {
@@ -111,6 +114,20 @@ it('已封存录音完整写入后才替换目标，读取中断保留原导出�
   expect(await fs.readFile(destination)).toEqual(bytes);
   expect((await fs.readdir(root)).sort()).toEqual(['export.wav', 'recordings']);
 });
+it.each(['create', 'replace', 'edit', 'remove'])('单段导出过程中目标发生 %s 时保留外部变更', async action => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const file = path.join(root, 'export.wav');
+  if (action !== 'create') await fs.writeFile(file, 'original');
+  await expect(exportRecording(clip, file, undefined, () => {
+    if (action === 'replace' || action === 'remove') renameSync(file, file + '.previous');
+    if (action !== 'remove') writeFileSync(file, 'new version');
+  }, { userData: root })).rejects.toThrow();
+  if (action === 'remove') expect(existsSync(file)).toBe(false);
+  else expect(await fs.readFile(file, 'utf8')).toBe('new version');
+  expect(await fs.readdir(path.join(root, 'pending-account-exports'))).toEqual([]);
+});
 it('多段导出发布时目标被占用，保留外部文件', async () => {
   const writer = new InterviewRecording(library.prepare('owner', id, false), start);
   await writer.close(start + 100);
@@ -120,6 +137,33 @@ it('多段导出发布时目标被占用，保留外部文件', async () => {
   await expect(exportRecording(clip, file, undefined, undefined, { userData: root, exclusive: true }))
     .rejects.toMatchObject({ code: 'EEXIST' });
   expect(await fs.readFile(file, 'utf8')).toBe('occupied');
+});
+it('多段导出遇到一次临时文件占用后仍可回滚已发布录音', async () => {
+  const writer = new InterviewRecording(library.prepare('owner', id, false), start);
+  await writer.close(start + 100);
+  const [clip] = await library.list('owner', id);
+  const file = path.join(root, 'recording.wav');
+  let busy = true;
+  vi.resetModules();
+  vi.doMock('node:fs/promises', async () => ({
+    ...await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'),
+    unlink: async (name: string) => {
+      if (busy && path.basename(name).startsWith('.voxcue-export-')) {
+        busy = false;
+        throw Object.assign(Error('busy'), { code: 'EPERM' });
+      }
+      return fs.unlink(name);
+    },
+  }));
+  try {
+    const { exportRecording } = await import('../../electron/backend/interview/recordings');
+    const rollback = await exportRecording(clip, file, undefined, undefined, { userData: root, exclusive: true });
+    expect(busy).toBe(false);
+    expect(await fs.readFile(file)).toEqual(await fs.readFile(clip.file));
+    await rollback!();
+    expect(existsSync(file)).toBe(false);
+    expect(await fs.readdir(path.join(root, 'pending-account-exports'))).toEqual([]);
+  } finally { vi.doUnmock('node:fs/promises'); vi.resetModules(); }
 });
 it('不支持硬链接的导出卷仍可独占发布新录音，不覆盖既有文件', async () => {
   const writer = new InterviewRecording(library.prepare('owner', id, false), start);
@@ -249,7 +293,7 @@ it('多段导出中断回滚已发布的原件，保留被其他程序替换的�
   vi.doMock('electron', () => ({
     ipcMain: { handle: handlers.set.bind(handlers) },
     app: { getPath: () => root }, BrowserWindow: { fromWebContents: () => ({}) },
-    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [selectedRoot] }) },
   }));
   try {
     const { registerRecordings } = await import('../../electron/ipc/recordings');
@@ -310,7 +354,7 @@ it('主文档切换使旧的保存对话框失效，后续导出仍可用且不�
   const writer = new InterviewRecording(library.prepare('owner', id, false), start);
   await writer.close(start + 100);
   const [clip] = await library.list('owner', id);
-  const filePath = path.join(root, 'selected.wav');
+  const filePath = path.join(selectedRoot, 'selected.wav');
   await fs.writeFile(filePath, 'original');
   const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
   const event = { sender, senderFrame: sender.mainFrame };

@@ -98,6 +98,30 @@ it('uses browser language, handles expired pairing clearly, and persists only di
   expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith('voxcue.mobile.preferences.v1', JSON.stringify(preferences));
 });
 
+it('explains local and desktop draft failures in English', () => {
+  expect(mobileError('draft-busy', '请先完成当前输入。', 'en')).toContain('Finish typing');
+  expect(mobileError('command-failed', 'draft-busy', 'en')).toContain('computer');
+  expect(mobileError('draft-changed', '电脑输入已变化，请确认当前内容后重新发送。', 'en')).toContain('changed');
+  expect(mobileError('command-failed', 'draft-too-long', 'en')).toContain('6,000');
+  expect(mobileError('draft-too-long', '输入不能超过 6000 字符。', 'en')).toContain('6,000');
+  expect(mobileError('command-failed', 'draft-busy', 'zh')).toContain('电脑');
+});
+
+it('localizes interview failures while keeping questions and unknown diagnostics separate', () => {
+  vi.stubGlobal('navigator', { language: 'en' });
+  const html = setup({
+    status: 'ready', connected: true,
+    snapshot: snapshot({ answers: [{
+      id: 'a', question: '保存', content: '', status: 'failed', error: '模型服务拒绝了这次请求。',
+    }] }),
+  }).html();
+  expect(html).toContain('The provider declined this request.');
+  expect(html).toContain('保存');
+  expect(mobileError(null, '已达到 Kimi 账户的每日 token上限（123 token），请明天再试。限额随累计充值等级提高。', 'en'))
+    .toContain('123 tokens');
+  expect(mobileError(null, 'unknown provider message', 'en')).toBe('The action failed. Please try again.');
+});
+
 it('shows paused, ended, waiting and shortened history states explicitly', () => {
   const paused = setup({ status: 'ready', connected: true, snapshot: snapshot({ status: 'paused' }) }).html();
   expect(paused).toContain('电脑已暂停转录');

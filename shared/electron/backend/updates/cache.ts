@@ -335,6 +335,14 @@ export class UpdateCache {
   ownedInstallers(): readonly OwnedInstaller[] {
     return this.state.ownedInstallers ?? [];
   }
+  async rememberLegacyInstaller(info: PlatformUpdateInfo, identity: string) {
+    const item = { info: this.validate(info, this.target), identity };
+    if (this.target !== 'windows-x64' || !validIdentity(item) || !('voxcueSignature' in item.info))
+      throw Error('Invalid legacy Windows installer receipt');
+    // Keep the proof on the next check write even if this first save fails.
+    this.state.ownedInstallers = [...this.ownedInstallers(), item];
+    await this.save();
+  }
   async collectArchived(signal: AbortSignal, collect: (items: OwnedInstaller[]) => Promise<Set<string>>) {
     if (this.fault || this.target !== 'windows-x64') return;
     const directory = await lstat(this.directory).catch(() => undefined);

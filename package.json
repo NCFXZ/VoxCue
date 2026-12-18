@@ -1,6 +1,6 @@
 {
   "name": "voxcue-workspace",
-  "version": "1.5.7",
+  "version": "1.5.8",
   "private": true,
   "description": "Command dispatcher; dependencies are installed separately inside windows/ and macos/.",
   "packageManager": "pnpm@12.25.1",

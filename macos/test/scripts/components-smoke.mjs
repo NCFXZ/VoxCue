@@ -12,7 +12,7 @@ import {
 } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { stageModelFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
 import { verifyCachedComponent } from '../../../shared/test/scripts/verify-model-cache.mjs';
-import { checkComponentReadiness, checkComponentRemoval } from './component-readiness-smoke.mjs';
+import { checkComponentReadiness, checkComponentRemoval, componentTempDirectory } from './component-readiness-smoke.mjs';
 import { waitForAsync } from '../../../shared/test/scripts/wait-for-async.mjs';
 import { readFile, mkdir, lstat, rename, access } from 'node:fs/promises';
 import path from 'node:path';
@@ -80,7 +80,8 @@ console.log(
 );
 const profile = path.join(testRoot, 'VoxCue');
 let activeBundle = bundle;
-for (const directory of ['profile', 'tmp', 'home'])
+const componentTemp = componentTempDirectory();
+for (const directory of ['profile', 'home'])
   await mkdir(path.join(testRoot, directory), { recursive: true });
 const launch = () =>
   launchGuestAsar(activeBundle, {
@@ -91,7 +92,7 @@ const launch = () =>
       CFFIXED_USER_HOME: path.join(testRoot, 'home'),
       XDG_CACHE_HOME: path.join(testRoot, 'cache'),
       XDG_STATE_HOME: path.join(testRoot, 'state'),
-      TMPDIR: path.join(testRoot, 'tmp'),
+      TMPDIR: componentTemp,
     },
   });
 const cacheSource = process.env.VOXCUE_TEST_COMPONENT_CACHE;

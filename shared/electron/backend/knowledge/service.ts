@@ -311,6 +311,21 @@ export class KnowledgeService implements KnowledgePort {
       await table.restore();
     }
   }
+  private resetWriter() {
+    this.table?.close();
+    this.connection?.close();
+    this.table = this.connection = this.initialized = undefined;
+  }
+  private async reserveStage(stage: IndexStage) {
+    try {
+      return await reserveBatch(this.directory, stage.baseId, [...stage.members], this.catalog, this.connection!);
+    } catch (error) {
+      // Directory sync may fail after the journal rename. Let the next operation
+      // authenticate and recover the on-disk reservation before reusing this writer.
+      this.resetWriter();
+      throw error;
+    }
+  }
   private async discardStage(stage = this.stage) {
     if (!stage) return;
     stage.revoked = true;
@@ -328,9 +343,7 @@ export class KnowledgeService implements KnowledgePort {
       if (stage.reservation) await clearBatchMarker(this.directory);
     } catch (error) {
       // Retry from the durable reservation, never from a closed table handle.
-      this.table?.close();
-      this.connection?.close();
-      this.table = this.connection = this.initialized = undefined;
+      this.resetWriter();
       throw error;
     }
   }
@@ -343,7 +356,7 @@ export class KnowledgeService implements KnowledgePort {
         throw new KnowledgeError('invalid_request', '无效的知识库导入批次。');
       await this.discardStage();
       const stage = indexStage(id, baseId, documentIds);
-      stage.reservation = await reserveBatch(this.directory, baseId, documentIds, this.catalog, this.connection!);
+      stage.reservation = await this.reserveStage(stage);
       this.stage = stage;
     });
   }
@@ -541,7 +554,7 @@ export class KnowledgeService implements KnowledgePort {
     }
     signal.throwIfAborted();
     if (!input.batchId) publish('indexing', 0, rows.length);
-    stage.reservation ??= await reserveBatch(this.directory, input.baseId, [input.documentId], this.catalog, this.connection!);
+    stage.reservation ??= await this.reserveStage(stage);
     const revision = reservedRevision(stage.reservation, input.documentId);
     const handle = await open(path.join(this.directory, 'revisions', revision), 'wx');
     stage.revisions.add(revision);

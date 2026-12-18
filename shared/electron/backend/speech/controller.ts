@@ -73,6 +73,7 @@ export class SpeechController {
   private recordingStop?: { at: number; drained(): void };
   private inputResumeClock = new Map<AudioSource, number>();
   private worker?: Worker;
+  private workerMetered = false;
   private failedWorker?: Worker;
   private unflushedTail = false;
   private ready?: Promise<void>;
@@ -292,6 +293,8 @@ export class SpeechController {
       };
       if (measurementId) this.emit({ type: 'recognition-meter', phase: 'starting', id: measurementId, audioMs: 0 });
       this.state('running');
+      // A cancelled or replaced recognizer can still have a final usage report in flight.
+      if (server?.usage) this.workerMetered = true;
       this.worker!.postMessage({
         op: 'stage-recognizer',
         id,
@@ -538,6 +541,7 @@ export class SpeechController {
     const worker = new Worker(path.join(__dirname, 'worker.js'));
     let acknowledgedAudioMs = 0;
     this.worker = worker;
+    this.workerMetered = !!this.server?.usage;
     this.failedWorker = undefined;
     this.ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
@@ -642,7 +646,7 @@ export class SpeechController {
             });
           }
         }
-        const completed = m.flushed ?? m.prepared ?? m.closed ?? m.inputSet;
+        const completed = m.flushed ?? m.prepared ?? m.inputSet;
         if (completed) {
           this.flushers.get(completed)?.resolve();
           this.flushers.delete(completed);
@@ -1064,10 +1068,6 @@ export class SpeechController {
       this.captures.clear();
       this.recentGaps.clear();
       if (dspFailed || stopped.some((result) => result.status === 'rejected')) {
-        const worker = this.worker;
-        this.worker = undefined;
-        this.ready = undefined;
-        this.clearAudioQueue();
         // An attributed native diagnostic is available only for the endpoint
         // that actually blocked recovery. Generic stop failures stay service errors.
         const diagnosed = stopIntent === 'recover' ? captures.find(([, capture], index) => {
@@ -1079,11 +1079,7 @@ export class SpeechController {
           (dspFailed ? echoFailure : '音频采集未能正常停止，请重新开始。');
         // Status queries waiting on native close must see its final diagnostic even on slow disks.
         this.state('error', message, diagnosed?.[0] ?? 'service');
-        try {
-          await worker?.terminate();
-        } finally {
-          await recordingDrain;
-        }
+        await Promise.allSettled([this.retireWorker('capture-failure'), recordingDrain]);
         throw Error(message);
       }
       try {
@@ -1321,35 +1317,42 @@ export class SpeechController {
       await this.retireWorker();
     }
   }
-  private async retireWorker() {
+  private async retireWorker(reason?: 'capture-failure') {
     clearTimeout(this.idleModelTimer);
     this.reloadAfterStop = false;
     this.drainingQwenQueue = false;
     const worker = this.worker;
-    if (!worker) return;
-    {
-      const id = ++this.sequence;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 5000);
-        this.flushers.set(id, {
-          resolve: () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          reject: () => {
-            clearTimeout(timer);
-            resolve();
-          },
-        });
-        worker.postMessage({ op: 'close', id });
-      });
-      this.flushers.delete(id);
-    }
+    // Detach before closing. Only accounting events may outlive capture.
     this.worker = undefined;
     this.ready = undefined;
     this.clearAudioQueue();
     this.chunkMs = undefined;
     this.alignmentDevice = undefined;
+    if (!worker) return;
+    // After capture loss skip transcript flushing, but allow the 500 ms socket
+    // cancellation barrier to settle on a responsive metered recognizer.
+    const failed = reason === 'capture-failure';
+    if (!failed || (this.workerMetered && worker !== this.failedWorker)) {
+      const id = ++this.sequence;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          worker.off('message', receive);
+          worker.off('error', done);
+          worker.off('exit', done);
+          resolve();
+        };
+        const receive = (m: { closed?: number; error?: string }) => {
+          if (m.closed === id || (!failed && m.error)) done();
+        };
+        const timer = setTimeout(done, failed ? 1000 : 5000);
+        worker.on('message', receive);
+        worker.once('error', done);
+        worker.once('exit', done);
+        try { worker.postMessage({ op: 'close', id }); }
+        catch { done(); }
+      });
+    }
     await worker.terminate();
   }
 }

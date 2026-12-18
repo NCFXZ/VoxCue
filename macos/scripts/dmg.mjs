@@ -95,7 +95,9 @@ export async function createMacDmg(app, target, stage, version) {
   await withMountedDmg(writable, mount, () => {
     dmgLayout(tools, 'write', mount);
   });
-  run('/usr/bin/hdiutil', ['convert', writable, '-format', 'UDZO', '-o', target]);
+  // LZMA is supported below the app's macOS 14.2 minimum. The Sparkle ZIP
+  // retains its original compression so existing delta plans can reuse bytes.
+  run('/usr/bin/hdiutil', ['convert', writable, '-format', 'ULMO', '-o', target], { timeout: 600000 });
   run('/usr/bin/hdiutil', ['verify', target]);
   return { tools, layout: JSON.parse(await readFile(tools.layout, 'utf8')) };
 }

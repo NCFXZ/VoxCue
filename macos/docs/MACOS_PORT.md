@@ -56,6 +56,10 @@ Mac build包括Core Audio助手、屏幕权限绑定、固定Qwen运行时、共
 
 ## 原生音频
 
+1.5.7 的 Mac 采集适配器继续负责设备和音频帧，回声消除由[共享实现](../../shared/electron/backend/speech/echoCancellation.ts)处理。远程识别由主进程持有服务地址和凭据，通过初始化时传入的专用端口收发。Silero ONNX 和许可证在本机目录缺失时可复用[按摘要校验的公共缓存](../../shared/scripts/public-model-cache.mjs)，`npm_config_offline=true` 时缺件直接报错。
+
+在已解锁的本机控制台，从 `macos/` 串行运行 `node test/scripts/account-network-smoke.mjs`、`node test/scripts/audio-restart-smoke.mjs` 及 `node test/scripts/echo-cancellation-smoke.mjs --runtime-bundle`。脚本使用临时配置、回环服务、合成音频或固定公开样本。真实设备采集和正式包验证另行执行。
+
 屏幕捕获权限独立于音频检查：开场只读显示屏幕权限，未获授权仍可开始纯语音面试；截图发送前仍实时检查。设置 → 面试设置 → 允许捕获屏幕可点击申请、打开系统设置或重新检查，返回焦点自动刷新。状态来自系统而非本地保存的开关；未生效时正常退出再打开，不能自动改 TCC 或替用户开启权限。
 
 macos/native/ScreenPermission.mm 为 Node-API 8 绑定，在 Electron 自身身份下使用 [CGPreflightScreenCaptureAccess](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) 查询、[CGRequestScreenCaptureAccess](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29) 申请，不读取图像或录屏。申请仅由用户点击触发，异步执行；已拒绝/未生效时可打开固定隐私页面。Mac build 包含 build:permissions，头文件复用本机 Node.pkg 并缓存在 macos/.cache/node-api-headers；绑定在 native/bin，SDK/厂商依赖不修改。开发宿主/启动器带 NSScreenCaptureUsageDescription，更新宿主时保留旧副本供仍运行的应用，不强行退出用户窗口。

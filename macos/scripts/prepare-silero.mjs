@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { sileroLicense, sileroModel, validSileroAsset } from '../../shared/scripts/silero-assets.mjs';
+import { cachedPublicFile } from '../../shared/scripts/public-model-cache.mjs';
 
 const native = path.resolve(import.meta.dirname, '../native/bin');
 const speech = path.resolve(import.meta.dirname, '../../shared/local-models/speech');
@@ -43,7 +44,16 @@ export async function prepareSilero(modelDirectory = native, licenses = modelDir
       if (cache && cache !== directory) bytes = await verifiedCopy(cache, asset);
       if (bytes) break;
     }
-    pending.push({ asset, directory, bytes: bytes ?? await download(asset) });
+    if (!bytes) {
+      const populate = process.env.npm_config_offline === 'true' ? undefined : async temporary => {
+        await writeFile(temporary, await download(asset), { flag: 'wx' });
+      };
+      const file = await cachedPublicFile(asset.sha256, populate, { recoverCorrupt: true });
+      if (!file) throw Error(`Missing verified ${asset.name} in offline mode`);
+      bytes = await readFile(file);
+      if (!validSileroAsset(asset, bytes)) throw Error('Public model cache SHA-256 mismatch');
+    }
+    pending.push({ asset, directory, bytes });
   }
   for (const { asset, directory, bytes } of pending) {
     await mkdir(directory, { recursive: true });

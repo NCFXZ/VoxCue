@@ -1042,6 +1042,49 @@ describe('Windows stock pending cache ownership', () => {
     else expect(await result).toEqual(mode === 'changed' ? Buffer.alloc(payload.length) : payload);
     await f.driver.dispose?.();
   });
+  it.each(['released', 'replaced', 'bad-signature'] as const)(
+    'rechecks a busy legacy installer after the signed offer and Builder metadata change (%s)', async mode => {
+      const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+      const pinned = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64');
+      const signFile = (version: string, url: string) => {
+        const file = { ...metadata.files[0], url };
+        return { ...file, voxcueSignature: sign(null, windowsUpdatePayload({ ...file, version }), privateKey).toString('base64') };
+      };
+      const validate = (value: unknown, target: releaseModule.ReleaseTarget) =>
+        validateSignedWindowsUpdate(value, target, pinned);
+      const legacy = { ...info, voxcueSignature: signFile(info.version, name).voxcueSignature };
+      await new UpdateCache(cacheDirectory(), 'windows-x64', validate).latest(false, async () => legacy);
+      const version = '1.0.2', next = name.replace('1.0.1', version);
+      const remote = JSON.stringify(release).replaceAll('1.0.1', version);
+      const fresh = setup(async input => new Response(new URL(String(input)).hostname === 'api.github.com'
+        ? remote : JSON.stringify({ version, files: [signFile(version, next)] })), {
+        validate, mapInfo: (candidate, manifest) => signedWindowsUpdate(manifest, candidate, pinned),
+      });
+      fresh.updater.currentVersion = { version: info.version };
+      await writeComplete(fresh.updater);
+      const pending = fresh.updater.helper.cacheDirForPendingUpdate;
+      const file = path.join(pending, name);
+      vi.mocked(unlink).mockRejectedValueOnce(Object.assign(Error('busy'), { code: 'EBUSY' }));
+      await fresh.driver.checkForUpdates(true);
+      await fresh.driver.dispose?.();
+      expect((await state()).info.version).toBe(version);
+      expect(await readFile(file)).toEqual(payload);
+      await writeFile(path.join(pending, 'update-info.json'), JSON.stringify({ fileName: next, sha512: digest }));
+      if (mode === 'replaced') {
+        await rename(file, file + '.original');
+        await writeFile(file, payload);
+      }
+      const retry = setup(undefined, { validate });
+      retry.updater.currentVersion = { version: info.version };
+      if (mode === 'bad-signature') retry.updater.signature = 'rejected';
+      await retry.driver.checkForUpdates();
+      if (mode === 'released') await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect(await readFile(file)).toEqual(payload);
+      if (mode !== 'replaced') expect(retry.updater.verified).toHaveBeenCalledWith(file);
+      expect((await state()).ownedInstallers).toHaveLength(mode === 'bad-signature' ? 1 : 0);
+      await retry.driver.dispose?.();
+    },
+  );
   it('remembers a published installer after a crash before stock metadata was written', async () => {
     const first = setup();
     await first.driver.checkForUpdates();

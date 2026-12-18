@@ -238,12 +238,20 @@ export function configurePlatformUpdates(
       if (compareVersions(item.info.version, updater.currentVersion.version) > 0) continue;
       const file = path.join(pending, stockName(item.info.selectedRelease.binary.name, item.slot));
       if (file === native.installerPath) continue;
+      let recorded = item.info !== legacy;
       try {
         const before = await lstat(file, { bigint: true });
         if (partialIdentity(before) === item.identity) {
           if (before.nlink !== 1n) continue;
-          const verified = await verifyInstallerFile(file, item.info, lifetime.signal, item.info === legacy);
+          const stock = !item.slot && 'voxcueSignature' in item.info;
+          const verified = await verifyInstallerFile(file, item.info, lifetime.signal, stock);
           if (verified) {
+            // The next remote offer can replace both legacy proofs while unlink is busy.
+            if (!recorded) {
+              if (!cache || verified.fileId !== item.identity) continue;
+              await cache.rememberLegacyInstaller(item.info, item.identity);
+              recorded = true;
+            }
             const after = await lstat(file, { bigint: true });
             lifetime.signal.throwIfAborted();
             if (file === native.installerPath || after.nlink !== 1n) continue;
@@ -251,9 +259,9 @@ export function configurePlatformUpdates(
                 installerIdentity(file, item.info, after) === verified.identity) await unlink(file);
           }
         }
-        if (item.info !== legacy) retired.add(item.identity);
+        if (recorded) retired.add(item.identity);
       } catch (error) {
-        if (item.info !== legacy && absent(error)) retired.add(item.identity);
+        if (recorded && absent(error)) retired.add(item.identity);
         // Keep the record on sharing violations or I/O failure for the next check.
       }
     }

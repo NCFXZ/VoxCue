@@ -246,11 +246,11 @@ export class CloudAccountClient {
     signal.throwIfAborted();
     let identity: CloudUser | null;
     try {
-      const caps = await isolated.request('/v1/capabilities', 'GET', undefined, undefined, signal);
+      const caps = await isolated.request('/v1/capabilities', 'GET', undefined, { signal });
       if (caps.apiVersion !== 'v1') throw new Failure('账号服务响应无效。');
       if (caps.profilePasswordVerification === 'password-only-v1') {
         const result = await isolated.request('/v1/auth/verify-password', 'POST',
-          { email: source.email, password }, undefined, signal);
+          { email: source.email, password }, { signal });
         identity = user(result.user);
       } else if (caps.profilePasswordVerification === undefined) {
         // Older servers only authenticate the password through an isolated, short-lived login.
@@ -355,8 +355,7 @@ export class CloudAccountClient {
     route: string,
     method = 'GET',
     body?: unknown,
-    token?: string,
-    signal?: AbortSignal,
+    { token, signal, onAccepted }: { token?: string; signal?: AbortSignal; onAccepted?: () => void } = {},
   ) {
     const timeout = AbortSignal.timeout(12_000);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -370,6 +369,7 @@ export class CloudAccountClient {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    if (response.ok) onAccepted?.();
     if (deadline.aborted) void response.body?.cancel().catch(() => {});
     deadline.throwIfAborted();
     // Login and deletion need the rejection code before retiring credentials.
@@ -432,13 +432,13 @@ export class CloudAccountClient {
     if (expectedUser && next.user.id !== expectedUser)
       throw new Failure('账号已变化，请重新操作。', 401);
     if (this.options.blockedErasureOwner?.(next.user.id)) {
-      await this.request('/v1/auth/logout', 'POST', {}, next.accessToken).catch(() => {});
+      await this.request('/v1/auth/logout', 'POST', {}, { token: next.accessToken }).catch(() => {});
       throw new Failure('该账号的本机删除记录尚未处理完成，请检查资料后重启重试。');
     }
     try {
       await this.options.vault.write({ origin: this.options.origin!, credentials: next });
     } catch (error) {
-      await this.request('/v1/auth/logout', 'POST', {}, next.accessToken).catch(() => {});
+      await this.request('/v1/auth/logout', 'POST', {}, { token: next.accessToken }).catch(() => {});
       const problem = credentialProblemCode(error);
       if (problem) throw new LocalCredentialFailure(problem);
       throw new Failure('系统无法安全保存登录状态，请稍后重试。');
@@ -468,31 +468,26 @@ export class CloudAccountClient {
     signal?.throwIfAborted();
     if (!this.current) throw new Failure('请先登录 VoxCue 账号。', 401);
     if (this.current.expiresAt <= Date.now() + 30_000) {
-      const userId = this.current.user.id;
+      const { user, refreshToken } = this.current;
+      let consumed = false;
       try {
-        // Rotation consumes the old token. Finish the bounded request and persist
-        // its replacement under the account lock even if its caller retires.
-        await this.save(
-          await this.request(
-            '/v1/auth/refresh',
-            'POST',
-            {
-              refreshToken: this.current.refreshToken,
-            },
-          ),
-          userId,
-        );
-        signal?.throwIfAborted();
+        // HTTP success consumes the old token before we can read the new one.
+        // Finish the rotation under the account lock even if its caller retires.
+        const rotated = await this.request('/v1/auth/refresh', 'POST', { refreshToken }, {
+          onAccepted: () => { consumed = true; },
+        });
+        await this.save(rotated, user.id);
       } catch (error) {
-        if (this.current && error instanceof Failure && error.status === 401) await this.clear();
+        if (consumed && this.current) await this.clear().catch(() => {});
         throw error;
       }
+      signal?.throwIfAborted();
     }
     return this.current!.accessToken;
   }
   private async authorized(route: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
     const token = await this.access(signal);
-    return this.request(route, method, body, token, signal);
+    return this.request(route, method, body, { token, signal });
   }
   /** Main only: one transfer/rotation in flight; at most two callers wait for up to two seconds. */
   cancelTransfers(userId: string, syncId: string) {
@@ -744,7 +739,7 @@ export class CloudAccountClient {
           const response = await this.request('/v1/account/delete', 'POST', {
             password: call.password, confirm: 'DELETE',
             ...(supported && pending?.entry.proof ? { receiptHash: receiptHash(pending.entry.proof) } : {}),
-          }, token);
+          }, { token });
           if (response.deleted !== true) throw new Failure('服务器未确认账号删除，请联系支持。');
         } catch (error) {
           if (!pending || !erasures) throw error;

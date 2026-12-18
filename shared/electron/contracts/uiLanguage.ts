@@ -1,3 +1,4 @@
+import { chatDiagnostic } from './chat';
 import { uiMessages } from './uiMessages';
 
 export type UILanguage = 'zh-CN' | 'en';
@@ -81,6 +82,16 @@ export function translateUI(
     const lines = source.split('\n');
     if (lines.every(line => Object.hasOwn(uiMessages, line)))
       return lines.map(line => uiMessages[line]).join('\n');
+  }
+  // failureText appends machine-readable diagnostics to the localized error.
+  if (source.includes(' · ')) {
+    const [message, ...details] = source.split(' · ');
+    if (details.length <= 4 && details.every(item =>
+      chatDiagnostic(item) || /^(?:HTTP \d{3}|(?:参数|请求)：[^\r\n]+)$/.test(item))) {
+      const translated = translateUI(message, language);
+      if (translated !== message) return [translated, ...details.map(item =>
+        /^(参数|请求)：/.test(item) ? translateUI(item, language) : item)].join(' · ');
+    }
   }
   for (const entry of patterns) {
     const captures = captureValues(source, entry.parts);

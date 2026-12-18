@@ -258,6 +258,20 @@ export class ChatGPTService implements AIChatService {
       const sources = new Map<string, ChatSource>();
       let usage: TokenUsage | null = null, completed = false;
       let warning: string | undefined;
+      const recordUsage = async (terminal?: { id?: unknown; usage?: unknown }) => {
+        const counts = parseUsage(terminal?.usage);
+        if (!counts) return null;
+        const id = typeof terminal?.id === 'string' ? terminal.id : undefined;
+        observer?.tokens(id, counts);
+        if (id !== undefined) {
+          try {
+            await this.dependencies.ledger.add(account, id, counts);
+          } catch {
+            warning = chatCompletionWarnings.usageWrite;
+          }
+        }
+        return counts;
+      };
       const streamedItems = new Map<number, Record<string, any>>();
       const commentary = new Map<number, string>();
       const publishCommentary = (index: number, item: any, text: string, completed = false) => {
@@ -339,6 +353,13 @@ export class ChatGPTService implements AIChatService {
         deadline,
         this.dependencies.idleTimeoutMs,
       )) {
+        const terminalEvent = ['response.completed', 'response.failed', 'response.incomplete'].includes(event.type);
+        // A withdrawal takes precedence over malformed or unpublished output items.
+        if (terminalEvent && (event.type === 'response.incomplete' || event.response?.status === 'incomplete') &&
+            event.response?.incomplete_details?.reason === 'content_filter') {
+          await recordUsage(event.response);
+          throw new ChatServiceError({ code: 'content_filter', message: '模型服务拒绝了这次请求。', discardPartial: true });
+        }
         if (
           Number.isSafeInteger(event.output_index) &&
           event.output_index >= 0 &&
@@ -365,11 +386,7 @@ export class ChatGPTService implements AIChatService {
           lastActivity = JSON.stringify(activity);
           publishActivity(activity);
         }
-        if (
-          summaryChanged &&
-          !['response.completed', 'response.failed', 'response.incomplete'].includes(event.type)
-        )
-          publishSummaries();
+        if (summaryChanged && !terminalEvent) publishSummaries();
         if (
           ['response.output_text.delta', 'response.refusal.delta'].includes(event.type) &&
           typeof event.delta === 'string'
@@ -414,7 +431,7 @@ export class ChatGPTService implements AIChatService {
         if (event.type === 'response.output_text.annotation.added') addSource(event.annotation);
         if (event.type === 'response.output_item.done') collectSources(event.item);
         publishSources();
-        if (['response.completed', 'response.failed', 'response.incomplete'].includes(event.type)) {
+        if (terminalEvent) {
           const terminal = event.response;
           for (const [index, item] of (terminal?.output ?? []).entries()) {
             if (item.type === 'reasoning') publishSummaries(item.id);
@@ -439,18 +456,7 @@ export class ChatGPTService implements AIChatService {
             )
           )
             completedWebSearch = true;
-          usage = parseUsage(terminal?.usage);
-          if (usage) observer?.tokens(typeof terminal.id === 'string' ? terminal.id : undefined, usage);
-          if (usage && typeof terminal.id === 'string') {
-            try {
-              await this.dependencies.ledger.add(account, terminal.id, usage);
-            } catch {
-              warning = chatCompletionWarnings.usageWrite;
-            }
-          }
-          if ((event.type === 'response.incomplete' || terminal?.status === 'incomplete') &&
-              terminal?.incomplete_details?.reason === 'content_filter')
-            throw new ChatServiceError({ code: 'content_filter', message: '模型服务拒绝了这次请求。', discardPartial: true });
+          usage = await recordUsage(terminal);
           for (const item of terminal?.output ?? []) collectSources(item);
           publishSources();
           const successful = event.type === 'response.completed' && (!terminal?.status || terminal.status === 'completed');

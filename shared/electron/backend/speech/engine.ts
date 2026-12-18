@@ -19,6 +19,7 @@ export class SpeechEngine {
   // Remote mode keeps each source's sentences in order while their results arrive.
   private uploads = new Map<AudioSource, Promise<void>>();
   private pendingUploads = new Map<AudioSource, Set<PendingUpload>>();
+  private meteredStreams = new Set<Promise<string>>();
   private readonly lifetime = new AbortController();
   inferenceMs = 0;
   audioMs = 0;
@@ -184,7 +185,12 @@ export class SpeechEngine {
     const { measurementId } = usage;
     if (measurementId) report.transfer = (sample: SpeechTransferSample) =>
       this.emit({ type: 'api-transfer-meter', measurementId, sample });
-    return openRemoteStream(access, partial, this.lifetime.signal, report);
+    const stream = openRemoteStream(access, partial, this.lifetime.signal, report);
+    const { result } = stream;
+    this.meteredStreams.add(result);
+    const settled = () => this.meteredStreams.delete(result);
+    void result.then(settled, settled);
+    return stream;
   }
   bindMeasurement(measurementId?: string) {
     // Each existing socket holds its own usage object. Only future sentences see this owner.
@@ -329,8 +335,11 @@ export class SpeechEngine {
     await Promise.all(this.uploads.values());
     this.uploads.clear();
   }
-  close() {
+  async close() {
     this.lifetime.abort();
+    // Includes unfinished speech and discarded sources outside the upload queue.
+    // Each socket bounds its own cancellation barrier to 500 ms.
+    await Promise.allSettled(this.meteredStreams);
   }
   discontinuity(source: AudioSource) {
     const state = this.sources.get(source);

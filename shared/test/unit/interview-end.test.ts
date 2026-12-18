@@ -59,8 +59,9 @@ async function fixture(destination?: string) {
 it.each([
   { destination: 'chatgpt', existing: false, expected: '已收到正文' },
   { destination: 'chatgpt', existing: true, expected: '已收到正文' },
+  { destination: 'copilot', existing: true, stopped: true, expected: '' },
   { destination: 'gemini', existing: true, expected: '' },
-])('recovers safe partial text after losing the live $destination renderer (archive $existing)', async ({ destination, existing, expected }) => {
+])('recovers safe partial text after losing the live $destination renderer (archive $existing)', async ({ destination, existing, expected, stopped }) => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
   await fixture(destination);
@@ -69,6 +70,7 @@ it.each([
   let request!: string;
   Object.assign(window.desktop!, {
     onChatEvent(callback: typeof delta) { delta = callback; return () => {}; },
+    interviewCancel: async () => {},
     interviewAnswer: async ({ id }: { id: string }) => {
       request = id;
       await pending.promise;
@@ -81,6 +83,10 @@ it.each([
     if (existing) await useInterview.getState().archive('interrupted');
     delta({ id: request, type: 'delta', text: '已收到正文' });
     expect(useInterview.getState().answers.at(-1)?.content).toBe('已收到正文');
+    if (stopped) {
+      useInterview.getState().stopAnswer();
+      await useInterview.getState().archive('interrupted', false, true);
+    }
     if (destination === 'gemini') await useInterview.getState().archive('interrupted');
     useInterview.setState({ sessionId: null });
     await navigator.locks.request('voxcue-interview-drafts' + id, () => {});
@@ -279,6 +285,43 @@ it('does not restart an answer during or after the final audio drain', async () 
   expect(state().sessionId).toBe(sessionId);
   expect(state().status).toBe('ended');
   expect(state().answers).toHaveLength(1);
+});
+it.each([
+  { destination: 'gemini', withdrawn: true, stalled: true },
+  { destination: 'copilot', withdrawn: true, stalled: false },
+  { destination: 'chatgpt', withdrawn: false, stalled: false },
+])('ending an interview respects delayed terminal review from $destination', async ({ destination, withdrawn, stalled }) => {
+  await fixture(destination);
+  const pending = Promise.withResolvers<void>();
+  let emit!: (event: object) => void;
+  Object.assign(window.desktop!, {
+    onChatEvent(callback: typeof emit) { emit = callback; return () => {}; },
+    interviewCancel: async () => {},
+    interviewAnswer: async ({ id }: { id: string }) => {
+      emit({ id, type: 'delta', text: '首段' });
+      emit({ id, type: 'reasoning-summary', text: '摘要' });
+      emit({ id, type: 'activity', activity: { phase: 'thinking', detail: '过程' } });
+      await pending.promise;
+      return { ok: false, error: { message: withdrawn ? '终审拒绝' : '连接已中断', discardPartial: withdrawn } };
+    },
+  });
+  const state = useInterview.getState;
+  const answer = state().ask('合成问题');
+  expect(state().answers[0].content).toBe('首段');
+  const ending = state().end({ generateTitle: false });
+  try {
+    // A stalled answer must not block the end operation indefinitely.
+    if (stalled) await ending;
+    else await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    pending.resolve();
+    await Promise.all([answer, ending]);
+  }
+  const [record] = await historyRepository.list();
+  const [row] = record.answers;
+  expect(row).toMatchObject({ question: '合成问题', status: 'stopped', content: withdrawn ? '' : '首段' });
+  expect(row.reasoningSummary).toBe(withdrawn ? undefined : '摘要');
+  expect(row.activity?.detail).toBe(withdrawn ? undefined : '过程');
 });
 it('keeps an empty expired interview and saves the same session only once', async () => {
   await fixture();

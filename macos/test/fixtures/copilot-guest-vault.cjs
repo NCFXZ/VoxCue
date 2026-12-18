@@ -79,10 +79,14 @@ module.exports = async function verifyCopilotVault({ load, executable, directory
     let reads = 0;
     const auth = new CopilotAuthService({
       storage: { read: async () => session, write: async (value) => { session = value; } },
+      client: async () => app,
       control: async () => { reads++; return control; },
       openBrowser: async () => { throw Error('Guest vault uses only a synthetic local API'); },
     });
-    assert.deepEqual(await auth.access(), { account: 'copilot:' + identity.id });
+    const access = await auth.access();
+    const active = await control.rpc.account.getActive();
+    assert.ok(active?.accountId);
+    assert.deepEqual(access, { account: 'copilot:' + identity.id, accountId: active.accountId });
     const verifiedReads = reads;
     assert.deepEqual(await auth.signOut(), { warning: null });
     assert.equal(await auth.session(), null);
@@ -109,9 +113,19 @@ module.exports = async function verifyCopilotVault({ load, executable, directory
         const cli = await start('cli');
         const { authInfo } = await cli.rpc.account.getCurrentAuth();
         if (authInfo?.type === 'user' && authInfo.login === login) {
+          const matching = (await cli.rpc.account.list()).filter((entry) =>
+            entry.kind === 'gitHub' && entry.host === 'https://github.com' &&
+            entry.login === login && entry.supportsInference,
+          );
+          assert.equal(matching.length, 1);
+          const { accountId } = matching[0];
+          assert.ok(accountId);
           const control = await cli.createSession({ ...isolatedSession });
-          // The v2 response reports whether any signed-in account remains.
-          assert.equal(await control.rpc.accounts.logout(), false);
+          await control.rpc.account.setActive({ accountId });
+          assert.equal((await control.rpc.account.getActive())?.accountId, accountId);
+          await control.rpc.account.logout();
+          assert.equal(await control.rpc.account.getActive(), null);
+          assert.equal((await control.rpc.gitHubAuth.getStatus()).isAuthenticated, false);
         }
         await stop(cli);
       }

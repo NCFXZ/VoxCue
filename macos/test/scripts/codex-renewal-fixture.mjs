@@ -12,14 +12,20 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
   let behavior = 'stall';
   let renewals = 0;
   let renewed;
+  let pendingRenewal;
   const proxy = createServer((socket) => {
     sockets.add(socket);
     socket.on('error', () => {});
     socket.once('close', () => sockets.delete(socket));
-    socket.once('data', (bytes) => {
+    socket.once('data', async (bytes) => {
       const line = bytes.toString().split('\r\n')[0];
       const local = /^POST /.test(line) && new URL(line.split(' ')[1], 'http://localhost').pathname;
-      if (/^CONNECT auth\.openai\.com:443 /i.test(line) || local === '/token') renewals++;
+      if (local === '/token') {
+        renewals++;
+        pendingRenewal?.received.resolve();
+        if (pendingRenewal) await pendingRenewal.release.promise;
+        if (socket.destroyed) return;
+      }
       // Official startup can make unrelated background discovery requests.
       // Keep those stalled; only our explicit synthetic renewal/revoke routes reply.
       if (behavior === 'stall' || !['/token', '/revoke'].includes(local)) return socket.resume();
@@ -47,7 +53,7 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
   async function session(
     name,
     credential,
-    { forced = false, localRenewal = false, strictOffline = false } = {},
+    { forced = false, strictOffline = false } = {},
   ) {
     await runtime?.stop();
     const directory = path.join(root, name);
@@ -89,7 +95,9 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
             all_proxy: url,
             no_proxy: '',
             CODEX_REVOKE_TOKEN_URL_OVERRIDE: `${url}/revoke`,
-            ...(localRenewal ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${url}/token` } : {}),
+            // The runtime honors system proxy routing. Target our own endpoint
+            // explicitly even for forced and interrupted renewals.
+            CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${url}/token`,
           },
         },
       );
@@ -119,6 +127,14 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
     }
   }
   const results = {};
+  const holdRenewal = () => {
+    pendingRenewal = { received: Promise.withResolvers(), release: Promise.withResolvers() };
+    return pendingRenewal.received.promise;
+  };
+  const releaseRenewal = () => {
+    pendingRenewal?.release.resolve();
+    pendingRenewal = undefined;
+  };
   try {
     // Prove the same profile rejects every other destination before connecting.
     const probe = spawn(
@@ -159,20 +175,25 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
     results.strictOfflineMs = Math.round(performance.now() - started);
     assert.equal(renewals, 0, 'Strictly offline validity is checked separately from proxy latency');
     await session('forced', valid, { forced: true });
-    started = performance.now();
-    await assert.rejects(deadline(runtime.access(), 5500), /synthetic deadline/);
-    results.forcedStillWaitingMs = Math.round(performance.now() - started);
-    assert.ok(renewals > 0, 'The old forced path actually reached the stalled renewal endpoint');
-    await runtime.stop();
-
     behavior = 'renew';
     renewed = token(7200);
+    const arrival = holdRenewal();
+    started = performance.now();
+    const delayed = runtime.access();
+    await assert.rejects(deadline(delayed, 5500), /synthetic deadline/);
+    results.forcedStillWaitingMs = Math.round(performance.now() - started);
+    await deadline(arrival, 1000);
+    releaseRenewal();
+    assert.equal((await deadline(delayed, 5000)).token, renewed);
+    assert.equal(renewals, 1, 'A slow forced renewal must finish without a second request');
+    await runtime.stop();
+
     for (const [name, expiry] of [
       ['near-expiry', 120],
       ['expired', -60],
     ]) {
       const before = renewals;
-      await session(name, token(expiry), { localRenewal: true });
+      await session(name, token(expiry));
       assert.equal((await deadline(runtime.access(), 5000)).token, renewed);
       assert.equal(renewals, before + 1, `${name} renews through the official runtime`);
       assert.equal((await runtime.access()).token, renewed);
@@ -183,7 +204,7 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
       ['revoked-near', 120],
       ['revoked-expired', -60],
     ]) {
-      await session(name, token(expiry), { localRenewal: true });
+      await session(name, token(expiry));
       await assert.rejects(deadline(runtime.access(), 5000), /暂不可用/);
     }
 
@@ -197,16 +218,12 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
     await session('switched', switched);
     assert.equal((await runtime.access()).chatgptAccountId, 'synthetic-other-workspace');
     await session('late', valid, { forced: true });
-    const before = renewals;
+    const waiting = holdRenewal();
     const late = runtime.access();
     const rejected = assert.rejects(late, /暂不可用/);
-    await deadline(
-      (async () => {
-        while (renewals === before) await new Promise((r) => setTimeout(r, 10));
-      })(),
-      3000,
-    );
+    await deadline(waiting, 3000);
     await runtime.stop();
+    releaseRenewal();
     await rejected;
     console.log(
       'PASS: Mac official renewal matrix ' +
@@ -224,6 +241,7 @@ export async function verifyCodexRenewal({ Runtime, spawn, root }) {
     );
     return results;
   } finally {
+    releaseRenewal();
     await runtime?.stop();
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => proxy.close(resolve));

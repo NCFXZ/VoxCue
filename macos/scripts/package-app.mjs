@@ -143,6 +143,12 @@ export async function buildMacApp(output, publicKey) {
           const destination = path.join(buildPath, 'node_modules', relative);
           if (copied.has(destination)) return;
           copied.add(destination);
+          // The arm64 binding loads @rpath/libonnxruntime.1.dylib. This release
+          // also ships the same library under its full version in the npm tarball.
+          const onnx = 'bin/napi-v6/darwin/arm64/libonnxruntime.1';
+          const duplicate = pkg.name === 'onnxruntime-node' && pkg.version === '1.30.0' &&
+            (await readFile(path.join(source, onnx + '.dylib'))).equals(
+              await readFile(path.join(source, onnx + '.30.0.dylib')));
           await mkdir(path.dirname(destination), { recursive: true });
           await cp(source, destination, {
             recursive: true,
@@ -150,6 +156,8 @@ export async function buildMacApp(output, publicKey) {
               const relative = path.relative(source, p).replaceAll('\\', '/');
               return (
                 !relative.startsWith('node_modules') &&
+                !/\.(?:[cm]?js|ts)\.map$/.test(relative) &&
+                !(duplicate && relative === onnx + '.30.0.dylib') &&
                 !/^bin\/napi-v6\/(?:win32|linux)/.test(relative) &&
                 !/^bin\/napi-v6\/darwin\/x64/.test(relative)
               );

@@ -90,6 +90,9 @@ try {
       const floating = await opened;
       floating.setDefaultTimeout(15000);
       await floating.getByRole('button', { name: '结束面试', exact: true }).waitFor();
+      assert.equal(await floating.evaluate(() => devicePixelRatio), Number(scale));
+      const interview = await app.browserWindow(floating);
+      assert.equal(await interview.evaluate(win => win.webContents.getZoomFactor()), 1);
       const nativeBounds = () =>
         app.evaluate(({ BrowserWindow }) =>
           BrowserWindow.getAllWindows()
@@ -103,7 +106,7 @@ try {
         );
         assert.equal(actual.y, before.y, label + ': toolbar top');
       };
-      await (await app.browserWindow(floating)).evaluate(win => {
+      const showNotices = () => interview.evaluate(win => {
         win.webContents.send('speech:event', { type: 'recording', active: false, error: '合成录音提示' });
         for (const source of ['microphone', 'system'])
           win.webContents.send('speech:event', { type: 'gap', source, message: '合成音源提示 ' + source });
@@ -131,7 +134,6 @@ try {
       };
       const initial = await floating.evaluate(async () => (await window.desktop.interviewState()).layout);
       if (initial.width === 1060) assert.equal(initial.height, 686);
-      await checkNotices();
       for (const edge of ['right', 'left']) {
         requireUnlockedDesktop();
         const before = await nativeBounds();
@@ -190,15 +192,55 @@ try {
       const restored = await nativeBounds();
       assertAnchor(restored, both, 'Restore transcript');
       assert.ok(Math.abs(restored.width - both.width) <= 1 && Math.abs(restored.x - both.x) <= 1);
+      const toolbar = floating.locator('.floating-toolbar');
+      const anchor = await toolbar.boundingBox();
+      await interview.evaluate(win => {
+        win.webContents.send('speech:event', { type: 'gap', source: 'microphone', message: '合成麦克风中断' });
+        win.webContents.send('speech:event', { type: 'activity', source: 'system', speaking: false, level: 0 });
+      });
+      const warning = notices.getByText('合成麦克风中断', { exact: true });
+      await warning.waitFor();
       await floating.getByRole('button', { name: '收起面试窗口', exact: true }).click();
       await floating.getByRole('button', { name: '展开面试窗口', exact: true }).waitFor();
       await floating.waitForFunction(async () => {
         const state = await window.desktop.interviewState();
         return state.collapsed && state.layout?.height === 72 && !document.querySelector('.floating-shell').dataset.panelMotion;
       });
-      assert.deepEqual(await nativeBounds(), restored, 'The 72-DIP capsule retains the native panel surface');
+      // The logical capsule stays 72 DIP. Its visible CSS viewport grows inside
+      // the retained native surface as notices appear and shrink away.
+      const checkFolded = async height => {
+        await floating.waitForFunction(expected =>
+          Math.abs(document.querySelector('.floating-viewport').getBoundingClientRect().height - expected) <= 1,
+          height);
+        assert.deepEqual(await nativeBounds(), restored, 'Folding retains the native panel surface');
+        const bar = await toolbar.boundingBox();
+        assert.ok(Math.abs(bar.x + bar.width / 2 - anchor.x - anchor.width / 2) <= 1);
+        assert.ok(Math.abs(bar.y - anchor.y) <= 1);
+        return bar;
+      };
+      const bar = await checkFolded(172);
+      const box = await warning.boundingBox();
+      assert.ok(box.y >= bar.y + bar.height && box.y + box.height <= 173);
+      assert.ok(await warning.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        const hit = x => document.elementFromPoint(x, rect.top + rect.height / 2);
+        return hit(rect.left + rect.width / 2) === node && !hit(rect.left - 12)?.closest('.floating-notices');
+      }));
+      await interview.evaluate(win => win.webContents.send('speech:event',
+        { type: 'activity', source: 'microphone', speaking: false, level: 0 }));
+      await warning.waitFor({ state: 'detached' });
+      await checkFolded(72);
+      await showNotices();
+      await checkFolded(172);
+      await checkNotices();
+      const foldedScroll = await notices.evaluate(list => {
+        list.scrollTop = list.scrollHeight;
+        return list.scrollTop;
+      });
       await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
       await floating.getByRole('button', { name: '收起面试窗口', exact: true }).waitFor();
+      await floating.waitForFunction(() => !document.querySelector('.floating-shell').dataset.panelMotion);
+      assert.ok(foldedScroll > 0 && Math.abs(await notices.evaluate(list => list.scrollTop) - foldedScroll) <= 1);
       assert.deepEqual(await nativeBounds(), restored, 'Expanding the panels retains the same native surface');
       await checkNotices();
       await floating.getByRole('button', { name: '结束面试', exact: true }).click();

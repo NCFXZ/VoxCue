@@ -146,13 +146,28 @@ const questions = new QuestionBuffer();
 // A manual retry can reuse the archived array after ask has consumed this one-shot association.
 const automaticSubmissions = new WeakMap<string[], string | null>();
 const answerScreenshots = new Map<string, string[]>();
+// A stopped row may still receive a terminal withdrawal, including after a retry starts.
+const pendingReviews = new Map<string, Promise<unknown>>();
+async function settleAnswerReviews() {
+  if (!pendingReviews.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(pendingReviews.values()),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 // A live preview can precede the main process committing its original.
 const unarchivedPreviews = new WeakSet<NonNullable<Answer['images']>>();
 function titleBinding({ aiEnabled, destination, modelId }: InterviewState) {
   return aiEnabled && destination && modelId ? { titleDestination: destination, titleModelId: modelId } : {};
 }
 function archivedAnswer(answer: Answer, destination?: string): Answer {
-  if (answer.status === 'streaming' && destination === 'gemini')
+  if ((answer.status === 'streaming' && destination === 'gemini') ||
+      (answer.status === 'stopped' && pendingReviews.has(answer.id)))
     answer = { ...answer, content: '', reasoningSummary: undefined, activity: undefined };
   if (!answer.images?.length) return answer;
   return { ...answer, images: unarchivedPreviews.has(answer.images)
@@ -1102,6 +1117,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       stop();
       get().stopAnswer();
       if (get().mode === 'local') {
+        const reviews = settleAnswerReviews();
         set({
           status: 'paused',
           generating: false,
@@ -1122,9 +1138,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
         } catch {
           if (get().sessionId === sessionId) set({ transcriptTailIncomplete: true });
         }
+        await reviews;
+        if (get().sessionId !== sessionId) return false;
         unsubscribeSpeech?.();
         unsubscribeSpeech = undefined;
-        if (get().sessionId !== sessionId) return false;
       }
       set({ status: 'ended', generating: false, endedAt: get().endedAt ?? Date.now() });
       const draft = durableDraft;
@@ -1354,6 +1371,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
           },
           automaticTranscriptId,
         );
+        pendingReviews.set(answerId, pending);
         if (screenshotMode && !controller.signal.aborted) {
           const draft = get().screenshots;
           restoreScreenshots = () => {
@@ -1422,6 +1440,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
         ),
       }));
     } finally {
+      pendingReviews.delete(answerId);
       clearTimeout(delayedDraft);
       if (restoreScreenshots) controller.signal.removeEventListener('abort', restoreScreenshots);
       saveAnswer();
@@ -1456,12 +1475,19 @@ export const useInterview = create<InterviewState>((set, get) => ({
     automaticQuestion.cancel();
     automaticQuestionReady = false;
     answerController?.abort();
+    const previous = get().answers;
     set((state) => ({
       generating: false,
       answers: state.answers.map((a) =>
         a.status === 'streaming' ? { ...a, status: 'stopped' as const } : a,
       ),
     }));
+    // Recovery otherwise treats the longer streaming row as newer than an empty
+    // interruption checkpoint. Replace it now, even if the renderer exits before review.
+    get().answers.forEach((answer, index) => {
+      if (previous[index]?.status === 'streaming' && pendingReviews.has(answer.id))
+        void durableDraft?.put(index, { answer: archivedAnswer(answer) });
+    });
   },
   async retryAnswer(id) {
     if (finishingSession || get().status === 'ended') return;
@@ -1494,6 +1520,7 @@ export function useInterviewPanelState() {
 
 const stopInterviewCheckpoint = useInterview.subscribe((state, previous) => {
   if (state.sessionId !== previous.sessionId) {
+    pendingReviews.clear();
     transcriptPositions.clear();
     void durableDraft?.close(false).catch(() => {});
     durableDraft = undefined;

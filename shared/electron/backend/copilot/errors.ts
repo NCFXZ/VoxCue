@@ -1,5 +1,5 @@
 import { ChatServiceError } from '../chat/errors';
-import type { ChatFailure } from '../../contracts/chat';
+import { chatDiagnostic as identifier, type ChatFailure } from '../../contracts/chat';
 
 /** Only application-authored messages and bounded diagnostic IDs cross the boundary. */
 export class CopilotError extends ChatServiceError {
@@ -7,8 +7,6 @@ export class CopilotError extends ChatServiceError {
     super({ ...detail, message });
   }
 }
-const identifier = (v: unknown) =>
-  typeof v === 'string' && /^[\w.:[\]-]{1,160}$/.test(v) ? v : undefined;
 export function copilotFailure(data: {
   errorType?: string;
   errorCode?: string;

@@ -152,7 +152,7 @@ export async function receiveMessages(
             event.usage.prompt_tokens,
             event.usage.completion_tokens,
             event.usage.total_tokens,
-          );
+          ) ?? usage;
         if (failed) {
           streamFailed = true;
           break;

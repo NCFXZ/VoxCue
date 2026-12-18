@@ -1,9 +1,10 @@
 import { assertUiIcon } from './assert-ui-icon.mjs';
-import { connectUiAccount, waitForRestoredMainWindow, waitForUiEntry } from './install-ui-account.mjs';
+import {
+  closeUiApp, connectUiAccount, focusUiWindow, installUiAccount, waitForRestoredMainWindow, waitForUiEntry,
+} from './install-ui-account.mjs';
 import { assertPlainProviderLogo } from './assert-provider-logo.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
-import { installUiAccount, closeUiApp, focusUiWindow } from './install-ui-account.mjs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -1223,6 +1224,8 @@ try {
   app = await electron.launch({ args: [await offlineElectronEntry()], env });
   const restarted = await waitForRestoredMainWindow(app);
   await installUiAccount(app, { speech: true, components: true });
+  // The restored renderer can show the menu trigger before the new host is active.
+  await focusUiWindow(app, restarted);
   await connectUiAccount(app, restarted);
   await openSettings(restarted);
   assert.equal(

@@ -83,6 +83,9 @@ export interface LocalChatSource {
   matchedItemId?: string;
   scope?: 'excerpt';
 }
+export function chatDiagnostic(value: unknown) {
+  return typeof value === 'string' && /^[\w.:[\]-]{1,160}$/.test(value) ? value : undefined;
+}
 export interface ChatFailure {
   message: string;
   code?: string;

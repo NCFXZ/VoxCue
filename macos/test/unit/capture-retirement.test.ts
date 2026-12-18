@@ -28,6 +28,14 @@ function fixture(kill = () => true) {
   };
   return { child, capture, audio, failure, audioLost, ready };
 }
+function pcmPacket() {
+  const packet = Buffer.alloc(25);
+  packet.writeUInt32LE(21);
+  packet[4] = 1;
+  packet.writeUInt32LE(16000, 5);
+  packet.writeFloatLE(0.25, 21);
+  return packet;
+}
 it('shares stop work, drains audio after exit and requires actual close', async () => {
   const f = fixture();
   await f.ready();
@@ -40,18 +48,37 @@ it('shares stop work, drains audio after exit and requires actual close', async 
   f.child.emit('exit', 0);
   await Promise.resolve();
   expect(settled).toBe(false);
-  const packet = Buffer.alloc(25);
-  packet.writeUInt32LE(21);
-  packet[4] = 1;
-  packet.writeUInt32LE(16000, 5);
-  packet.writeFloatLE(0.25, 21);
-  f.child.stdout.emit('data', packet);
+  f.child.stdout.emit('data', pcmPacket());
   expect(f.audio.mock.calls[0][0].samples[0]).toBe(0.25);
   f.child.emit('close', 0);
   await stopping;
   expect(f.capture.retired).toBe(true);
   expect(f.child.kill).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['stop', 'unexpected exit'])('reports truncated PCM without a gap at %s', async reason => {
+  const f = fixture();
+  const controller = new SpeechController('synthetic-model', 'synthetic', vi.fn());
+  const capture = (controller as any).adapter.create(
+    'synthetic', 'system', undefined, f.audio, f.failure, f.audioLost,
+  );
+  await f.ready(capture);
+  const stopping = reason === 'stop' ? capture.stop() : undefined;
+  const packet = pcmPacket();
+  f.child.stdout.emit('data', Buffer.concat([packet, packet.subarray(0, packet.length - 1)]));
+  f.child.emit('exit', stopping ? 0 : 1);
+  expect(f.audioLost).not.toHaveBeenCalled();
+  f.child.emit('close', stopping ? 0 : 1);
+  expect(f.audio).toHaveBeenCalledOnce();
+  expect(f.audioLost).toHaveBeenCalledOnce();
+  if (stopping) {
+    await expect(stopping).rejects.toBe(capture.terminalError);
+    expect(f.failure).not.toHaveBeenCalled();
+  } else {
+    expect(f.failure).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('无效'), false);
+    await capture.stop();
+  }
 });
 it.each(['success', 'false', 'throw'] as const)(
   'never equates kill %s with close; fences replacement until late close',
@@ -175,11 +202,7 @@ it('reports a running exit with unclosed pipes without permitting an automatic r
 it('drains a fragmented final packet after a route change before permitting recovery', async () => {
   const f = fixture();
   await f.ready();
-  const packet = Buffer.alloc(25);
-  packet.writeUInt32LE(21);
-  packet[4] = 1;
-  packet.writeUInt32LE(16000, 5);
-  packet.writeFloatLE(0.25, 21);
+  const packet = pcmPacket();
   f.child.stdout.emit('data', packet.subarray(0, 10));
   f.child.stderr.emit('data', Buffer.from('{"type":"error","code":"device-changed"}\n'));
   expect(f.failure).toHaveBeenCalledWith(expect.any(String), true);

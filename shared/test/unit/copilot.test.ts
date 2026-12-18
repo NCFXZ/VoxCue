@@ -429,16 +429,17 @@ function chat(
     reset: vi.fn(async () => ({})),
     add: vi.fn(async (..._args: Parameters<UsageLedger['add']>) => {}),
   };
+  const access = vi.fn(async () => ({ account: 'copilot:synthetic', accountId: githubAccount.accountId }));
   const service = new CopilotChatService({
     client: async () => client as any,
     control: async () => session as any,
-    access: async () => ({ account: 'copilot:synthetic', accountId: githubAccount.accountId }),
+    access,
     ledger: ledger as any,
     idleTimeoutMs,
     credentialAccess,
     retire,
   });
-  return { service, client, session, ledger, emit };
+  return { service, client, session, ledger, emit, access };
 }
 function answer(emit: (type: string, data: any) => void, content = '合成回答') {
   emit('assistant.message_delta', { messageId: 'reply', deltaContent: content });
@@ -546,6 +547,33 @@ describe('Copilot 服务适配与本机资料边界', () => {
       detail: { code: 'content_filter', discardPartial: true },
     });
     expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'late' }));
+    expect(fixture.ledger.add).toHaveBeenCalledOnce();
+  });
+  it('withdraws a filtered draft even when the user stops before send settles', async () => {
+    const controller = new AbortController();
+    const fixture = chat(emit => {
+      emit('assistant.message_delta', { messageId: 'm', deltaContent: 'partial' });
+      emit('assistant.usage', { apiCallId: 'c', model: 'gpt-5.4', finishReason: 'content_filter', inputTokens: 4, outputTokens: 3 });
+      controller.abort();
+    });
+    const emit = vi.fn();
+    await expect(fixture.service.stream(request, emit, controller.signal)).rejects.toMatchObject({
+      detail: { code: 'content_filter', discardPartial: true },
+    });
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delta', text: 'partial' }));
+    expect(fixture.ledger.add).toHaveBeenCalledOnce();
+  });
+  it('withdraws a late filtered completion while already received usage is being saved', async () => {
+    const fixture = chat(emit => {
+      emit('assistant.usage', { apiCallId: 'c', model: 'gpt-5.4', inputTokens: 4, outputTokens: 3 });
+      answer(emit);
+    });
+    fixture.ledger.add.mockImplementationOnce(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      fixture.emit('assistant.usage', { apiCallId: 'c', model: 'gpt-5.4', finishReason: 'content_filter' });
+    });
+    await expect(fixture.service.stream(request, vi.fn(), new AbortController().signal)).rejects
+      .toMatchObject({ detail: { code: 'content_filter', discardPartial: true } });
     expect(fixture.ledger.add).toHaveBeenCalledOnce();
   });
   it('requires independent public resolution for proxied fake IP names only', async () => {
@@ -715,6 +743,21 @@ describe('Copilot 服务适配与本机资料边界', () => {
       quota.resolve({});
       await Promise.all([stream, reading]);
     }
+  });
+  it('rejects a catalog if the account ID changes during discovery under the same login', async () => {
+    const fixture = chat(() => {});
+    fixture.session.rpc.model.list.mockImplementationOnce(async () => {
+      fixture.access.mockResolvedValue({ account: 'copilot:synthetic', accountId: 'other' });
+      return { list: [] };
+    });
+    await expect(fixture.service.models()).rejects.toThrow('账户已变更');
+  });
+  it('does not reuse cached models across account IDs under the same login', async () => {
+    const fixture = chat(() => {});
+    await fixture.service.models();
+    fixture.access.mockResolvedValue({ account: 'copilot:synthetic', accountId: 'other' });
+    await fixture.service.models();
+    expect(fixture.session.rpc.model.list).toHaveBeenCalledTimes(2);
   });
   it('does not start identity or model RPCs on an expired catalog during an answer', async () => {
     const fixture = chat(() => {});

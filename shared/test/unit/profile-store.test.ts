@@ -162,12 +162,17 @@ it('honors a terminal withdrawal when stop races the desktop reply', async () =>
     chatCancel: async () => {},
     async chatSend({ id }: { id: string }) {
       send({ id, type: 'delta', text: '待处理回答' });
+      send({ id, type: 'activity', activity: {
+        id: 'r', kind: 'reasoning', phase: 'thinking', detail: '待处理摘要',
+      } });
       usePreparation.getState().stop();
       return { ok: false, error: { message: '拒绝', discardPartial: true } };
     },
   } });
   await usePreparation.getState().send('合成问题');
-  expect(usePreparation.getState().messages.at(-1)).toMatchObject({ content: '', status: 'stopped' });
+  const stopped = usePreparation.getState().messages.at(-1);
+  expect(stopped).toMatchObject({ content: '', status: 'stopped' });
+  expect(JSON.stringify(stopped)).not.toContain('待处理摘要');
 });
 it('ignores Google suggestion events received after a request has stopped', async () => {
   usePreparation.setState({ chatsReady: false });
@@ -256,6 +261,12 @@ it('clears streamed answer, preview and sources when terminal review withholds t
     emit({ id, type: 'activity', activity });
     emit({ id, type: 'delta', text: '待审核正文' });
     emit({ id, type: 'reasoning-summary', text: '待审核摘要' });
+    emit({ id, type: 'activity', activity: {
+      id: 'r', kind: 'reasoning', phase: 'thinking', detail: '待审核摘要',
+    } });
+    emit({ id, type: 'activity', activity: {
+      id: 'c', kind: 'commentary', phase: 'processing', detail: '待审核旁白',
+    } });
     emit({ id, type: 'sources', sources });
     emit({ id, type: 'profile-preview', preview: { name: '待审核姓名' },
       generation: { fields: ['name'], skillIndexes: [] } });
@@ -267,6 +278,8 @@ it('clears streamed answer, preview and sources when terminal review withholds t
   await usePreparation.getState().send('更新个人信息');
   const reply = usePreparation.getState().messages.at(-1)!;
   expect(reply).toMatchObject({ content: '', status: 'failed', errorCode: 'content_filter', activities: [activity] });
+  expect(reply.activity).toBeUndefined();
+  expect(JSON.stringify(reply)).not.toContain('待审核');
   expect(reply.reasoningSummary).toBeUndefined();
   expect(reply.profilePreview).toBeUndefined();
   expect(reply.profileGeneration).toBeUndefined();

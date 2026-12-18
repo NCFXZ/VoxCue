@@ -86,6 +86,39 @@ async function markOldDocuments(root: string, ids: string[], legacyFormat = true
 }
 
 describe('LanceDB 正式知识核心（真实 DB、合成测试向量）', () => {
+  it.each(['explicit', 'implicit'] as const)(
+    'retries an %s reservation in the same writer after a post-rename I/O failure', async mode => {
+      const root = await directory(), core = new KnowledgeService(root, embedder());
+      const marker = path.join(root, '.index-batch.json');
+      const write = () => mode === 'explicit'
+        ? core.beginIndexBatch('batch', 'base-a', ['first', 'second'], signal())
+        : core.indexDocument(input('first', 'Synthetic indexed first document.'), signal());
+      try {
+        await core.indexDocument(input('keep', 'Existing synthetic document.'), signal());
+        const prior = await readCatalog(root);
+        const move = fs.rename;
+        const interrupted = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          await move(from, to);
+          if (to === marker) throw Object.assign(Error('post-rename sync failed'), { code: 'EIO' });
+        });
+        syncBuiltinESMExports();
+        try {
+          await expect(write()).rejects.toThrow('post-rename sync failed');
+        } finally { interrupted.mockRestore(); syncBuiltinESMExports(); }
+        expect(await readCatalog(root)).toEqual(prior);
+        await write();
+        if (mode === 'explicit') {
+          for (const id of ['first', 'second'])
+            await core.indexDocument({ ...input(id, 'Synthetic indexed ' + id + ' document.'), batchId: 'batch' }, signal());
+          await core.finishIndexBatch('batch', true, signal());
+        }
+        const next = await readCatalog(root);
+        expect(next.documents.keep).toEqual(prior.documents.keep);
+        expect(Object.keys(next.documents).sort()).toEqual(mode === 'explicit' ? ['first', 'keep', 'second'] : ['first', 'keep']);
+        await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally { await core.close(); }
+    },
+  );
   it('recovers incomplete ownership writes and preserves unrecognized temporary contents', async () => {
     const root = await directory(), baseId = 'pending-owner', key = libraryKey(baseId);
     const temporary = 'owner.json.11111111-1111-4111-8111-111111111111.tmp';

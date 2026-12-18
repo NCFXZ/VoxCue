@@ -319,6 +319,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   设备: 'Device',
   设备已连接: 'Device connected',
   已连接的设备: 'Connected device',
+  设备浏览器: 'Web browser',
   设备将停止接收本场内容和控制电脑:
     'The device will stop receiving this session and controlling the computer',
   确认断开连接: 'Confirm disconnect',
@@ -2459,6 +2460,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '请先在「设置 → VoxCue 账号」中开启对应同步。':
     'Enable the relevant sync option in Settings → VoxCue account first.',
   '请先恢复所属{0}的自动同步。': 'Resume auto-sync for the parent {0} first.',
+  '请先恢复所属知识库的自动同步。': 'Resume auto-sync for the parent knowledge base first.',
+  '请先恢复所属个人信息的自动同步。': 'Resume auto-sync for personal information first.',
   历史记录数据无法读取: 'Could not read history data',
   '标题须为 1–80 字，不能包含换行或控制字符。':
     'Titles must contain 1–80 characters, without line breaks or control characters.',

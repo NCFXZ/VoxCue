@@ -13,6 +13,17 @@ afterEach(() => {
 });
 
 describe('interface language', () => {
+  it('translates sync parents and service diagnostics without translating user data', () => {
+    for (const parent of ['知识库', '个人信息'])
+      expect(translateUI(`请先恢复所属${parent}的自动同步。`, 'en')).not.toMatch(/\p{Script=Han}/u);
+    const failure = '模型服务拒绝了这次请求。 · HTTP 403 · content_filter · 参数：问题 · 请求：request-42';
+    expect(translateUI(failure, 'en')).toBe(
+      'The provider declined this request. · HTTP 403 · content_filter · Parameters: 问题 · Request: request-42');
+    expect(translateUI(failure, 'zh-CN')).toBe(failure);
+    expect(translateUI('模型服务拒绝了这次请求。 · HTTP 403 · filter[0]', 'en')).toBe(
+      'The provider declined this request. · HTTP 403 · filter[0]');
+    expect(translateUI('原始内容 · 参数：问题', 'en')).toBe('原始内容 · 参数：问题');
+  });
   it('translates independent response warnings without changing unknown multiline text', () => {
     const provider = '回答已接收，但本机用量保存失败。';
     const retrieval = '对话已接近长度上限，本次回答未使用知识库资料。';

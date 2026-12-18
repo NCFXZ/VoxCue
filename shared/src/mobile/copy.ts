@@ -1,3 +1,5 @@
+import { translateUI } from '../../electron/contracts/uiLanguage';
+
 export type Language = 'zh' | 'en';
 
 const english: Record<string, string> = {
@@ -49,6 +51,11 @@ const english: Record<string, string> = {
   '本段内容已截短，完整内容请在电脑端查看。': 'This content is shortened. View the full version on your computer.',
   '正在转录…': 'Transcribing…',
   '输入同步失败，请重试。': 'Input sync failed. Please try again.',
+  '请先完成当前输入。': 'Finish typing before sending.',
+  '请先在电脑上完成当前输入。': 'Finish typing on your computer before sending.',
+  '输入不能超过 6000 字符。': 'Enter no more than 6,000 characters.',
+  '电脑输入已变化，请确认当前内容后重新发送。': 'The input on your computer has changed. Review it before sending again.',
+  '请发送电脑当前输入框中的内容。': 'Send the text currently in the input box on your computer.',
   '输入已变化，请确认内容后重新发送。': 'The input has changed. Review it before sending again.',
   '电脑输入超过 6000 字符，请编辑后再发送。': 'The computer input exceeds 6,000 characters. Edit it before sending.',
   '离线时可阅读内容。恢复连接后，输入以电脑端为准。': 'You can read content offline. After reconnecting, the computer input takes precedence.',
@@ -94,6 +101,11 @@ const english: Record<string, string> = {
   '输入以电脑端为准，请稍后重试。': 'The computer input takes precedence. Try again shortly.',
   '操作失败，请重试。': 'The action failed. Please try again.',
   '操作结果尚未确认，恢复连接后会继续核对。': 'The action result is not confirmed yet. It will be checked after reconnecting.',
+  '无法确认上次操作结果，请检查电脑或当前状态后再操作。': 'The last action could not be confirmed. Check your computer before trying again.',
+  '电脑无法确认上次操作是否接收，请检查结果，不要自动重复发送。': 'Your computer could not confirm receipt. Check the result before sending again.',
+  '操作标识冲突，请同步状态后重试。': 'The action ID is already in use. Wait for sync and try again.',
+  '电脑正在处理操作，请稍后重试。': 'Your computer is busy. Try again shortly.',
+  '本次连接操作次数已达上限，请断开后重新配对。': 'This connection has reached its action limit. Disconnect and pair again.',
   '操作过于频繁，请稍候。': 'Too many actions. Wait a moment.',
   '面试已变化，请同步后重试。': 'The interview has changed. Wait for sync and try again.',
   '麦克风状态已变化，请同步后重试。': 'The microphone state has changed. Wait for sync and try again.',
@@ -141,6 +153,9 @@ const errorCopy: Record<string, string> = {
   'question-empty': '请先输入问题或等待新的转录。',
   'question-too-long': '问题过长，请缩短后发送。',
   'draft-conflict': '输入以电脑端为准，请稍后重试。',
+  'draft-busy': '请先在电脑上完成当前输入。',
+  'draft-changed': '输入已变化，请确认内容后重新发送。',
+  'draft-too-long': '电脑输入超过 6000 字符，请编辑后再发送。',
   'draft-sync-failed': '输入同步失败，请重试。',
   'command-failed': '操作失败，请重试。',
   'command-result-unknown': '操作结果尚未确认，恢复连接后会继续核对。',
@@ -157,11 +172,14 @@ export const mobileText = (source: string, language: Language) =>
 
 export function mobileError(code: string | null, message: string | null, language: Language) {
   if (message && Object.hasOwn(english, message)) return mobileText(message, language);
-  if (message && errorCopy[message]) return mobileText(errorCopy[message], language);
-  const source = code && errorCopy[code];
-  if (source) return mobileText(source, language);
-  if (message && (language === 'zh' || Object.hasOwn(english, message)))
-    return mobileText(message, language);
+  if (message && Object.hasOwn(errorCopy, message)) return mobileText(errorCopy[message], language);
+  if (code && Object.hasOwn(errorCopy, code)) return mobileText(errorCopy[code], language);
+  if (message && language === 'zh') return message;
+  // Interview errors use the same application-owned copy as the desktop.
+  if (message && !code) {
+    const translated = translateUI(message, 'en');
+    if (translated !== message) return translated;
+  }
   return mobileText('操作失败，请重试。', language);
 }
 

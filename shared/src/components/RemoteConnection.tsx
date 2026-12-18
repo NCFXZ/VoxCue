@@ -119,7 +119,7 @@ export function RemoteConnectionSettings({ disabled = false }: { disabled?: bool
           {connected ? (
             <ConfirmDisconnectButton
               iconOnly={false}
-              target={state.clientName || t('已连接的设备')}
+              target={state.clientName === '设备浏览器' ? t('设备浏览器') : state.clientName || t('已连接的设备')}
               revision={state.revision}
               disabled={disabled || loading}
               warning="设备将停止接收本场内容和控制电脑"

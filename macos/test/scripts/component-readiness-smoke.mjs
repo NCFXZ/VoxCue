@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile, unlink, lstat } from 'node:fs/promises';
 import workspace from '../../../shared/scripts/workspace.mjs';
 import { assertDownloadButton } from '../../../shared/test/scripts/assert-download-button.mjs';
@@ -10,6 +11,22 @@ import { offlineElectronEntry } from '../../../shared/test/scripts/offline-elect
 import { connectUiAccount, installUiAccount, closeUiApp } from '../../../shared/test/scripts/install-ui-account.mjs';
 import { stageModelFixtures } from '../../../shared/test/scripts/model-fixtures.mjs';
 import { publicModelCache } from '../../../shared/scripts/public-model-cache.mjs';
+
+// The Darwin Unix socket path for a component lease includes a 36-byte
+// filename. A TMPDIR nested below the default testRoot can exceed sun_path.
+export function componentTempDirectory() {
+  const dir = mkdtempSync('/private/tmp/voxcue-components-');
+  const original = lstatSync(dir);
+  process.once('exit', () => {
+    // test-workspace retains its root when a child has not exited yet.
+    if (lstatSync(testRoot, { throwIfNoEntry: false })) return;
+    const current = lstatSync(dir, { throwIfNoEntry: false });
+    if (current?.isDirectory() && current.dev === original.dev && current.ino === original.ino &&
+        current.uid === process.getuid() && current.birthtimeMs === original.birthtimeMs)
+      rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
 
 export async function checkComponentReadiness(application, page, { startMissing, stageComponent }) {
   const start = page.getByRole('button', { name: '开始面试', exact: true });
@@ -220,13 +237,13 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     const profile = path.join(root, 'profile');
     const stageComponent = id => stageModelFixtures(cache, path.join(profile, 'component-cache'),
       required.filter(pkg => pkg.id === id), componentLocation);
-    for (const folder of ['home', 'tmp', 'profile']) await mkdir(path.join(root, folder), { recursive: true });
+    for (const folder of ['home', 'profile']) await mkdir(path.join(root, folder), { recursive: true });
     if (!startMissing) for (const pkg of required) await stageComponent(pkg.id);
     const app = await electron.launch({
       args: [await offlineElectronEntry()],
       env: {
         ...process.env, COPILOT_TEST_USER_DATA: profile, VITE_DEV_SERVER_URL: '', ELECTRON_RUN_AS_NODE: undefined,
-        HOME: path.join(root, 'home'), CFFIXED_USER_HOME: path.join(root, 'home'), TMPDIR: path.join(root, 'tmp'),
+        HOME: path.join(root, 'home'), CFFIXED_USER_HOME: path.join(root, 'home'), TMPDIR: componentTempDirectory(),
       },
     });
     try {

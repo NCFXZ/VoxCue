@@ -498,7 +498,7 @@ describe('独立组件下载与版本缓存', () => {
     await ready;
     const [stage] = await readdir(f.root);
     const owner = JSON.parse(await readFile(path.join(f.root, stage, '.owner.json'), 'utf8'));
-    expect(owner).toMatchObject({ version: 3, target: path.basename(componentLocation(f.root, f.pkg)) });
+    expect(owner).toMatchObject({ version: 4, identity: expect.any(String), target: path.basename(componentLocation(f.root, f.pkg)) });
     await f.service().status();
     expect(await readdir(f.root)).toContain(stage);
     await service.cancel();
@@ -880,24 +880,59 @@ describe('独立组件下载与版本缓存', () => {
     await f.service().status();
     expect(await readdir(f.root)).not.toContain(path.basename(stage));
   });
-  it('keeps a fallback receipt while a ZIP may be in use, leaving unrelated unmarked downloads alone', async () => {
-    const f = await fixture();
-    const orphan = path.join(f.root, '.stage-speech-' + randomUUID());
-    await mkdir(orphan);
-    await writeFile(path.join(orphan, 'download-0.zip'), 'unknown');
-    const saved = await fixture();
-    f.fetcher.mockImplementationOnce(async () => {
-      await cp(f.root, saved.root, { recursive: true });
-      return new Response(new Uint8Array(f.bytes));
-    });
-    await f.service().download();
-    const stage = (await readdir(saved.root)).find(name => name !== path.basename(orphan) && !name.endsWith('.json'))!;
-    await rm(path.join(saved.root, stage, '.owner.json'));
-    await writeFile(path.join(saved.root, stage, 'download-0.zip'), 'interrupted');
-    await saved.service().status();
-    expect(await readdir(saved.root)).toEqual([path.basename(orphan)]);
-    expect(await readFile(path.join(saved.root, path.basename(orphan), 'download-0.zip'), 'utf8')).toBe('unknown');
-  });
+  it.each(['missing-inner', 'copied-inner', 'active-swap', 'conflicting-sibling', 'legacy-sibling', 'lost-marker'] as const)(
+    'protects a replaced stage and restricts fallback recovery to the original directory (%s)', async mode => {
+      const f = await fixture();
+      const orphan = path.join(f.root, '.stage-speech-' + randomUUID());
+      await mkdir(orphan);
+      await writeFile(path.join(orphan, 'download-0.zip'), 'unknown');
+      let stage = '';
+      f.fetcher.mockImplementationOnce(async () => {
+        stage = path.join(f.root, (await readdir(f.root)).find(name => !name.endsWith('.json') && name !== path.basename(orphan))!);
+        if (mode === 'active-swap') {
+          await rename(stage, stage + '.original');
+          await mkdir(stage);
+          await cp(path.join(stage + '.original', '.owner.json'), path.join(stage, '.owner.json'));
+          await writeFile(path.join(stage, 'download-0.zip'), 'private');
+          return new Response(null, { status: 503 });
+        }
+        // An unknown file blocks final cleanup, leaving the real stage and receipts after the lease ends.
+        await writeFile(path.join(stage, 'keep'), 'keep');
+        return new Response(new Uint8Array(f.bytes));
+      });
+      await f.service().download();
+      const archive = path.join(stage, 'download-0.zip');
+      if (mode === 'active-swap') {
+        expect(await readFile(archive, 'utf8')).toBe('private');
+        expect(f.fetcher).toHaveBeenCalledOnce();
+      } else {
+        await rm(path.join(stage, 'keep'));
+        const marker = path.join(stage, '.owner.json');
+        if (mode === 'missing-inner' || mode === 'copied-inner') {
+          await rename(stage, stage + '.original');
+          await mkdir(stage);
+          if (mode === 'copied-inner') await cp(path.join(stage + '.original', '.owner.json'), marker);
+        } else if (mode !== 'conflicting-sibling') await rm(marker);
+        if (mode === 'legacy-sibling' || mode === 'conflicting-sibling') {
+          const sibling = stage + '.owner.json';
+          const receipt = JSON.parse(await readFile(sibling, 'utf8'));
+          if (mode === 'legacy-sibling') {
+            receipt.version = 3;
+            delete receipt.identity;
+          } else receipt.lease = randomBytes(16).toString('hex');
+          await writeFile(sibling, JSON.stringify(receipt));
+        }
+        await writeFile(archive, 'private');
+      }
+      await f.service().status();
+      if (mode === 'lost-marker') {
+        expect((await readdir(f.root)).sort()).toEqual([path.basename(orphan), path.basename(componentLocation(f.root, f.pkg))].sort());
+        await expect(readdir(stage)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(stage + '.owner.json')).rejects.toMatchObject({ code: 'ENOENT' });
+      } else expect(await readFile(archive, 'utf8')).toBe('private');
+      expect(await readFile(path.join(orphan, 'download-0.zip'), 'utf8')).toBe('unknown');
+    },
+  );
   it('recovers interrupted stage allocation only with a matching inactive sibling marker', async () => {
     const f = await fixture();
     for (const state of ['marker', 'empty', 'legacy', 'unexpected']) {

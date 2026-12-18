@@ -6,7 +6,7 @@ import { profileStorageKey, readStoredProfile } from '../services/storedValues';
 import { acknowledgeConfirmations, confirmedMessage, recoverConfirmations, saveConfirmedProfile } from '../services/profileConfirmations';
 import { recordFeature } from '../services/telemetry';
 import { componentReady } from './components';
-import { mergeActivityLog } from '../../electron/contracts/activity';
+import { mergeActivityLog, type ChatActivity } from '../../electron/contracts/activity';
 import {
   mockPreparation,
   extractProfileChanges,
@@ -36,6 +36,8 @@ import {
   mergeSelectedSkills,
 } from '../../electron/contracts/profile';
 const emptyInfo: PersonalInfo = { name: '', jobDescription: '', background: '' };
+const keepAfterWithdrawal = (activity: ChatActivity) =>
+  activity.kind !== 'reasoning' && activity.kind !== 'commentary';
 const requests = new Map<string, AbortController>();
 // A pending attachment/auth check belongs to the original editor, even if the user navigates back.
 let inputRevision = 0;
@@ -864,6 +866,8 @@ export const usePreparation = create<PreparationState>((set, get) => ({
                 ...(discardPartial ? {
                   content: '',
                   reasoningSummary: undefined,
+                  activity: message.activity && keepAfterWithdrawal(message.activity) ? message.activity : undefined,
+                  activities: message.activities?.filter(keepAfterWithdrawal),
                   profilePreview: undefined,
                   profileGeneration: undefined,
                   sources: undefined,

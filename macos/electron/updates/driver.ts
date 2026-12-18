@@ -36,7 +36,7 @@ const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'EN
 const unsafeArchive = (error: unknown) => error instanceof UnsafeArchive ||
   ['ELOOP', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 type VerifiedArchive = { info: PlatformUpdateInfo; stat: Stats; file: string; slot?: string };
-type LocalUpdateInfo = PlatformUpdateInfo & { archiveSlot?: string };
+type LocalUpdateInfo = PlatformUpdateInfo & { archiveSlot?: string; archiveIdentity?: string };
 const exists = (file: string) => lstat(file).then(() => true, error => {
   if (absent(error)) return false;
   throw error;
@@ -86,8 +86,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       (file) => file.url === update.url,
     )!;
     const slot = local ? (metadata as LocalUpdateInfo).archiveSlot : undefined;
+    const identity = local ? (metadata as LocalUpdateInfo).archiveIdentity : undefined;
     if (slot !== undefined) this.file(info, slot); // Validate the local-only slot before use.
-    return { ...info, ...(slot ? { archiveSlot: slot } : {}), files: [{ ...update, voxcueSignature: raw.voxcueSignature }] };
+    if (identity !== undefined && (typeof identity !== 'string' || !/^\d{1,20}\/\d{1,20}\/\d{1,20}$/.test(identity)))
+      throw Error('Invalid Mac archive identity');
+    return { ...info, ...(slot ? { archiveSlot: slot } : {}), ...(identity ? { archiveIdentity: identity } : {}),
+      files: [{ ...update, voxcueSignature: raw.voxcueSignature }] };
   }
   private async directories() {
     // Only fixed children of the main-owned userData directory are writable.
@@ -114,6 +118,15 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     const cached: LocalUpdateInfo | undefined = this.cache.completed();
     if (cached?.path === name && cached.sha512 === sha512) return cached.archiveSlot;
   }
+  private async registered(info: PlatformUpdateInfo, stat: Stats, file: string) {
+    const completed: LocalUpdateInfo | undefined = this.cache.completed();
+    const matching = completed?.path === info.path && completed.sha512 === info.sha512;
+    // Old completed journals have no identity. They retain signed, read-only reuse.
+    if (matching && !completed.archiveIdentity) return true;
+    const slot = matching ? completed.archiveSlot : undefined;
+    if (file !== this.file(info, slot) || !await this.ownership.owns(info, stat, slot)) return false;
+    return !matching || completed.archiveIdentity === partialIdentity(await lstat(file, { bigint: true }));
+  }
   private authenticated(info: PlatformUpdateInfo) {
     const update = signedMacUpdate(info, info.selectedRelease, this.publicKey);
     const minimum = update.minimumSystemVersion.split('.').map(Number);
@@ -128,17 +141,21 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     return update;
   }
   private async complete(info: PlatformUpdateInfo, signal?: AbortSignal, verified?: VerifiedArchive,
-    location?: { slot?: string }): Promise<VerifiedArchive | undefined> {
+    location?: { slot?: string; identity: string }): Promise<VerifiedArchive | undefined> {
     signal?.throwIfAborted();
     await this.directories();
     const update = this.authenticated(info);
     const slot = location ? location.slot : this.completedSlot(info.path, info.sha512);
     const file = this.file(info, slot);
     try {
-      if (verified && verified.file === file && verified.info.path === update.url && verified.info.sha512 === update.sha512 &&
-          verified.stat.size === update.size && sameArchiveVersion(verified.stat, await lstat(file)))
-        return verified;
-      return { info, file, slot, stat: await verifyDownload(file, update, signal) };
+      const stat = verified && verified.file === file && verified.info.path === update.url &&
+          verified.info.sha512 === update.sha512 && verified.stat.size === update.size &&
+          sameArchiveVersion(verified.stat, await lstat(file))
+        ? verified.stat : await verifyDownload(file, update, signal);
+      if (location) {
+        if (location.identity !== partialIdentity(await lstat(file, { bigint: true }))) return;
+      } else if (!await this.registered(info, stat, file)) return;
+      return { info, file, slot, stat };
     } catch (error) {
       if (absent(error) || unsafeArchive(error)) return;
       if (error instanceof CorruptArchive) {
@@ -168,12 +185,15 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     }
     await unlink(file);
   }
-  private async finishDownload(archive: VerifiedArchive, newlyPublished = false) {
+  private async finishDownload(archive: VerifiedArchive) {
     const record = this.cache.partialIdentity();
-    if (record && partialIdentity(await lstat(archive.file, { bigint: true })) === record.identity)
-      await this.ownership.record(archive.info, archive.stat, record.slot);
-    else if (newlyPublished || record?.slot) throw Error('Published Mac update was replaced');
-    const complete: LocalUpdateInfo = { ...archive.info, archiveSlot: archive.slot };
+    if (!record) throw Error('Missing Mac update publication journal');
+    if (record.slot !== archive.slot || partialIdentity(await lstat(archive.file, { bigint: true })) !== record.identity)
+      throw Error('Published Mac update was replaced');
+    await this.ownership.record(archive.info, archive.stat, record.slot);
+    if (!await this.ownership.owns(archive.info, await lstat(archive.file), record.slot))
+      throw Error('Mac update ownership was not persisted');
+    const complete: LocalUpdateInfo = { ...archive.info, archiveSlot: archive.slot, archiveIdentity: record.identity };
     await this.cache.completeDownload(complete);
   }
   private async clearIncomplete(cooldown: boolean) {
@@ -185,9 +205,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       await this.directories();
       const journal = this.cache.journal();
       if (journal) {
+        // A journal created before the exclusive file has no claim on a same-name ZIP.
+        const record = this.cache.partialIdentity();
+        if (!record) return this.clearIncomplete(true);
         // A crash after atomic publication must preserve its completed archive.
         await this.removePartial(journal);
-        const archive = await this.complete(journal, this.lifetime.signal, undefined, this.cache.partialIdentity());
+        const archive = await this.complete(journal, this.lifetime.signal, undefined, record);
         if (archive) {
           await this.finishDownload(archive);
           this.checkedArchive = archive;
@@ -311,11 +334,22 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       const partial = file + '.partial';
       await this.cache.beginDownload(info);
       const created = async (output: FileHandle) => {
-        const identity = partialIdentity(await output.stat({ bigint: true }));
+        const initial = await output.stat({ bigint: true });
+        const identity = partialIdentity(initial);
         if (!identity) throw Error('Cannot identify partial Mac update');
-        await this.cache.recordPartial(identity, slot);
+        try {
+          await this.cache.recordPartial(identity, slot);
+        } catch (error) {
+          // No durable receipt. Only retire the unchanged, still-open empty file.
+          const current = await lstat(partial, { bigint: true });
+          if (current.nlink === 1n && !current.size && current.ctimeNs === initial.ctimeNs &&
+              current.uid === BigInt(process.getuid!()) && !(current.mode & 0o077n) &&
+              partialIdentity(current) === identity) await unlink(partial);
+          throw error;
+        }
       };
       let progressStep: number | undefined;
+      let published = false;
       try {
         const fetcher: ReleaseFetch = (input, init) => net.fetch(input instanceof URL ? input.href : input, init);
         const progress = (percent: number) => {
@@ -381,21 +415,22 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         if (!identity || identity !== partialIdentity(await lstat(partial, { bigint: true })) ||
             !sameArchiveVersion(verified, await lstat(partial))) throw Error('Partial Mac update was replaced');
         await link(partial, file);
+        published = true;
         await this.removePartial(info);
-        await this.finishDownload({ info, file, slot, stat: verified }, true);
+        await this.finishDownload({ info, file, slot, stat: verified });
         downloadSignal.throwIfAborted();
         this.archive = file;
         this.emit('update-downloaded');
       } catch (error) {
+        // Recovery owns the journal after link. Never clear or complete it on a failed handoff.
+        if (published) throw error;
         if ((error as NodeJS.ErrnoException).code === 'EEXIST' &&
             (error as NodeJS.ErrnoException).syscall === 'open') {
           await this.cache.clearJournal();
           throw error;
         }
         await this.removePartial(info);
-        const archive = await this.complete(info, undefined, undefined, this.cache.partialIdentity());
-        if (archive) await this.finishDownload(archive);
-        else await this.clearIncomplete(this.disposed || downloadSignal.aborted || (error as Error)?.name === 'TimeoutError');
+        await this.clearIncomplete(this.disposed || downloadSignal.aborted || (error as Error)?.name === 'TimeoutError');
         downloadSignal.throwIfAborted();
         throw error;
       }
@@ -431,6 +466,8 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     let verified: Stats;
     try {
       verified = await verifyDownload(this.archive!, update, this.lifetime.signal);
+      if (!await this.registered(this.selected!, verified, this.archive!))
+        throw new UnsafeArchive('Mac update ownership changed before installation');
     } catch (error) {
       if (absent(error) || unsafeArchive(error) || error instanceof CorruptArchive) {
         this.archive = undefined;

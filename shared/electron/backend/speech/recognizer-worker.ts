@@ -8,9 +8,12 @@ parentPort!.on('message', (m) => {
   // A retired Qwen process may be stuck in an audio request. Closing its input
   // pipe interrupts that request without waiting behind it in the audio queue.
   // Pending sentence uploads must not hold the queue that delivers this close.
-  if (m.op === 'close' && engine instanceof SpeechEngine) engine.close();
-  if (m.op === 'close' && engine instanceof QwenEngine) {
-    void engine.close().then(
+  if (m.op === 'close' && engine) {
+    const release = engine.close();
+    // Abort uploads immediately, but reply to any pending flush before the
+    // parent terminates this worker. Qwen must still interrupt blocked input.
+    const ready = engine instanceof SpeechEngine ? Promise.all([release, messages]) : release;
+    void ready.then(
       () => parentPort!.postMessage({ id: m.id }),
       () => parentPort!.postMessage({ id: m.id, error: '语音识别器释放失败。' }),
     );

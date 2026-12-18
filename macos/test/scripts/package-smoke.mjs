@@ -260,7 +260,11 @@ assert.ok(!entries.some((file) => /node_modules\/onnxruntime-web(?:\/|$)/.test(f
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/copilot/runtime.js'));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/chat/codexUsage.js'));
 await verifyBundledProviderRuntimes(archive);
-assert.ok(entries.some((file) => file.includes('/onnxruntime-node/')));
+assert.ok(!entries.some(file => /\.(?:[cm]?js|ts)\.map$/.test(file)));
+const onnxDirectory = '/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/';
+assert.ok(entries.includes(onnxDirectory + 'onnxruntime_binding.node'));
+assert.ok(entries.includes(onnxDirectory + 'libonnxruntime.1.dylib'));
+assert.ok(!entries.includes(onnxDirectory + 'libonnxruntime.1.30.0.dylib'));
 assert.ok(entries.includes('/dist-electron/shared/electron/backend/knowledge/legacyDocWorker.js'));
 for (const name of ['word-extractor', 'chardet'])
   assert.ok(entries.includes('/node_modules/' + name + '/package.json'));

@@ -7,6 +7,7 @@ import os from 'node:os';
 import AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import { copyAccountExport, recoverExportOutputs } from '../../electron/backend/accountExportOutput';
+import { createImageStage, imageReceipt, stageIdentity } from '../../electron/backend/accountExportImages';
 import { holdOperationLease, operationLeaseAbsent } from '../../electron/backend/operationLease';
 import { AccountArchive, recoverAccountExports, zipDirectory } from '../../electron/backend/accountArchive';
 import { temporaryDirectory } from '../temp';
@@ -42,6 +43,181 @@ it('publishes cross-volume output and recovers only an identified abandoned copy
     else await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
   }
   expect(await fs.readFile(destination, 'utf8')).toBe('synthetic complete ZIP');
+});
+
+async function personalExport(userData: string, destination: string, zip: typeof zipDirectory) {
+  await fs.mkdir(userData);
+  const archive = new AccountArchive({ userData, choose: async () => destination, zip,
+    image: async () => { throw Error('unexpected image'); } });
+  try {
+    const start = await archive.call('owner', { action: 'begin', files: 1 });
+    if (!start.ok || !start.token) throw Error('fixture failed');
+    const token = start.token;
+    expect(await archive.call('owner', { action: 'file', token, kind: 'personal', name: 'info.txt', size: 0 })).toEqual({ ok: true });
+    expect(await archive.call('owner', { action: 'end', token })).toEqual({ ok: true });
+    return await archive.call('owner', { action: 'finish', token });
+  } finally { await archive.dispose(); }
+}
+
+it.each(['create', 'replace', 'edit', 'unchanged'])('rechecks the selected ZIP after compression (%s)', async action => {
+  const root = await temporaryDirectory('export-selection'), destination = path.join(root, 'export.zip');
+  if (action !== 'create') await fs.writeFile(destination, 'old');
+  const result = await personalExport(path.join(root, 'profile'), destination, async (_, output) => {
+    await fs.writeFile(output, 'finished');
+    if (action === 'replace') await fs.rename(destination, destination + '.previous');
+    if (action !== 'unchanged') await fs.writeFile(destination, 'another version');
+  });
+  expect(result.ok).toBe(action === 'unchanged');
+  if (!result.ok) expect(result.error).not.toContain(root);
+  expect(await fs.readFile(destination, 'utf8')).toBe(action === 'unchanged' ? 'finished' : 'another version');
+});
+
+it.each(['file', 'folder'])('does not authorize a new %s while falling back to cross-volume ZIP copy', async change => {
+  const root = await temporaryDirectory('export-volume'), folder = path.join(root, 'chosen');
+  const destination = path.join(folder, 'export.zip');
+  await fs.mkdir(folder);
+  await fs.writeFile(destination, 'old');
+  const rename = files.rename;
+  let crossed = false;
+  const move = vi.spyOn(files, 'rename').mockImplementation(async (source, target) => {
+    if (!crossed && target === destination) {
+      crossed = true;
+      if (change === 'folder') {
+        await rename(folder, folder + '.moved');
+        await fs.mkdir(folder);
+      }
+      await fs.writeFile(destination, 'other');
+      throw Object.assign(Error('cross-device'), { code: 'EXDEV' });
+    }
+    return rename(source, target);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await personalExport(path.join(root, 'profile'), destination, async (_, output) => {
+      await fs.writeFile(output, 'finished');
+    });
+    expect(crossed).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(await fs.readdir(folder)).toEqual(['export.zip']);
+    expect(await fs.readFile(destination, 'utf8')).toBe('other');
+  } finally { move.mockRestore(); syncBuiltinESMExports(); }
+});
+
+it('does not send a private filesystem error to the renderer when compression fails', async () => {
+  const root = await temporaryDirectory('export-error');
+  const result = await personalExport(path.join(root, 'profile'), path.join(root, 'export.zip'), async source => {
+    throw Object.assign(Error('ENOSPC ' + source), { code: 'ENOSPC' });
+  });
+  expect(result).toEqual({ ok: false, error: '导出失败，请重新选择保存位置。' });
+});
+
+it('keeps a published ZIP successful when stage cleanup must wait for restart', async () => {
+  const root = await temporaryDirectory('export-finish'), destination = path.join(root, 'export.zip');
+  const temporary = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  const remove = files.rm;
+  let stage = '';
+  const busy = vi.spyOn(files, 'rm').mockImplementation(async (file, options) => {
+    if (stage && file === path.join(stage, 'data')) throw Object.assign(Error('busy: ' + file), { code: 'EBUSY' });
+    return remove(file, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await personalExport(path.join(root, 'profile'), destination, async (source, output) => {
+      stage = path.dirname(source);
+      await fs.writeFile(output, 'finished');
+    });
+    expect(result).toMatchObject({ ok: true, saved: true });
+    expect(await fs.readFile(destination, 'utf8')).toBe('finished');
+    expect((await fs.lstat(path.join(stage, '.owner'))).isFile()).toBe(true);
+  } finally { busy.mockRestore(); temporary.mockRestore(); syncBuiltinESMExports(); }
+  await recoverAccountExports(root);
+  await expect(fs.lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each(['root', 'images', 'entry', 'edit', 'extra'])('protects a changed screenshot stage during cleanup and recovery (%s)', async action => {
+  const root = await temporaryDirectory('export-images'), userData = path.join(root, 'profile');
+  await fs.mkdir(userData);
+  const temporary = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  let keep = '';
+  const archive = new AccountArchive({ userData, choose: async () => path.join(root, 'export.zip'),
+    image: async () => ({ bytes: Buffer.from('image'), extension: 'png' }),
+    zip: async source => {
+      if (action === 'root' || action === 'images') {
+        await fs.rename(action === 'root' ? path.dirname(source) : source, path.join(root, 'moved'));
+        await fs.mkdir(source, { recursive: true });
+      }
+      keep = path.join(source, action === 'extra' ? '2.png' : '1.png');
+      if (action === 'entry') await fs.rename(keep, path.join(root, 'original'));
+      await fs.writeFile(keep, action === 'edit' ? 'edited' : 'other');
+    },
+  });
+  try {
+    const start = await archive.call('local', { action: 'begin', files: 1 });
+    if (!start.ok || !start.token) throw Error('fixture failed');
+    const result = await archive.call('local', { action: 'file', token: start.token, size: 0, kind: 'record',
+      name: 'record.txt', images: [randomUUID()] });
+    expect(keep).toBeTruthy();
+    expect(result.ok).toBe(false);
+    await recoverAccountExports(root);
+    expect(await fs.readFile(keep, 'utf8')).toBe(action === 'edit' ? 'edited' : 'other');
+  } finally { temporary.mockRestore(); await archive.dispose(); }
+});
+
+it.each(['legacy', 'unregistered', 'interrupted', 'replacement'])('recovers independent plaintext after a screenshot interruption (%s)', async action => {
+  const root = await temporaryDirectory('archive-images');
+  const token = randomUUID().replaceAll('-', ''), stage = 'voxcue-account-export-' + token;
+  const directory = path.join(root, stage), marker = path.join(directory, '.owner');
+  const image = path.join(directory, 'images', '1.png');
+  await fs.mkdir(directory);
+  const owner = JSON.stringify({ kind: 'voxcue-account-export', stage, token, ...(action === 'legacy'
+    ? { version: 2 } : { version: 3, identity: await stageIdentity(directory) }) });
+  await fs.writeFile(marker, owner);
+  for (const folder of ['data', 'moved-images']) {
+    await fs.mkdir(path.join(directory, folder));
+    await fs.writeFile(path.join(directory, folder, 'private'), 'synthetic plaintext');
+  }
+  if (action === 'legacy' || action === 'unregistered') {
+    await fs.mkdir(path.dirname(image));
+    if (action === 'unregistered')
+      await fs.writeFile(path.join(directory, imageReceipt), await stageIdentity(path.dirname(image)) + '\n');
+    await fs.writeFile(image, 'unknown');
+  } else {
+    const open = files.open;
+    const failure = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === path.join(directory, imageReceipt)) {
+        const write = handle.writeFile.bind(handle);
+        vi.spyOn(handle, 'writeFile').mockImplementation(async (...values) => {
+          if ((await fs.stat(image).catch(() => null))?.size)
+            throw Object.assign(Error('receipt storage full'), { code: 'ENOSPC' });
+          return write(...values);
+        });
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    try {
+      const images = await createImageStage(directory);
+      try {
+        await expect(images.write(1, { extension: 'png', bytes: Buffer.from('private image') },
+          new AbortController().signal)).rejects.toMatchObject({ code: 'ENOSPC' });
+      } finally { await images.close(); }
+    } finally { failure.mockRestore(); syncBuiltinESMExports(); }
+    if (action === 'replacement') {
+      await fs.rename(image, path.join(root, 'original'));
+      await fs.writeFile(image, 'unknown');
+    }
+  }
+  await recoverAccountExports(root);
+  for (const folder of ['data', 'moved-images'])
+    await expect(fs.lstat(path.join(directory, folder))).rejects.toMatchObject({ code: 'ENOENT' });
+  if (action !== 'interrupted') {
+    expect(await fs.readFile(image, 'utf8')).toBe('unknown');
+    expect(await fs.readFile(marker, 'utf8')).toBe(owner);
+    await fs.unlink(image);
+    await recoverAccountExports(root);
+  }
+  await expect(fs.lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('uses the local export operation lease when a crashed writer PID has been reused', async () => {
@@ -133,8 +309,9 @@ it('holds the source-stage lease until cleanup and keeps it separate from output
       const owner = JSON.parse(await fs.readFile(path.join(stage, '.owner'), 'utf8'));
       token = owner.token;
       const stat = await fs.lstat(stage, { bigint: true });
-      expect(owner).toEqual({ kind: 'voxcue-account-export', version: 3, stage: 'voxcue-account-export-' + token,
-        token, identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/') });
+      expect(owner).toEqual({ kind: 'voxcue-account-export', version: 4, stage: 'voxcue-account-export-' + token,
+        token, identity: [stat.dev, stat.ino, stat.birthtimeNs].join('/'),
+        data: await stageIdentity(source), moved: await stageIdentity(path.join(stage, 'moved-images')) });
       expect(await operationLeaseAbsent('account-export-stage', token)).toBe(false);
       expect(await operationLeaseAbsent('account-export', token)).toBe(true);
       await fs.writeFile(output, 'complete synthetic export');
@@ -151,6 +328,33 @@ it('holds the source-stage lease until cleanup and keeps it separate from output
     await expect(fs.lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await operationLeaseAbsent('account-export-stage', token)).toBe(true);
   } finally { await archive.dispose(); }
+});
+it.each(['data', 'moved-images'])('preserves a replacement %s and cleans only the original sibling', async name => {
+  const root = await temporaryDirectory('export-replaced-folder'), userData = path.join(root, 'profile');
+  await fs.mkdir(userData);
+  const temporary = vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  const archive = new AccountArchive({ userData, choose: async () => path.join(root, 'output.zip'),
+    image: async () => { throw Error('unexpected image'); } });
+  try {
+    const start = await archive.call('local', { action: 'begin', files: 1 });
+    if (!start.ok || !start.token) throw Error('fixture failed');
+    const rootName = (await fs.readdir(root)).find(entry => entry.startsWith('voxcue-account-export-'))!;
+    const stage = path.join(root, rootName), target = path.join(stage, name);
+    const sibling = path.join(stage, name === 'data' ? 'moved-images' : 'data');
+    await fs.writeFile(path.join(sibling, 'private'), 'synthetic plaintext');
+    await fs.rename(target, path.join(root, 'original'));
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, 'private'), 'unknown');
+    expect(await archive.call('local', { action: 'file', token: start.token,
+      kind: 'personal', size: 0, name: 'info.txt' })).toEqual({ ok: false, error: '临时导出路径已变化。' });
+    await expect(fs.lstat(sibling)).rejects.toMatchObject({ code: 'ENOENT' });
+    await recoverAccountExports(root);
+    expect(await fs.readFile(path.join(target, 'private'), 'utf8')).toBe('unknown');
+    await fs.rename(target, path.join(root, 'saved'));
+    await fs.rename(path.join(root, 'original'), target);
+    await recoverAccountExports(root);
+    await expect(fs.lstat(stage)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { temporary.mockRestore(); await archive.dispose(); }
 });
 it.each(['cancel', 'finish'] as const)('protects a replaced export stage or owner during %s', async action => {
   const root = await temporaryDirectory('export-replaced');
