@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { probe } from './window-probe.mjs';
+import { probe, stableTarget } from './window-probe.mjs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { testRoot } from '../../../shared/test/scripts/test-workspace.mjs';
@@ -26,12 +26,12 @@ export async function checkImageSaveHit(app, page, viewer) {
     for (const dark of [false, true]) {
       await page.evaluate((dark) => document.documentElement.classList.toggle('dark', dark), dark);
       await close.focus();
-      const box = await save.boundingBox();
+      const box = await stableTarget(save, (area) => area);
       assert.equal(Math.round(box.width * 64), 36 * 64);
       assert.equal(Math.round(box.height * 64), 36 * 64);
       const icon = await save.locator('svg').boundingBox();
-      assert.equal(Math.round(icon.width * 64), 17 * 64);
-      assert.equal(Math.round(icon.height * 64), 17 * 64);
+      assert.equal(Math.round(icon.width * 64), 16 * 64);
+      assert.equal(Math.round(icon.height * 64), 16 * 64);
       const point = async (dx, dy, area = box) =>
         app.evaluate(
           ({ BrowserWindow, screen }, value) => {
@@ -101,13 +101,18 @@ export async function checkImageSaveHit(app, page, viewer) {
         [0, -16],
         [0, 16],
       ]) {
+        // Reopening shows the image before the dialog reaches its final position.
+        const location = await stableTarget(close, (area) => point(dx, dy, area));
         const closeBox = await close.boundingBox();
         assert.equal(Math.round(closeBox.width * 64), 36 * 64);
         assert.equal(Math.round(closeBox.height * 64), 36 * 64);
         const closeIcon = await close.locator('svg').boundingBox();
         assert.equal(Math.round(closeIcon.width * 64), 16 * 64);
         assert.equal(Math.round(closeIcon.height * 64), 16 * 64);
-        const location = await point(dx, dy, closeBox);
+        assert.ok(await close.evaluate((node, [x, y]) => {
+          const rect = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(rect.x + rect.width / 2 + x, rect.y + rect.height / 2 + y));
+        }, [dx, dy]), `Close target missed at ${dx},${dy}`);
         assert.equal(probe('hit', before.handle, location.x, location.y).expected, true);
         assert.equal(probe('hittest', before.handle, location.x, location.y).result, 1);
         probe('click', before.handle, location.x, location.y);

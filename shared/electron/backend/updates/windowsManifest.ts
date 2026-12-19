@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto';
+import os from 'node:os';
 import { manifestFile, type ReleaseCandidate, type ReleaseTarget } from './releases';
 import { platformUpdateInfo, validatePlatformUpdate, type PlatformUpdateInfo } from './cache';
 
@@ -79,7 +80,7 @@ export function validateSignedWindowsUpdate(
 ) {
   if (target !== 'windows-x64') throw Error('Wrong Windows update target');
   const info = validatePlatformUpdate(value, target);
-  return signedWindowsUpdate(
+  const signed = signedWindowsUpdate(
     {
       ...info,
       files: info.files.map((file) => ({
@@ -90,4 +91,15 @@ export function validateSignedWindowsUpdate(
     info.selectedRelease,
     publicKey,
   );
+  // Check before publishing a cached offer. The stock updater checks later
+  // and its semver parser cannot compare all valid Windows version lengths.
+  if (signed.minimumSystemVersion) {
+    const system = os.release().split('.').map(Number);
+    for (const [index, required] of signed.minimumSystemVersion.split('.').map(Number).entries()) {
+      const current = system[index] ?? 0;
+      if (!Number.isSafeInteger(current) || current < required) throw Error('Update requires a newer Windows version');
+      if (current > required) break;
+    }
+  }
+  return signed;
 }

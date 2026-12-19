@@ -36,7 +36,6 @@
 .record-player {
   --key: 32px;
   --gap: 6px;
-  --inset: calc(4px + 8px * var(--player-expansion));
   --step: calc(var(--key) + var(--gap));
   --options-width: var(--key);
   --compact-extra: calc((var(--gap) + var(--options-width)) * var(--player-peek) * (1 - var(--player-expansion)));
@@ -74,6 +73,9 @@
   corner-shape: superellipse(2);
 }
 .record-player-controls {
+  /* Centre the compact row inside the actual device-pixel border. Expansion
+     adds 24px per side vertically, but only 8px to the horizontal inset. */
+  --inset: calc((100cqh - var(--key)) / 2 - 16px * var(--player-expansion));
   /* In split view leave four intervals from Locate to the first option. */
   --option-left: max(4px + var(--step), 100cqw - var(--inset) - var(--options-width));
   --skip-step: min(var(--step), (var(--option-left) - var(--inset)) / 4);

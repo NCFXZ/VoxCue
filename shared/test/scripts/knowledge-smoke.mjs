@@ -137,7 +137,11 @@ try {
   await cloud.press('Enter');
   await popover.waitFor();
   await cloud.press('Tab');
+  const openSyncSettings = popover.getByRole('button', { name: '前往设置', exact: true });
+  assert.equal(await openSyncSettings.evaluate(button => button === document.activeElement), true);
+  await page.keyboard.press('Shift+Tab');
   await popover.waitFor({ state: 'detached' });
+  assert.equal(await cloud.evaluate(button => button === document.activeElement), true);
   await cloud.click();
   await popover.waitFor();
   await cloud.click();

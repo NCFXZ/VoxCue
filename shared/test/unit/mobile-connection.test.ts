@@ -839,7 +839,7 @@ it.each([
   expect(socket.sent.at(-1)).toMatchObject({ command: { action: 'set-draft', text: next, expectedRevision: 2 } });
 });
 
-it.each(['before', 'after'])('syncs edits made %s a clearing snapshot while the ask ACK is missing', async order => {
+it.each(['before', 'after', 'during composition'])('syncs edits made %s a clearing snapshot while the ask ACK is missing', async order => {
   const { controller, socket } = await connect(
     snapshot({ inputDraft: { text: 'First', revision: 1, manual: true } }),
   );
@@ -847,24 +847,89 @@ it.each(['before', 'after'])('syncs edits made %s a clearing snapshot while the 
   await vi.advanceTimersByTimeAsync(0);
   const sent = socket.sent.at(-1)!;
   if (sent.type !== 'command' || sent.command.action !== 'ask') throw Error('Missing ask');
-  if (order === 'before') controller.setDraft('Next');
+  if (order === 'during composition') controller.setComposing(true);
+  if (order !== 'after') controller.setDraft('Next');
   socket.receive({ type: 'snapshot', sequence: 2, snapshot: snapshot({
     revision: 2, inputDraft: { text: '', revision: 2, manual: false },
   }) });
+  expect(controller.getState()).toMatchObject({ status: 'ready', pending: true, pendingAction: 'sendQuestion' });
+  if (order === 'during composition') controller.setComposing(false);
   if (order === 'after') controller.setDraft('Next');
   await vi.advanceTimersByTimeAsync(400);
   expect(socket.sent.at(-1)).toMatchObject({ command: { action: 'set-draft', text: 'Next', expectedRevision: 2 } });
-  expect(controller.getState()).toMatchObject({ pendingAction: 'sendQuestion', draft: 'Next', draftDirty: false });
+  expect(controller.getState()).toMatchObject({ status: 'ready', pendingAction: 'sendQuestion', draft: 'Next', draftDirty: false });
+  await controller.sendQuestion();
+  expect(socket.sent.filter(entry => entry.type === 'command' && entry.command.action === 'ask')).toHaveLength(1);
   socket.close();
   await vi.advanceTimersByTimeAsync(1000);
   const resumed = latest();
   resumed.open();
   paired(resumed, snapshot({ revision: 3, inputDraft: { text: 'PC newer', revision: 4, manual: true } }), 3);
+  expect(controller.getState().status).toBe('syncing');
+  expect(fetchPair).toHaveBeenCalledTimes(1);
   resumed.receive({ type: 'result', result: { requestId: sent.command.requestId, ok: true, inputDraftRevision: 2 } });
   await request;
   await vi.advanceTimersByTimeAsync(500);
   expect(controller.getState()).toMatchObject({ status: 'ready', draft: 'PC newer', draftDirty: false });
   expect(resumed.sent.filter(entry => entry.type === 'command')).toHaveLength(0);
+});
+
+async function endAskDuringComposition(outcome: string) {
+  const { controller, socket } = await connect(
+    snapshot({ inputDraft: { text: 'First', revision: 1, manual: true } }),
+  );
+  const request = controller.sendQuestion();
+  await vi.advanceTimersByTimeAsync(0);
+  const sent = socket.sent.at(-1)!;
+  if (sent.type !== 'command' || sent.command.action !== 'ask') throw Error('Missing ask');
+  controller.setComposing(true);
+  controller.setDraft('下一');
+  socket.receive({ type: 'snapshot', sequence: 2, snapshot: snapshot({
+    revision: 2, inputDraft: { text: '', revision: 2, manual: false },
+  }) });
+  if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(27_000);
+  else socket.receive({
+    type: 'result', result: { requestId: sent.command.requestId, ok: false, error: 'request-unknown' },
+  });
+  await request;
+  expect(controller.getState()).toMatchObject({ pending: false, draft: '下一', errorCode: 'command-result-unknown' });
+  expect(socket.sent.filter(entry => entry.type === 'command')).toHaveLength(1);
+  return { controller, socket };
+}
+
+it.each(['request-unknown', 'timeout'])('keeps the next IME draft when the previous ask ends with %s before composition ends', async outcome => {
+  const { controller, socket } = await endAskDuringComposition(outcome);
+  if (outcome === 'timeout') socket.receive({ type: 'snapshot', sequence: 3, snapshot: snapshot({
+    revision: 3, inputDraft: { text: '', revision: 2, manual: false },
+  }) });
+  controller.setDraft('下一题');
+  controller.setComposing(false);
+  expect(controller.getState()).toMatchObject({ draft: '下一题', draftDirty: true });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.sent.filter(entry => entry.type === 'command').map(entry => entry.command)).toMatchObject([
+    { action: 'ask', text: 'First' },
+    { action: 'set-draft', text: '下一题', expectedRevision: 2 },
+  ]);
+});
+
+it.each(['reconnect', 'new session', 'newer draft'])('takes the desktop draft after an unconfirmed ask and %s during IME', async change => {
+  const { controller, socket } = await endAskDuringComposition('request-unknown');
+  const remote = snapshot({
+    revision: 3, sessionEpoch: change === 'new session' ? 2 : 1,
+    inputDraft: change === 'newer draft'
+      ? { text: 'Desktop', revision: 3, manual: true }
+      : { text: '', revision: 2, manual: false },
+  });
+  if (change === 'reconnect') {
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    latest().open();
+    paired(latest(), remote, 3);
+  } else socket.receive({ type: 'snapshot', sequence: 3, snapshot: remote });
+  controller.setComposing(false);
+  expect(controller.getState()).toMatchObject({ draft: remote.inputDraft.text, draftDirty: false });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(Socket.all.flatMap(s => s.sent).filter(entry => entry.type === 'command')).toHaveLength(1);
 });
 
 it('resumes only the edited draft after ask result queries time out without a new snapshot', async () => {

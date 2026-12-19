@@ -64,18 +64,27 @@ export async function removeImageStage(root: string) {
   const current = await stageIdentity(folder).catch(absent);
   if (current) {
     if (current !== directory) throw changed();
+    let failure: unknown;
     for (const [index, entry] of entries.entries()) {
       const pending = entry.startsWith('+');
       if (pending && index !== entries.length - 1) continue;
       const [name, original] = (pending ? entry.slice(1) : entry).split(' ');
       if (!/^[1-9]\d{0,4}\.(png|jpg)$/.test(name)) throw changed();
       const file = path.join(folder, name);
-      const stat = await lstat(file, { bigint: true }).catch(absent);
-      if (!stat) continue;
-      if (!stat.isFile() || stat.nlink !== 1n || (pending ? identity(stat) : version(stat)) !== original)
-        throw changed();
-      await unlink(file);
+      try {
+        const stat = await lstat(file, { bigint: true }).catch(absent);
+        if (!stat) continue;
+        if (!stat.isFile() || stat.nlink !== 1n || (pending ? identity(stat) : version(stat)) !== original)
+          throw changed();
+        await unlink(file);
+      } catch (error) {
+        // Keep the receipt for retry, but don't strand the other verified images.
+        if (await stageIdentity(folder) !== directory || version(await lstat(marker, { bigint: true })) !== version(info))
+          throw changed();
+        failure ??= error;
+      }
     }
+    if (failure) throw failure;
     if (await stageIdentity(folder) !== directory) throw changed();
     await rmdir(folder);
   }

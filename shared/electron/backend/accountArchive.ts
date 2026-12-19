@@ -46,15 +46,16 @@ async function removeExportStage(root: string, identity: string, folders?: Stage
     if (await stageIdentity(root) !== identity) throw Error('临时导出路径已变化。');
   };
   const entries = await fs.readdir(root, { withFileTypes: true });
-  if (entries.some(entry => entry.isDirectory()
+  const unexpected = entries.some(entry => entry.isDirectory()
     ? !['data', 'images', 'moved-images'].includes(entry.name)
-    : !entry.isFile() || !['.owner', '资料.zip', imageReceipt].includes(entry.name)))
-    throw Error('临时导出路径已变化。');
-  // A busy or replaced entry must not strand the other independent plaintext.
-  // Keep the owner marker until every recognized entry is gone.
-  let failure: unknown;
+    : !entry.isFile() || !['.owner', '资料.zip', imageReceipt].includes(entry.name));
+  // Only v4 binds each plaintext folder independently. On an unexpected
+  // entry, preserve the unbound ZIP, the unknown item and the owner marker.
+  if (unexpected && !folders) throw Error('临时导出路径已变化。');
+  let failure: unknown = unexpected ? Error('临时导出路径已变化。') : undefined;
   for (const entry of entries) {
-    if (['.owner', 'images', imageReceipt].includes(entry.name)) continue;
+    const boundFolder = entry.isDirectory() && ['data', 'moved-images'].includes(entry.name);
+    if (!boundFolder && (unexpected || entry.name !== '资料.zip')) continue;
     await verifyRoot();
     const file = path.join(root, entry.name);
     try {
@@ -64,7 +65,7 @@ async function removeExportStage(root: string, identity: string, folders?: Stage
       await fs.rm(file, { recursive: entry.isDirectory(), force: true });
     } catch (error) { failure ??= error; }
   }
-  if (entries.some(entry => entry.name === 'images' || entry.name === imageReceipt)) {
+  if (entries.some(entry => (!unexpected && entry.name === 'images') || (entry.isFile() && entry.name === imageReceipt))) {
     await verifyRoot();
     await removeImageStage(root);
   }

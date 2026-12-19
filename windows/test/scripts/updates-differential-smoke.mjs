@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -52,6 +52,8 @@ async function release(option) {
 }
 const from = await release('--from-release');
 const to = await release('--to-release');
+const probeBytes = 1024 ** 2;
+const probesExpected = to.size >= 16 * 1024 ** 2;
 const operations = computeOperations(from.blocks, to.blocks, { info() {}, warn() {} });
 const changed = operations.filter(operation => operation.kind === OperationKind.DOWNLOAD);
 const changedBytes = changed.reduce((sum, operation) => sum + operation.end - operation.start, 0);
@@ -59,7 +61,8 @@ assert.ok(changedBytes > 0 && changedBytes < to.size, 'This release pair must ha
 console.log(JSON.stringify({ authenticatedReleases: [from.metadata.version, to.metadata.version],
   fullBytes: to.size, expectedChangedBytes: changedBytes, expectedRangeRequests: changed.length }));
 
-let mode, downloadSource, counts, injectedCorruption = false;
+let mode, checkSource, preferred, downloadSource, counts, injectedCorruption = false;
+const probes = new Map();
 const allResults = [];
 const testsFailover = () => mode === 'failover-full' || mode === 'failover-after-delta';
 const skipsBaseline = () => mode === 'missing-base' || mode === 'failover-full';
@@ -121,16 +124,19 @@ async function proxyMirror(response, source, name, range) {
   }
 }
 const server = createServer((request, response) => {
-  const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+  const { pathname, searchParams } = new URL(request.url, 'http://127.0.0.1');
   response.on('error', () => {});
   if (pathname === '/cdn-cgi/trace') {
-    counts.region++;
-    response.end(downloadSource === 'cnb' ? 'loc=CN\n' : 'loc=GB\n');
+    const stage = searchParams.get('stage');
+    assert.ok(stage === 'check' || stage === 'download');
+    counts.region[stage]++;
+    const source = stage === 'check' ? checkSource : preferred;
+    response.end(source === 'cnb' ? 'loc=CN\n' : 'loc=GB\n');
     return;
   }
   if (pathname === '/repos/NCPub/VoxCue-release/releases' ||
       pathname === '/voxcue-release/voxcue-release/-/git/raw/main/releases.json') {
-    assert.equal(pathname.includes('releases.json'), downloadSource === 'cnb', 'Selected country must select its own version feed');
+    assert.equal(pathname.includes('releases.json'), checkSource === 'cnb', 'Selected country must select its own version feed');
     counts.releases++;
     const asset = (name, size) => ({ name, size, state: 'uploaded' });
     const releases = [{
@@ -140,16 +146,34 @@ const server = createServer((request, response) => {
       ],
     }];
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(
-      downloadSource === 'cnb' ? { schemaVersion: 1, releases } : releases));
+      checkSource === 'cnb' ? { schemaVersion: 1, releases } : releases));
     return;
   }
   const match = /^\/(?:NCPub\/VoxCue-release\/releases|voxcue-release\/voxcue-release\/-\/releases)\/download\/([^/]+)\/([^/]+)$/.exec(pathname);
   const assetSource = pathname.startsWith('/voxcue-release/') ? 'cnb' : 'github';
-  if (match && assetSource !== downloadSource)
-    assert.ok(testsFailover() && counts.fullSources.length === 1,
-      'The alternate source must wait for the primary full transfer to fail');
   const source = [from, to].find(item => item.candidate.tag === match?.[1]);
   if (!source) { response.writeHead(404).end(); return; }
+  if (searchParams.has('probe')) {
+    assert.ok(probesExpected && source === to && match[2] === to.name);
+    assert.equal(request.headers.range, `bytes=0-${probeBytes - 1}`);
+    assert.equal(probes.has(assetSource), false, 'Only one probe per source and transfer');
+    probes.set(assetSource, response);
+    counts.probeSources.push(assetSource);
+    if (probes.size < 2) return;
+    // Two unavailable probes force the changed-egress case to rely on its
+    // fresh region lookup. Otherwise only the expected winner supplies bytes.
+    for (const [endpoint, peer] of probes) {
+      if (checkSource !== preferred || endpoint !== downloadSource) { peer.writeHead(503).end(); continue; }
+      counts.probeBytes += probeBytes;
+      peer.writeHead(206, { 'Content-Range': `bytes 0-${probeBytes - 1}/${to.size}`, 'Content-Length': probeBytes });
+      createReadStream(to.binary, { start: 0, end: probeBytes - 1 }).pipe(peer);
+    }
+    return;
+  }
+  if (match[2] === 'latest.yml') assert.equal(assetSource, checkSource);
+  else if (assetSource !== downloadSource)
+    assert.ok(testsFailover() && counts.fullSources.length === 1,
+      'The alternate source must wait for the primary full transfer to fail');
   if (match[2] === 'latest.yml') {
     counts.manifests++;
     if (mirror) void proxyMirror(response, source, match[2]);
@@ -240,7 +264,20 @@ try {
         throw Error('Unexpected update request: ' + url.href);
       return new URL(url.pathname + url.search, 'http://127.0.0.1:' + port);
     }
-    session.fetch = (input, init) => fetch(localUrl(input).href, init);
+    let stage, firstFull;
+    session.fetch = (input, init) => {
+      const url = localUrl(input);
+      if (url.pathname === '/cdn-cgi/trace') url.searchParams.set('stage', stage);
+      // Only the selection requests use fetch for a zero-based prefix.
+      // NSIS ranges use httpExecutor even when they start at byte zero.
+      const range = new Headers(init?.headers).get('range');
+      if (range?.startsWith('bytes=0-')) url.searchParams.set('probe', '1');
+      if (!range && url.pathname.endsWith('.exe') && !firstFull) {
+        const { phase, progress } = globalThis.activeDifferentialUpdates.state();
+        firstFull = { phase, progress };
+      }
+      return fetch(url.href, init);
+    };
     globalThis.runDifferentialCase = async directory => {
       const fs = require('node:fs');
       const path = require('node:path');
@@ -271,15 +308,22 @@ try {
       const messages = [];
       updater.logger = { info() {}, warn() {}, debug: null, error: message => messages.push(String(message)) };
       const delivery = [];
+      let deltaPeak = 0;
+      firstFull = undefined;
       const updates = new UpdateService({ currentVersion: version, autoDownload: false, driver,
         captureOperations: () => ({ record: event => { if (event.type === 'update_delivery') delivery.push(event); } }),
-        isInterviewActive: () => false, prepareInstall: async () => { throw Error('Installation forbidden'); }, emit() {} });
+        isInterviewActive: () => false, prepareInstall: async () => { throw Error('Installation forbidden'); },
+        emit(state) {
+          if (!firstFull && state.phase === 'downloading') deltaPeak = Math.max(deltaPeak, state.progress);
+        } });
       globalThis.activeDifferentialUpdates = updates;
       const timer = setTimeout(() => void updates.dispose(), deadline);
       try {
+        stage = 'check';
         await updates.start();
+        stage = 'download';
         const state = await updates.download();
-        return { state, installer: updater.installerPath, messages, installAttempts, delivery,
+        return { state, installer: updater.installerPath, messages, installAttempts, delivery, deltaPeak, firstFull,
           autoInstall: updater.autoInstallOnAppQuit, differentialDisabled: updater.disableDifferentialDownload };
       } finally {
         clearTimeout(timer);
@@ -296,14 +340,32 @@ try {
 
   const cases = mirror ? (mirrorCase ? [mirrorCase] : ['incremental', 'range-failure']).map(mode => [mirrorSource, mode]) : [
     ['github', 'incremental'], ['github', 'missing-old-blockmap'], ['github', 'failover-full'],
-    ...['incremental', 'missing-base', 'missing-blockmap', 'missing-old-blockmap', 'range-failure', 'corrupt-range', 'failover-after-delta'].map(mode => ['cnb', mode])];
+    ...['incremental', 'missing-base', 'corrupt-base', 'missing-blockmap', 'missing-old-blockmap', 'range-failure', 'corrupt-range', 'failover-after-delta'].map(mode => ['cnb', mode])];
   for ([downloadSource, mode] of cases) {
-    counts = { region: 0, releases: 0, manifests: 0, blockmaps: 0, blockmapBytes: 0,
+    // Exercise a changed egress between actions, and a failed preferred probe
+    // separately. Neither can change the release authenticated by the check.
+    preferred = probesExpected && mode === 'missing-base' ? 'github' : downloadSource;
+    checkSource = !mirror && mode === 'incremental' && downloadSource === 'cnb' ? 'github' : preferred;
+    probes.clear();
+    counts = { region: { check: 0, download: 0 }, probeSources: [], probeBytes: 0,
+      releases: 0, manifests: 0, blockmaps: 0, blockmapBytes: 0,
       rangeRequests: 0, rangeBytes: 0, fullSources: [], fullBytes: 0 };
     injectedCorruption = false;
     const directory = path.join(testRoot, '更新 cache e\u0301', downloadSource + '-' + mode);
     await mkdir(path.join(directory, 'cache'), { recursive: true });
-    if (!skipsBaseline()) await copyFile(from.binary, path.join(directory, 'cache/installer.exe'));
+    const baseline = path.join(directory, 'cache/installer.exe');
+    if (!skipsBaseline()) await copyFile(from.binary, baseline);
+    if (mode === 'corrupt-base') {
+      const offset = operations.find(operation => operation.kind === OperationKind.COPY).start;
+      const file = await open(baseline, 'r+');
+      try {
+        const byte = Buffer.alloc(1);
+        assert.equal((await file.read(byte, 0, 1, offset)).bytesRead, 1);
+        byte[0] ^= 0xff;
+        assert.equal((await file.write(byte, 0, 1, offset)).bytesWritten, 1);
+        injectedCorruption = true;
+      } finally { await file.close(); }
+    }
     const preserved = !mirror && downloadSource === 'cnb' && mode === 'incremental'
       ? path.join(directory, 'cache/pending', 'temp-' + to.name) : undefined;
     if (preserved) {
@@ -323,18 +385,23 @@ try {
       method: mode === 'incremental' ? 'delta' : skipsBaseline() ? 'full' : 'full_fallback',
       targetVersion: to.metadata.version,
     }]);
-    assert.equal(counts.region, 1);
+    assert.deepEqual(counts.region, { check: 1, download: 1 });
+    assert.deepEqual(counts.probeSources.toSorted(), probesExpected ? ['cnb', 'github'] : []);
+    assert.equal(counts.probeBytes, probesExpected && checkSource === preferred ? probeBytes : 0);
     assert.equal(counts.releases, 1);
     assert.equal(counts.manifests, 1);
     if (skipsBaseline()) assert.equal(counts.blockmaps, 0, 'No blockmaps without a usable installer baseline');
     else assert.ok(counts.blockmaps > 0, 'A usable baseline starts a differential transfer');
     if (mode === 'incremental') {
+      assert.equal(result.firstFull, undefined);
       assert.equal(counts.rangeRequests, changed.length);
       assert.equal(counts.rangeBytes, changedBytes);
       assert.deepEqual(counts.fullSources, [], 'Successful differential download needs no full installer');
       assert.ok(counts.rangeBytes + counts.blockmapBytes < to.size);
       assert.equal(result.messages.some(message => message.includes('fallback to full download')), false);
     } else {
+      assert.deepEqual(result.firstFull, { phase: 'downloading', progress: 0 },
+        'Full download must start at zero before any full response arrives');
       const alternate = downloadSource === 'cnb' ? 'github' : 'cnb';
       assert.deepEqual(counts.fullSources, testsFailover() ? [downloadSource, alternate] : [downloadSource],
         'Each full transfer must use the selected source order exactly once');
@@ -346,12 +413,13 @@ try {
       }
       assert.equal(result.messages.some(message => message.includes('fallback to full download')), !skipsBaseline(), JSON.stringify(result.messages));
       if (mode === 'range-failure' || mode === 'failover-after-delta') assert.ok(counts.rangeRequests > 0);
-      if (mode === 'corrupt-range') {
+      if (mode === 'corrupt-range' || mode === 'corrupt-base') {
         assert.equal(injectedCorruption, true);
+        assert.equal(result.deltaPeak, 100, 'NSIS finished the differential transfer before detecting corruption');
         assert.ok(result.messages.some(message => /sha512 checksum mismatch/i.test(message)), JSON.stringify(result.messages));
       }
     }
-    const summary = { source: downloadSource, mode, ...counts, sha512Verified: true, signedManifestVerified: true, installed: false };
+    const summary = { checkSource, preferred, source: downloadSource, mode, ...counts, sha512Verified: true, signedManifestVerified: true, installed: false };
     allResults.push(summary);
     console.log(JSON.stringify(summary));
   }

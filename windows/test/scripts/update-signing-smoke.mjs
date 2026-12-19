@@ -21,6 +21,7 @@ for (const file of [
   'backend/updates/releases.js',
   'backend/updates/cache.js',
   'backend/atomicFile.js',
+  'backend/cancellable.js',
   'backend/downloads.js',
   'contracts/releaseRepository.js',
   'contracts/versions.js',

@@ -193,7 +193,12 @@ try {
   const syncing = badge('正在同步');
   assert.equal(await syncing.getAttribute('aria-busy'), 'true');
   assert.equal(await syncing.evaluate(el => el === document.activeElement), true);
-  const icon = label => badge(label).locator('svg').evaluate(el => el.innerHTML);
+  const icon = async label => {
+    const trigger = badge(label);
+    await trigger.waitFor();
+    await trigger.locator('.action-exit svg').waitFor({ state: 'detached' });
+    return trigger.locator('svg').evaluate(el => el.innerHTML);
+  };
   const syncingIcon = await icon('正在同步');
   await page.evaluate(() => window.conflictFixture.settle());
   const doneIcon = await icon('已同步');
@@ -210,17 +215,17 @@ try {
   assert.equal(icons.get('error'), icons.get('conflict'));
   assert.equal(new Set([syncingIcon, doneIcon, icons.get('unsynced'), icons.get('error')]).size, 4);
 
-  for (const status of ['synced', 'unsynced', 'checking', 'paused']) {
+  for (const status of ['synced', 'unsynced', 'checking', 'paused', 'error']) {
     await page.evaluate(status => window.conflictFixture.badge(status, false), status);
     assert.equal(await icon('同步已关闭'), icons.get('unsynced'));
+    await badge('同步已关闭').click();
+    await popup.getByText('同步已关闭', { exact: true }).waitFor();
+    assert.equal(await popup.getByRole('button', { name: '自动同步' }).count(), 0);
+    await popup.getByRole('button', { name: '前往设置', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.closest('[data-settings-target="sync-knowledgebase"]'));
+    assert.equal(await page.getByRole('switch', { name: '同步知识库' }).getAttribute('aria-checked'), 'false');
+    await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   }
-  await badge('同步已关闭').click();
-  await popup.getByText('同步已关闭', { exact: true }).waitFor();
-  assert.equal(await popup.getByRole('button', { name: '自动同步' }).count(), 0);
-  await popup.getByRole('button', { name: '前往设置', exact: true }).click();
-  await page.waitForFunction(() => document.activeElement?.closest('[data-settings-target="sync-knowledgebase"]'));
-  assert.equal(await page.getByRole('switch', { name: '同步知识库' }).getAttribute('aria-checked'), 'false');
-  await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   await page.evaluate(() => window.conflictFixture.badge('paused'));
   await badge('已暂停同步').click();
   await popup.getByRole('button', { name: '自动同步', exact: true }).click();

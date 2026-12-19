@@ -234,7 +234,9 @@ const service=new RemoteConnectionService({
       snapshot.answers.at(-1).status='stopped';snapshot.generating=false;
       snapshot.capabilities.stopAnswer=false;snapshot.capabilities.sendQuestion=true;
     }
-    snapshot.revision++;service.updateSnapshot(structuredClone(snapshot));return result;
+    snapshot.revision++;service.updateSnapshot(structuredClone(snapshot));
+    if(command.action==='ask')await globalThis.mobileUi.askReply?.promise;
+    return result;
   }
 });
 globalThis.mobileUi={service,snapshot};
@@ -332,13 +334,17 @@ try {
   await mute.waitFor();
   await setLanguage('en', 'Close');
   assert.doesNotMatch(await page.locator('body').innerText(), /\p{Script=Han}/u);
-  await input.fill('Shared synthetic question');
-  await app.evaluate(async () => {
-    const deadline = Date.now() + 5000;
-    while (globalThis.mobileUi.snapshot.inputDraft.text !== 'Shared synthetic question' && Date.now() < deadline)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  assert.equal(await app.evaluate(() => globalThis.mobileUi.snapshot.inputDraft.text), 'Shared synthetic question');
+  const editSharedDraft = async text => {
+    await input.fill(text);
+    const desktopDraft = await app.evaluate(async (_, text) => {
+      const deadline = Date.now() + 5000;
+      while (globalThis.mobileUi.snapshot.inputDraft.text !== text && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 20));
+      return globalThis.mobileUi.snapshot.inputDraft.text;
+    }, text);
+    assert.equal(desktopDraft, text);
+  };
+  await editSharedDraft('Shared synthetic question');
   await page.getByRole('switch', { name: 'Turn microphone off', exact: true }).click();
   await page.getByRole('switch', { name: 'Turn microphone on', exact: true }).waitFor();
   assert.equal(await app.evaluate(() => globalThis.mobileUi.snapshot.microphoneMuted), true);
@@ -359,6 +365,7 @@ try {
   await page.locator('.mobile-auto-answer[aria-checked="false"]').click();
   await page.locator('.mobile-auto-answer[aria-checked="true"]').waitFor();
   await assertDotSize('Auto answer on dot size');
+  await app.evaluate(() => { globalThis.mobileUi.askReply = Promise.withResolvers(); });
   await checkPending(
     'ask',
     page.getByRole('button', { name: 'Send', exact: true }),
@@ -367,12 +374,21 @@ try {
   const stop = page.getByRole('button', { name: 'Stop answer', exact: true });
   await stop.waitFor();
   assert.equal(await input.inputValue(), '');
+  assert.equal(await input.isEnabled(), true);
+  assert.equal(await stop.isDisabled(), true);
+  await editSharedDraft('Next synthetic question');
+  assert.equal(await app.evaluate(() => globalThis.mobileUi.snapshot.answers.length), 2);
+  await app.evaluate(() => {
+    globalThis.mobileUi.askReply.resolve();
+    delete globalThis.mobileUi.askReply;
+  });
   await checkPending(
     'stop-answer',
     stop,
     page.getByRole('button', { name: 'Stopping…', exact: true }),
   );
   await page.getByText('Stopped', { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), 'Next synthetic question');
   for (const [content, status] of [[opening, 'streaming'], [longMarkdown, 'completed']]) {
     await app.evaluate((_electron, { content, status }) => {
       const { service, snapshot } = globalThis.mobileUi;
@@ -449,6 +465,7 @@ try {
 } finally {
   await app.evaluate(() => {
     globalThis.mobileUi.delayedCommand?.release();
+    globalThis.mobileUi.askReply?.resolve();
     globalThis.mobileUi.service.disconnect();
   }).catch(() => {});
   await closeUiApp(app);

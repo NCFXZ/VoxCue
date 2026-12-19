@@ -154,10 +154,10 @@ for (const dependency of [
     dependency,
   );
 for (const [name, version] of [
-  ['@microsoft/copilot-sdk', '2.0.15'],
-  ['@microsoft/copilot-sdk-win32-x64', '2.0.15'],
-  ['@openai/codex', '0.178.0'],
-  ['@openai/codex-win32-x64', '0.178.0-win32-x64'],
+  ['@microsoft/copilot-sdk', '2.0.16'],
+  ['@microsoft/copilot-sdk-win32-x64', '2.0.16'],
+  ['@openai/codex', '0.179.0'],
+  ['@openai/codex-win32-x64', '0.179.0-win32-x64'],
   ['zod', '4.6.7'],
   ['word-extractor', '1.0.4'],
   ['chardet', '2.2.0'],

@@ -439,6 +439,7 @@ try {
   await floating.getByRole('button', { name: '面试设置', exact: true }).click();
   const activeSettings = floating.getByRole('dialog', { name: '面试设置', exact: true });
   const activeEffort = activeSettings.getByRole('button', { name: '面试回答模型', exact: true });
+  await activeEffort.waitFor();
   await assertControlRows(activeSettings);
   const liveMenu = await openModelMenu(floating, '面试回答模型', '面试思考强度');
   await checkRefresh(floating, liveMenu, 'live-interview-new-model');

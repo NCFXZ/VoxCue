@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PersonalInfoPanel } from '../../src/components/PersonalInfoPanel';
 import { usePreparation } from '../../../shared/src/stores/preparation';
 import { useChatConnection } from '../../../shared/src/stores/chatConnection';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
@@ -499,9 +502,6 @@ it('allows closing after a failed initial read without replacing unreadable chat
 it('allows clearing an unavailable knowledge base while preventing a new selection', async () => {
   vi.stubGlobal('window', { desktop: { components: vi.fn() } });
   usePreparation.setState({ selectedKnowledgeBaseId: 'previous' });
-  const { PersonalInfoPanel } = await import('../../src/components/PersonalInfoPanel');
-  const { renderToStaticMarkup } = await import('react-dom/server');
-  const { createElement } = await import('react');
   const store = await import('../../src/stores/preparation');
   const selected = usePreparation.getState();
   const hook = vi.spyOn(store, 'usePreparation').mockReturnValue(selected);

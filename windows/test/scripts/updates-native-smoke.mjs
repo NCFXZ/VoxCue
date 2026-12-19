@@ -1,7 +1,7 @@
 import { testRoot, electron } from '../../../shared/test/scripts/test-workspace.mjs';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -31,9 +31,8 @@ assert.equal(path.dirname(installer), output);
 const installerSize = (await stat(installer)).size;
 const bad = Buffer.from('synthetic corrupted update');
 let corrupt = true;
-let holdInstaller = false;
-let heldInstaller;
-let installerHeld;
+const prefixSize = 32 * 1024;
+let interruption, heldInstaller, mirrorRange;
 const transportCounts = { releases: 0, manifests: 0, installers: 0 };
 const platformRequests = [];
 const server = createServer((request, response) => {
@@ -67,15 +66,27 @@ const server = createServer((request, response) => {
   } else if (name === '/platform-manifest') {
     transportCounts.manifests++;
     response.writeHead(200, { 'Content-Type': 'text/yaml' }).end(metadata);
-  } else if (name === '/platform-installer') {
+  } else if (name === '/platform-installer/github' || name === '/platform-installer/cnb') {
     transportCounts.installers++;
     if (corrupt) response.writeHead(200, { 'Content-Length': bad.length }).end(bad);
-    else if (holdInstaller) {
+    else if (interruption === 'timeout') {
+      // Force the second endpoint to reach the real connection deadline.
+      if (name.endsWith('/github')) response.writeHead(503).end();
+    } else if (interruption && name.endsWith('/cnb')) {
+      assert.equal(request.headers.range, `bytes=${prefixSize}-${installerSize - 1}`);
+      mirrorRange = request.headers.range;
+      if (interruption === 'backoff') response.writeHead(503).end();
+      else if (interruption === 'resume') {
+        response.writeHead(206, { 'Content-Length': installerSize - prefixSize,
+          'Content-Range': `bytes ${prefixSize}-${installerSize - 1}/${installerSize}` });
+        response.end(fixtureBytes.subarray(prefixSize));
+      }
+    } else if (interruption) {
+      assert.equal(request.headers.range, undefined);
       heldInstaller = response;
       response.writeHead(200, { 'Content-Length': installerSize });
-      response.write(fixtureBytes.subarray(0, 32 * 1024));
+      response.write(fixtureBytes.subarray(0, prefixSize));
       response.once('close', () => { if (heldInstaller === response) heldInstaller = undefined; });
-      installerHeld?.();
     }
     else {
       response.writeHead(200, { 'Content-Length': installerSize });
@@ -221,8 +232,8 @@ try {
       const { UpdateService } = require(
         root + '/dist-electron/shared/electron/backend/updates/service.js',
       );
+      const { validatePlatformUpdate } = require(root + '/dist-electron/shared/electron/backend/updates/cache.js');
       const fetchers = new WeakMap();
-      const downloaders = new WeakMap();
       globalThis.platformRequests = [];
       globalThis.platformSignatureChecks = [];
       globalThis.createPlatformUpdates = (autoDownload = true, cacheName = 'platform') => {
@@ -238,9 +249,9 @@ try {
       const originalFetch = fetchers.get(updateSession);
       updateSession.fetch = (input, init) => {
         const url = new URL(String(input));
+        globalThis.platformRequests.push(url.href);
         if (url.href === 'https://www.cloudflare-cn.com/cdn-cgi/trace')
           return Promise.resolve(new Response('loc=GB\n'));
-        globalThis.platformRequests.push(url.href);
         if (
           url.origin === 'https://api.github.com' &&
           url.pathname === '/repos/NCPub/VoxCue-release/releases'
@@ -252,23 +263,19 @@ try {
           url.pathname.endsWith('/latest.yml')
         )
           return originalFetch('http://127.0.0.1:' + port + '/platform-manifest', init);
-        throw Error('Unexpected provider request');
-      };
-      if (!downloaders.has(updater.httpExecutor))
-        downloaders.set(updater.httpExecutor, updater.httpExecutor.download.bind(updater.httpExecutor));
-      const originalDownload = downloaders.get(updater.httpExecutor);
-      updater.httpExecutor.download = (url, destination, options) => {
         const github = url.origin === 'https://github.com' &&
           url.pathname.startsWith('/NCPub/VoxCue-release/releases/download/windows-native-v');
         const cnb = url.origin === 'https://cnb.cool' &&
           url.pathname.startsWith('/voxcue-release/voxcue-release/-/releases/download/windows-native-v');
-        if (!github && !cnb) throw Error('Unexpected native download URL');
-        globalThis.platformRequests.push(url.href);
-        return originalDownload(
-          new URL('http://127.0.0.1:' + port + '/platform-installer'),
-          destination,
-          options,
-        );
+        if ((!github && !cnb) || !url.pathname.endsWith('/VoxCue-Setup-99.0.1-x64.exe'))
+          throw Error('Unexpected provider request');
+        const request = originalFetch('http://127.0.0.1:' + port + '/platform-installer/' + (github ? 'github' : 'cnb'), init);
+        if (cacheName === 'backoff' && cnb) return request.then(response => {
+          // Let the failed response enter retry backoff before cancelling.
+          if (response.status === 503) setImmediate(() => void globalThis.platformUpdates.cancel());
+          return response;
+        });
+        return request;
       };
       // This unsigned, inert fake EXE is never installed. Override only this
       // instance's signature port so recovery must demonstrably invoke it.
@@ -283,7 +290,9 @@ try {
       }
       const cacheDirectory = path.join(profile, cacheName + '-release-state');
       const driver = configurePlatformUpdates(updater, 'windows-x64', undefined, {
-        cacheDirectory, installEvents: require('electron').autoUpdater,
+        // Exercise the journaled EXE transfer with an inert synthetic manifest.
+        // The separate differential suite authenticates signed release pairs.
+        cacheDirectory, validate: validatePlatformUpdate, installEvents: require('electron').autoUpdater,
       });
       globalThis.platformUpdater = updater;
       globalThis.platformDriver = driver;
@@ -364,23 +373,31 @@ try {
     if (!fs.existsSync(completeFile)) throw Error('Dispose removed the complete installer');
     const previous = globalThis.platformUpdater;
     const signatureCount = globalThis.platformSignatureChecks.length;
+    const requestCount = globalThis.platformRequests.length;
     const originalNow = Date.now;
     try {
       // A complete installer remains usable after the hourly metadata TTL.
       Date.now = () => originalNow() + 60 * 60 * 1000 + 1;
       globalThis.createPlatformUpdates(false);
       await globalThis.platformUpdates.start();
+      const state = globalThis.platformUpdates.state();
+      if (globalThis.platformRequests.length !== requestCount) throw Error('Local restoration attempted network access');
+      const deadline = Date.now() + 5000;
+      while (globalThis.platformUpdates.state().lastCheckedAt === state.lastCheckedAt) {
+        if (Date.now() >= deadline) throw Error('Missing background metadata check');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return {
+        state,
+        delivery: globalThis.platformDeliveries.at(-1),
+        newInstance: previous !== globalThis.platformUpdater,
+        file: globalThis.platformUpdater.installerPath,
+        signatures: globalThis.platformSignatureChecks.slice(signatureCount),
+        autoInstall: globalThis.platformUpdater.autoInstallOnAppQuit,
+      };
     } finally {
       Date.now = originalNow;
     }
-    return {
-      state: globalThis.platformUpdates.state(),
-      delivery: globalThis.platformDeliveries.at(-1),
-      newInstance: previous !== globalThis.platformUpdater,
-      file: globalThis.platformUpdater.installerPath,
-      signatures: globalThis.platformSignatureChecks.slice(signatureCount),
-      autoInstall: globalThis.platformUpdater.autoInstallOnAppQuit,
-    };
   });
   assert.equal(restore.newInstance, true);
   assert.equal(restore.state.phase, 'downloaded');
@@ -394,7 +411,9 @@ try {
   assert.equal(restore.file, completeFile);
   assert.ok(restore.signatures.some(({ file }) => file === completeFile), 'Complete-file restoration invokes this instance\'s synthetic signature verifier');
   assert.equal(restore.autoInstall, false);
-  assert.deepEqual(transportCounts, beforeRestore, 'A complete package restores downloaded with auto-download disabled and no network requests');
+  assert.deepEqual(transportCounts, {
+    releases: beforeRestore.releases + 1, manifests: beforeRestore.manifests + 1, installers: beforeRestore.installers,
+  }, 'An expired check refreshes metadata only after the complete file has been restored');
   const handoff = await app.evaluate(async ({ autoUpdater }) => {
     const updater = globalThis.platformUpdater, driver = globalThis.platformDriver;
     const originalInstall = updater.doInstall, originalQuit = updater.app.quit;
@@ -432,74 +451,106 @@ try {
     installers: beforeForced.installers,
   }, 'One forced check makes exactly one fresh release/manifest lookup and reuses the complete installer');
   await app.evaluate(() => globalThis.platformUpdates.dispose());
-  holdInstaller = true;
-  let heldTimer;
-  const heldRequest = new Promise((resolve, reject) => {
-    installerHeld = () => { clearTimeout(heldTimer); resolve(); };
-    heldTimer = setTimeout(() => reject(Error('The owned slow installer request did not start')), 10000);
-  });
-  try {
+  const interruptions = ['dispose', 'cancel', 'mirror', 'backoff', 'resume', 'timeout'];
+  for (const mode of interruptions) {
+    interruption = mode;
+    mirrorRange = undefined;
+    const before = { ...transportCounts };
+    const { pending, journal } = await app.evaluate(async (_, mode) => {
+      globalThis.createPlatformUpdates(true, mode);
+      const helper = await globalThis.platformUpdater.getOrCreateDownloadHelper();
+      return { pending: helper.cacheDirForPendingUpdate, journal: globalThis.platformCacheDirectory };
+    }, mode);
+    await mkdir(pending, { recursive: true });
+    const unrelated = path.join(pending, 'temp-unrelated.exe');
+    await writeFile(unrelated, 'preserve');
+    const started = Date.now();
     await app.evaluate(() => {
-      globalThis.createPlatformUpdates(true, 'interrupted');
       globalThis.interruptedUpdateStart = globalThis.platformUpdates.start();
     });
-    await heldRequest;
-  } finally {
-    clearTimeout(heldTimer);
-    installerHeld = undefined;
-  }
-  const partial = await app.evaluate(async () => {
-    const fs = process.getBuiltinModule('fs');
-    const path = process.getBuiltinModule('path');
-    const helper = await globalThis.platformUpdater.getOrCreateDownloadHelper();
-    const pending = helper.cacheDirForPendingUpdate;
-    const deadline = Date.now() + 3000;
-    for (;;) {
-      const names = fs.existsSync(pending) ? fs.readdirSync(pending) : [];
-      for (const name of names) {
-        const file = path.join(pending, name);
-        const stat = fs.statSync(file);
-        if (name.includes('temp-') && stat.size > 0) return { pending, name, bytes: stat.size };
+    if (mode !== 'timeout') {
+      // Never simulate a break until the prefix has reached the actual file.
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        const names = await readdir(pending);
+        const name = names.find(name => name.startsWith('temp-voxcue-'));
+        if (name && (await stat(path.join(pending, name))).size === prefixSize) break;
+        if (Date.now() >= deadline) throw Error('No partial installer bytes reached disk: ' + mode);
+        await new Promise(resolve => setTimeout(resolve, 20));
       }
-      if (Date.now() >= deadline) throw Error('No partial installer bytes reached the stock downloader');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (['mirror', 'backoff', 'resume'].includes(mode)) {
+        heldInstaller.destroy();
+        while (!mirrorRange) {
+          if (Date.now() >= deadline) throw Error('Missing mirror resume after interruption: ' + mode);
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
     }
-  });
-  assert.ok(partial.bytes > 0 && partial.bytes < installerSize);
-  const interrupted = await app.evaluate(async (_, pending) => {
-    const fs = process.getBuiltinModule('fs');
-    const path = process.getBuiltinModule('path');
-    const cancelStarted = Date.now();
-    await globalThis.platformUpdates.dispose();
-    await globalThis.interruptedUpdateStart;
-    const cache = JSON.parse(fs.readFileSync(path.join(globalThis.platformCacheDirectory, 'release-cache.json'), 'utf8'));
-    return { cache, cancelStarted, remaining: fs.existsSync(pending) ? fs.readdirSync(pending) : [] };
-  }, partial.pending);
-  assert.ok(!interrupted.remaining.includes(partial.name), 'Dispose removes the actual interrupted installer');
-  for (const name of [info.path, `temp-${info.path}`, `0-temp-${info.path}`, `1-temp-${info.path}`, `2-temp-${info.path}`])
-    assert.ok(!interrupted.remaining.includes(name), 'No known partial installer survives disposal');
-  assert.equal(interrupted.cache.download, undefined);
-  const cooldownMs = interrupted.cache.notBefore - interrupted.cancelStarted;
-  const expectedCooldownMs = 60 * 60 * 1000;
-  assert.ok(cooldownMs >= expectedCooldownMs,
-    `Interrupted automatic downloads must persist at least ${expectedCooldownMs} ms of cooldown (actual ${cooldownMs} ms)`);
-  const beforeInterruptedRestart = { ...transportCounts };
-  const interruptedRestart = await app.evaluate(async () => {
-    globalThis.createPlatformUpdates(true, 'interrupted');
-    await globalThis.platformUpdates.start();
-    return { state: globalThis.platformUpdates.state(), allowed: globalThis.platformDriver.isAutomaticDownloadAllowed() };
-  });
-  assert.equal(interruptedRestart.state.phase, 'available');
-  assert.equal(interruptedRestart.state.autoDownload, true);
-  assert.equal(interruptedRestart.allowed, false);
-  assert.deepEqual(transportCounts, beforeInterruptedRestart, 'Restart reuses cached metadata and does not restart an interrupted automatic download');
-  holdInstaller = false;
-  const manualAfterInterruption = await app.evaluate(() => globalThis.platformUpdates.download());
-  assert.equal(manualAfterInterruption.phase, 'downloaded');
-  assert.deepEqual(transportCounts, {
-    ...beforeInterruptedRestart,
-    installers: beforeInterruptedRestart.installers + 1,
-  }, 'Manual download bypasses the automatic cooldown without another release lookup');
+    const result = await app.evaluate(async (_, mode) => {
+      const cancelStarted = Date.now();
+      if (mode === 'dispose') await globalThis.platformUpdates.dispose();
+      else if (mode === 'cancel' || mode === 'mirror') await globalThis.platformUpdates.cancel();
+      await globalThis.interruptedUpdateStart;
+      const state = globalThis.platformUpdates.state();
+      const delivery = globalThis.platformDeliveries.at(-1);
+      const installer = globalThis.platformUpdater.installerPath;
+      await globalThis.platformUpdates.dispose();
+      return { state, delivery, installer, cancelStarted };
+    }, mode);
+    interruption = undefined;
+    assert.deepEqual(transportCounts, {
+      releases: before.releases + 1, manifests: before.manifests + 1,
+      installers: before.installers + (mode === 'dispose' || mode === 'cancel' ? 1 : 2),
+    }, mode);
+    const cache = JSON.parse(await readFile(path.join(journal, 'release-cache.json'), 'utf8'));
+    assert.equal(cache.download, undefined);
+    assert.equal(cache.partial, undefined);
+    assert.equal(await readFile(unrelated, 'utf8'), 'preserve');
+    if (mode === 'resume') {
+      assert.equal(result.state.phase, 'downloaded');
+      assert.equal(cache.notBefore, 0);
+      assert.equal(createHash('sha512').update(await readFile(result.installer)).digest('base64'), info.sha512);
+      continue;
+    }
+    assert.deepEqual(await readdir(pending), ['temp-unrelated.exe'], 'Only the interrupted transfer should be removed: ' + mode);
+    if (mode !== 'dispose') assert.equal(result.state.phase, mode === 'timeout' ? 'error' : 'available', mode);
+    assert.equal(result.delivery.result, mode === 'timeout' ? 'failure' : 'cancelled', mode);
+    const deferredSince = ['timeout', 'backoff'].includes(mode) ? started : result.cancelStarted;
+    assert.ok(cache.notBefore - deferredSince >= 60 * 60 * 1000, 'Missing one-hour cooldown: ' + mode);
+    const beforeRestart = { ...transportCounts };
+    const restart = await app.evaluate(async (_, mode) => {
+      globalThis.createPlatformUpdates(true, mode);
+      await globalThis.platformUpdates.start();
+      return { state: globalThis.platformUpdates.state(), allowed: globalThis.platformDriver.isAutomaticDownloadAllowed() };
+    }, mode);
+    assert.equal(restart.state.phase, 'available');
+    assert.equal(restart.state.autoDownload, true);
+    assert.equal(restart.allowed, false);
+    assert.deepEqual(transportCounts, beforeRestart, 'Restart reuses the cached offer and honors cooldown: ' + mode);
+    if (mode === 'timeout') {
+      const automatic = await app.evaluate(async (_, { mode, notBefore }) => {
+        await globalThis.platformUpdates.dispose();
+        const originalNow = Date.now;
+        try {
+          Date.now = () => notBefore;
+          globalThis.createPlatformUpdates(true, mode);
+          await globalThis.platformUpdates.start();
+          return globalThis.platformUpdates.state();
+        } finally { Date.now = originalNow; }
+      }, { mode, notBefore: cache.notBefore });
+      assert.equal(automatic.phase, 'downloaded');
+      assert.deepEqual(transportCounts, {
+        releases: beforeRestart.releases + 1, manifests: beforeRestart.manifests + 1,
+        installers: beforeRestart.installers + 1,
+      }, 'A fresh automatic download can start at the cooldown boundary');
+    } else {
+      const manual = await app.evaluate(() => globalThis.platformUpdates.download());
+      assert.equal(manual.phase, 'downloaded');
+      assert.deepEqual(transportCounts, { ...beforeRestart, installers: beforeRestart.installers + 1 },
+        'Manual download bypasses the automatic cooldown without another release lookup');
+    }
+    await app.evaluate(() => globalThis.platformUpdates.dispose());
+  }
   platformRequests.push(...(await app.evaluate(() => globalThis.platformRequests)));
   assert.equal(
     platformRequests.some((url) => url.endsWith('/latest') || url.includes('.atom')),
@@ -530,6 +581,7 @@ try {
         interruptedPartialRemoved: true,
         interruptedAutoDownloadDeferred: true,
         manualDownloadAfterInterruption: true,
+        interruptions,
         transportCounts,
         platformRequests,
       },
@@ -541,5 +593,6 @@ try {
 } finally {
   heldInstaller?.destroy();
   if (app) await app.close();
+  server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 }

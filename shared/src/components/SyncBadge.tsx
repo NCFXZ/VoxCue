@@ -43,7 +43,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
   const [actionError, setActionError] = useState<string>();
   const [conflictFailed, setConflictFailed] = useState(false);
   const status = mark?.status || 'unsynced';
-  const needsSync = categoryOff && (status === 'paused' || status === 'error' || status === 'conflict');
+  const needsSync = categoryOff && status !== 'syncing' && status !== 'deleting' && status !== 'pausing';
   const canResolve = status === 'conflict' && !categoryOff;
   const ownConflict = (mark?.itemStatus ?? status) === 'conflict';
   const groupVersion = mark?.groupVersion;
@@ -184,8 +184,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
       trigger.current?.focus();
     } else setConflictFailed(true);
   };
-  const badgeStatus = needsSync || (categoryOff && (status === 'unsynced' || status === 'checking' || status === 'synced'))
-    ? 'off' : status;
+  const badgeStatus = needsSync ? 'off' : status;
   const badgeLabel = badgeStatus === 'off' ? '同步已关闭' : labels[badgeStatus];
   const icon =
     badgeStatus === 'synced'

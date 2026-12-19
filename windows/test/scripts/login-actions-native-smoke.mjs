@@ -211,7 +211,10 @@ try {
           );
           await page.getByLabel('邮箱', { exact: true }).fill('invalid');
           assert.equal(await button('获取验证码').isDisabled(), true);
-          await page.getByLabel('邮箱', { exact: true }).fill('synthetic@example.test');
+          // A challenge survives returning to login. Each layout needs its own
+          // address, while reset and registration share it to test their scopes.
+          const email = `synthetic-${scene.theme}-${size[0]}@example.test`;
+          await page.getByLabel('邮箱', { exact: true }).fill(email);
           const before = await app.evaluate(() => globalThis.accountCalls.length);
           await click(button('获取验证码'));
           const resend = page.getByRole('button', { name: /秒后重发/ });
@@ -221,7 +224,7 @@ try {
           assert.ok(seconds > 0 && seconds <= 60);
           assert.deepEqual(
             await app.evaluate((_, count) => globalThis.accountCalls.slice(count), before),
-            [{ action: 'code', email: 'synthetic@example.test', purpose: 'reset' }],
+            [{ action: 'code', email, purpose: 'reset' }],
           );
           await click(button('返回登录'));
           await page.getByRole('heading', { name: '登录 VoxCue', exact: true }).waitFor();
@@ -240,7 +243,7 @@ try {
           await page.getByRole('button', { name: /秒后重发/ }).waitFor();
           assert.deepEqual(await app.evaluate(() => globalThis.accountCalls.at(-1)), {
             action: 'code',
-            email: 'synthetic@example.test',
+            email,
             purpose: 'register',
           });
           await click(button('返回登录'));

@@ -324,14 +324,18 @@ async function checkRecording() {
     await entry.dispose();
   }
   await assertClipIcon();
-  await main.waitForFunction(() => document.querySelector('.record-player').offsetWidth === 118);
+  await main.waitForFunction(() => {
+    const player = document.querySelector('.record-player');
+    return player.offsetWidth === 118 && !player.getAnimations().length;
+  });
   const metrics = await player.evaluate(el => {
     const play = el.querySelector('.record-player-transport > button:not(.record-extra)');
     const [expand, more] = el.querySelectorAll('.record-player-options button');
     const gap = (a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().right;
-    return [gap(play, expand), gap(expand, more), getComputedStyle(more).backgroundColor, getComputedStyle(el).cornerShape];
+    return [gap(play, expand), gap(expand, more), getComputedStyle(more).backgroundColor, getComputedStyle(el).cornerShape,
+      { dpr: devicePixelRatio, border: getComputedStyle(el).borderLeftWidth, width: el.getBoundingClientRect().width }];
   });
-  assert.ok(metrics.slice(0, 2).every(gap => Math.abs(gap - 6) < 0.01));
+  assert.ok(metrics.slice(0, 2).every(gap => Math.abs(gap - 6) < 0.01), JSON.stringify(metrics));
   await checkMaterial(true);
   assert.equal(metrics[2], 'rgba(0, 0, 0, 0)');
   assert.match(metrics[3], /^(round|superellipse\(1\))$/);
@@ -361,7 +365,9 @@ async function checkRecording() {
     await player.getByRole('button', { name: expand ? '展开播放器' : '收起播放器' }).click();
     const frames = await player.evaluate(el => el.playerSettled);
     const start = frames[0], end = frames.at(-1);
-    assert.equal(end.height, expand ? 90 : 42);
+    // DOMRect can return 90.0000076 CSS px at 175%. Check the exact resolved
+    // layout height and keep the subpixel DOMRect samples for the motion.
+    assert.equal(await player.evaluate(el => getComputedStyle(el).height), expand ? '90px' : '42px');
     assert.equal(end.seek, expand ? 1 : 0);
     assert.ok(frames.every(f => Math.abs(f.bottom - start.bottom) < 1 && (f.height > 72 || f.seek === 0)),
       'The bottom stays anchored and the scrubber needs room above the buttons');

@@ -123,12 +123,13 @@ export async function fetchPlatformUpdate<T>(
 
 // Electron net.fetch reports Chromium network errors. Never classify a generic
 // rejection, HTTP response, TLS error or malformed feed as permission to install.
-function offline(error: unknown) {
-  if (!(error instanceof Error)) return false;
+export function updateNetworkFailure(error: unknown) {
+  if (!(error instanceof Error)) return;
   const code = (error.cause as NodeJS.ErrnoException | undefined)?.code ?? (error as NodeJS.ErrnoException).code;
-  return error.name === 'TimeoutError' ||
-    /^net::ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|TIMED_OUT|CONNECTION_(?:RESET|CLOSED|TIMED_OUT|REFUSED))$/.test(error.message) ||
-    /^(?:ETIMEDOUT|ENETDOWN|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED)$/.test(code ?? '');
+  if (error.name === 'TimeoutError' || code === 'ETIMEDOUT' ||
+      /^net::ERR_(?:CONNECTION_)?TIMED_OUT$/.test(error.message)) return 'timeout';
+  if (/^net::ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|CONNECTION_(?:RESET|CLOSED|REFUSED))$/.test(error.message) ||
+      /^(?:ENETDOWN|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED)$/.test(code ?? '')) return 'unreachable';
 }
 
 /** An explicit restart always consults the live feed, independently of the hourly cache. */
@@ -150,7 +151,7 @@ export async function fetchInstallUpdate<T>(
       return await abortable(run(signal), signal);
     } catch (error) {
       lifetime.throwIfAborted();
-      if (!stop.signal.aborted && !offline(error)) throw error;
+      if (!stop.signal.aborted && !updateNetworkFailure(error)) throw error;
     } finally {
       clearTimeout(timer);
     }

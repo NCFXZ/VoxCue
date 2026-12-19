@@ -36,13 +36,15 @@ try {
     globalThis.auditHeld = undefined;
     ChatGPTService.prototype.stream = async (request, emit, signal) => {
       if (request.turns.at(-1).content === 'held-for-reload') {
-        emit({ id: request.id, type: 'delta', text: 'Synthetic saved partial' });
+        emit({ id: request.id, type: 'delta', text: 'Synthetic unreviewed partial' });
         return new Promise((resolve) => {
           globalThis.auditHeld = { id: request.id, signal, emit, resolve };
         });
       }
-      emit({ id: request.id, type: 'delta', text: 'Synthetic successful answer' });
-      return { answerText: 'Synthetic successful answer', sources: [], usage: null };
+      const answerText = request.turns.at(-1).content === 'before-reload'
+        ? 'Synthetic confirmed answer' : 'Synthetic successful answer';
+      emit({ id: request.id, type: 'delta', text: answerText });
+      return { answerText, sources: [], usage: null };
     };
   });
   const page = await connectUiAccount(app, login);
@@ -53,24 +55,29 @@ try {
     await page.getByRole('button', { name: '发送消息', exact: true }).waitFor();
   };
   await ready();
+  await page.getByRole('textbox', { name: '聊天消息' }).fill('before-reload');
+  await page.getByRole('button', { name: '发送消息', exact: true }).click();
+  await page.locator('.chat-answer').getByText('Synthetic confirmed answer', { exact: true }).waitFor();
+  await ready();
   await page.getByRole('textbox', { name: '聊天消息' }).fill('held-for-reload');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
   await page
     .locator('.chat-answer')
-    .getByText('Synthetic saved partial', { exact: true })
+    .getByText('Synthetic unreviewed partial', { exact: true })
     .waitFor();
-  // Wait for the real IndexedDB commit, not an arbitrary sleep.
-  await waitForAsync(page, readStoredChatFixture, undefined, {
-    matches: saved => saved?.conversations.some(c =>
-      c.messages.some(m => m.content === 'Synthetic saved partial')),
+  // A live fragment may be shown, but only reviewed text can survive reload.
+  const committed = await waitForAsync(page, readStoredChatFixture, undefined, {
+    matches: saved => saved?.conversations.some(({ messages }) =>
+      messages.at(-2)?.content === 'held-for-reload' && messages.at(-1)?.status === 'streaming'),
   });
+  assert.ok(!JSON.stringify(committed).includes('Synthetic unreviewed partial'));
   await page.reload();
   await ready();
   assert.equal(await app.evaluate(() => globalThis.auditHeld.signal.aborted), true);
-  await page
-    .locator('.chat-answer')
-    .getByText('Synthetic saved partial', { exact: true })
-    .waitFor();
+  await page.locator('.chat-message.user').getByText('held-for-reload', { exact: true }).waitFor();
+  await page.locator('.chat-answer').getByText('Synthetic confirmed answer', { exact: true }).waitFor();
+  await page.locator('.chat-answer').getByText('已停止回复。', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Synthetic unreviewed partial').count(), 0);
   const next = await page.evaluate(async () =>
     window.desktop.chatSend({
       id: 'after-reload',
@@ -89,7 +96,7 @@ try {
   });
   assert.equal(await page.getByText('Forbidden late text', { exact: false }).count(), 0);
   checks.push(
-    'reload cancels old native request, preserves committed partial text, immediately accepts next request, rejects ignored-cancel late result',
+    'reload preserves the confirmed answer and interrupted question, excludes unreviewed text, cancels the old request and rejects late results',
   );
 
   const raw = JSON.stringify([

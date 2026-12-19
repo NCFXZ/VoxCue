@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { copyFile, link, mkdtemp, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { lstatSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
@@ -564,11 +564,11 @@ describe('Windows update distribution channels', () => {
 function signedFeed() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const pinned = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64');
-  function manifest(version = metadata.version, bytes = payload) {
+  function manifest(version = metadata.version, bytes = payload, minimumSystemVersion?: string) {
     const file = { url: name.replace(metadata.version, version), size: bytes.length,
       sha512: createHash('sha512').update(bytes).digest('base64') };
-    const voxcueSignature = sign(null, windowsUpdatePayload({ version, ...file }), privateKey).toString('base64');
-    return { version, files: [{ ...file, voxcueSignature }] };
+    const voxcueSignature = sign(null, windowsUpdatePayload({ version, ...file, minimumSystemVersion }), privateKey).toString('base64');
+    return { version, minimumSystemVersion, files: [{ ...file, voxcueSignature }] };
   }
   return {
     signed: manifest(),
@@ -583,6 +583,25 @@ function signedFeed() {
 }
 
 describe('signed Windows installer transfer', () => {
+  it.each([
+    ['10.0', true], ['10.0.22621.0', true], ['10.0.22621.1', false], ['10.0.22622', false],
+    ['9.99', true], ['11', false],
+  ] as const)('checks the signed minimum Windows version %s before caching', async (minimum, supported) => {
+    vi.spyOn(os, 'release').mockReturnValue('10.0.22621');
+    const { manifest, options } = signedFeed();
+    const signed = manifest(metadata.version, payload, minimum);
+    const { driver } = setup(async input =>
+      Response.json(new URL(String(input)).hostname === 'api.github.com' ? release : signed), options);
+    try {
+      if (supported) {
+        await driver.checkForUpdates();
+        expect((await state()).info.minimumSystemVersion).toBe(minimum);
+      } else {
+        await expect(driver.checkForUpdates()).rejects.toThrow('newer Windows');
+        expect((await state()).info).toBeUndefined();
+      }
+    } finally { await driver.dispose?.(); }
+  });
   async function signedDownload(binary: (attempt: number, signal: AbortSignal) => Response | Promise<Response>) {
     const config = path.join(root, 'app-update.yml');
     await writeFile(config, 'updaterCacheDirName: stock\n');
@@ -658,6 +677,7 @@ describe('signed Windows installer transfer', () => {
         ['cnb.cool', null], ['github.com', resume], ...(supported ? [] : [['github.com', null]]),
       ]);
       expect(fixture.regions).toHaveBeenCalledTimes(2);
+      expect((await state()).notBefore).toBe(0);
       expect(fixture.verifySignature).toHaveBeenCalledTimes(2);
       expect(fixture.progress).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
       expect(fixture.downloaded).toHaveBeenCalledOnce();
@@ -763,13 +783,131 @@ describe('signed Windows installer transfer', () => {
       expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', resume]]);
       expect(fixture.downloaded).not.toHaveBeenCalled();
       expect((await state()).download).toBeUndefined();
+      expect((await state()).notBefore).toBe(now + updateInterval);
     } finally {
       await fixture.driver.dispose?.();
     }
   });
+  it.each([
+    { cause: 'Chromium connection timeout', failure: Error('net::ERR_CONNECTION_TIMED_OUT'), cooldown: true },
+    { cause: 'Chromium timeout', failure: Error('net::ERR_TIMED_OUT'), cooldown: true },
+    { cause: 'socket timeout', failure: Error('fetch failed', { cause: { code: 'ETIMEDOUT' } }), cooldown: true },
+    { cause: 'fetch timeout', failure: new DOMException('deadline', 'TimeoutError'), cooldown: true },
+    { cause: 'connection reset', failure: Error('net::ERR_CONNECTION_RESET'), cooldown: false },
+    { cause: 'mirror success after timeout', failure: undefined, cooldown: false },
+  ])('applies cooldown only for a terminal transfer timeout ($cause)', async ({ failure, cooldown }) => {
+    const fixture = await signedDownload(attempt => {
+      if (attempt === 2 && !failure) return new Response(payload);
+      throw failure ?? Error('net::ERR_TIMED_OUT');
+    });
+    try {
+      const result = fixture.driver.downloadUpdate();
+      if (failure) await expect(result).rejects.toMatchObject({ cause: failure });
+      else await result;
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', null]]);
+      expect(fixture.downloaded).toHaveBeenCalledTimes(failure ? 0 : 1);
+      expect((await state()).download).toBeUndefined();
+      expect((await state()).notBefore).toBe(cooldown ? now + updateInterval : 0);
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it.each(['connect timeout', 'read timeout', 'cancel backoff'])(
+    'persists cooldown and retires only the owned partial after %s', async stage => {
+      const controller = new AbortController();
+      const fixture = await signedDownload((attempt, signal) => {
+        // A rejected digest forces a clean, final transfer on the mirror.
+        if (attempt === 1) return stage === 'cancel backoff' ? interrupted() : new Response(Buffer.alloc(payload.length));
+        if (stage === 'cancel backoff') return new Response(null, { status: 503 });
+        if (stage === 'connect timeout') return new Promise<Response>((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+        return new Response(new ReadableStream({ start(stream) { stream.enqueue(payload.subarray(0, 6)); } }));
+      });
+      const pending = path.join(root, 'stock/pending');
+      await mkdir(pending, { recursive: true });
+      await writeFile(path.join(pending, 'keep'), 'unrelated');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const result = fixture.driver.downloadUpdate(controller.signal).catch(error => error);
+        await vi.waitFor(async () => {
+          expect(fixture.requests).toHaveLength(2);
+          expect(vi.getTimerCount()).toBe(1);
+          const temporary = 'temp-voxcue-' + (await state()).partial.slot + '-' + name;
+          expect(await readFile(path.join(pending, temporary))).toEqual(
+            stage === 'connect timeout' ? Buffer.alloc(0) : payload.subarray(0, 6));
+        });
+        if (stage === 'cancel backoff') controller.abort();
+        else await vi.advanceTimersByTimeAsync(stage === 'connect timeout' ? 30_000 : 120_000);
+        expect(await result).toMatchObject({ name: stage === 'cancel backoff' ? 'AbortError' : 'TimeoutError' });
+        expect(fixture.downloaded).not.toHaveBeenCalled();
+        expect(fixture.requests).toHaveLength(2);
+        expect(await readdir(pending)).toEqual(['keep']);
+        expect((await state()).download).toBeUndefined();
+        expect((await state()).notBefore).toBe(now + updateInterval);
+        const restarted = new UpdateCache(cacheDirectory(), 'windows-x64');
+        now += updateInterval - 1;
+        expect(restarted.automaticAllowed()).toBe(false);
+        now++;
+        expect(restarted.automaticAllowed()).toBe(true);
+      } finally {
+        vi.useRealTimers();
+        await fixture.driver.dispose?.();
+      }
+    });
 });
 
 describe('Windows stock pending cache ownership', () => {
+  describe.each(['online', 'offline'])('local installer verification after %s approval', connection => {
+    it.each([
+      ['unchanged', 'none'],
+      ['before save', 'damage'], ['before save', 'identical copy'], ['before save', 'bad signature'],
+      ['during save', 'damage'], ['during save', 'identical copy'], ['during save', 'bad signature'],
+    ])('checks the selected EXE %s (%s)', async (stage, change) => {
+      const { signed, options } = signedFeed();
+      let offline = false;
+      const { updater, requests, driver } = setup(async input => {
+        if (offline) throw Error('net::ERR_INTERNET_DISCONNECTED');
+        return Response.json(new URL(String(input)).hostname === 'api.github.com' ? release : signed);
+      }, options);
+      const modify = async () => {
+        const file = updater.installerPath!;
+        if (change === 'damage') await writeFile(file, Buffer.alloc(payload.length));
+        if (change === 'identical copy') {
+          await rename(file, file + '.original');
+          await writeFile(file, payload);
+        }
+        if (change === 'bad signature') updater.signature = 'rejected';
+      };
+      const prepareInstall = vi.fn(async () => {
+        if (stage === 'during save') await modify();
+        return true;
+      });
+      const service = new UpdateService({
+        driver, currentVersion: '1.0.0', autoDownload: false,
+        isInterviewActive: () => false, prepareInstall, emit() {},
+      });
+      try {
+        await service.start();
+        expect((await service.download()).phase).toBe('downloaded');
+        offline = connection === 'offline';
+        if (stage === 'before save') await modify();
+        updater.verified.mockClear();
+        requests.mockClear();
+        const result = await service.install();
+        expect(requests).toHaveBeenCalledTimes(2);
+        expect(prepareInstall).toHaveBeenCalledTimes(stage === 'before save' ? 0 : 1);
+        if (stage === 'unchanged') {
+          expect(updater.verified).toHaveBeenCalledTimes(2);
+          expect(updater.quitAndInstall).toHaveBeenCalledOnce();
+        } else {
+          expect(result).toMatchObject({ phase: 'available', progress: null, availableVersion: metadata.version });
+          expect(updater.quitAndInstall).not.toHaveBeenCalled();
+        }
+      } finally {
+        await service.dispose();
+      }
+    });
+  });
   it.each(['same', 'damaged', 'replaced', 'newer', 'withdrawn'])(
     'requires a trusted new check after failed install verification (%s)', async outcome => {
       const { signed, manifest, options } = signedFeed();
@@ -865,6 +1003,7 @@ describe('Windows stock pending cache ownership', () => {
     await expect(restarted.driver.quitAndInstall()).rejects.toThrow('changed');
     expect(restarted.updater.quitAndInstall).not.toHaveBeenCalled();
     await writeComplete(restarted.updater);
+    await expect(restarted.driver.restoreDownloadedUpdate?.()).resolves.toBe(true);
     vi.spyOn(restarted.updater.helper, 'file', 'get').mockReturnValueOnce(path.join(root, 'other.exe'));
     await expect(restarted.driver.quitAndInstall()).rejects.toThrow('changed');
     expect(restarted.updater.quitAndInstall).not.toHaveBeenCalled();
@@ -1549,20 +1688,87 @@ describe('Windows stock pending cache ownership', () => {
     expect(cache.journal()).toBeUndefined();
     expect((await state()).download).toBeUndefined();
   });
-  it('cancels an active stock transfer on exit, removes only its partial, and persists cooldown across a clean restart', async () => {
+  describe.each(['egress lookup', 'mirror probe'])('download intent during %s', stage => {
+    it.each(['cancel', 'exit', 'crash'])('survives %s and permits manual download and offline reuse', async action => {
+      const fixture = setup();
+      await fixture.driver.checkForUpdates();
+      const started = Promise.withResolvers<void>();
+      const hold = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        started.resolve();
+      });
+      if (stage === 'egress lookup')
+        vi.spyOn(downloads, 'resolveDownloadSource').mockImplementationOnce((_, signal) => hold(signal));
+      else
+        vi.spyOn(transfer, 'selectDownloadSource').mockImplementationOnce((_a, _b, _c, signal) => hold(signal));
+      const controller = new AbortController();
+      const result = fixture.driver.downloadUpdate(controller.signal).catch(error => error);
+      const journal = path.join(cacheDirectory(), 'release-cache.json');
+      const snapshot = path.join(root, 'interrupted.json');
+      try {
+        await Promise.race([started.promise, result]);
+        expect((await state()).download).toEqual(info);
+        expect((await state()).partial).toBeUndefined();
+        if (action === 'crash') await copyFile(journal, snapshot);
+        if (action === 'cancel') {
+          controller.abort();
+          await result;
+          expect(fixture.driver.isAutomaticDownloadAllowed?.()).toBe(false);
+        }
+      } finally {
+        await fixture.driver.dispose?.();
+      }
+      expect(await result).toMatchObject({ name: 'AbortError' });
+      expect(fixture.updater.task).not.toHaveBeenCalled();
+      // Restore exactly the state on disk before the interrupted process had a chance to clean up.
+      if (action === 'crash') await copyFile(snapshot, journal);
+      const restarted = setup();
+      const service = new UpdateService({
+        driver: restarted.driver, currentVersion: '1.0.0', autoDownload: true,
+        isInterviewActive: () => false, prepareInstall: async () => true, emit() {},
+      });
+      try {
+        await service.start();
+        expect(service.state().phase).toBe('available');
+        expect(restarted.updater.task).not.toHaveBeenCalled();
+        expect((await state()).download).toBeUndefined();
+        expect((await state()).notBefore).toBe(now + updateInterval);
+        expect((await service.download()).phase).toBe('downloaded');
+        expect(restarted.updater.task).toHaveBeenCalledOnce();
+      } finally {
+        await service.dispose();
+      }
+      const offline = setup(async () => { throw Error('offline'); });
+      try {
+        await offline.driver.checkForUpdates();
+        await expect(offline.driver.restoreDownloadedUpdate?.()).resolves.toBe(true);
+        expect(offline.requests).not.toHaveBeenCalled();
+        expect(offline.updater.task).not.toHaveBeenCalled();
+      } finally {
+        await offline.driver.dispose?.();
+      }
+    });
+  });
+  it.each(['cancel', 'exit'])('cancels an active stock transfer on %s, removes only its partial, and persists cooldown across a clean restart', async action => {
     const fixture = setup();
     await fixture.driver.checkForUpdates();
     fixture.updater.hold = true;
     const started = new Promise<void>((resolve) => {
       fixture.updater.started = resolve;
     });
-    const outcome = fixture.driver.downloadUpdate().catch((error: Error) => error);
+    const controller = new AbortController();
+    const outcome = fixture.driver.downloadUpdate(controller.signal).catch((error: Error) => error);
     await started;
     const pending = fixture.updater.helper.cacheDirForPendingUpdate;
     const temporary = path.join(pending, 'temp-voxcue-' + (await state()).partial.slot + '-' + name);
     expect(await readFile(temporary, 'utf8')).toBe('partial');
     const unrelated = path.join(pending, name);
     await writeFile(unrelated, 'other release');
+    if (action === 'cancel') {
+      controller.abort();
+      await outcome;
+      expect(fixture.driver.isAutomaticDownloadAllowed?.()).toBe(false);
+    }
     await fixture.driver.dispose?.();
     expect(((await outcome) as Error).name).toBe('AbortError');
     expect((await state()).download).toBeUndefined();

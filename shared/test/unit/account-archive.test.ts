@@ -141,8 +141,12 @@ it.each(['root', 'images', 'entry', 'edit', 'extra'])('protects a changed screen
   let keep = '';
   const archive = new AccountArchive({ userData, choose: async () => path.join(root, 'export.zip'),
     image: async () => ({ bytes: Buffer.from('image'), extension: 'png' }),
-    zip: async source => {
+    zip: async (source, output) => {
       if (action === 'root' || action === 'images') {
+        // Windows blocks moving a directory with an open descendant. Move the
+        // empty record out first so the test actually replaces the stage.
+        if (action === 'root' && process.platform === 'win32')
+          await fs.rename(path.join(path.dirname(output), 'record.txt'), path.join(root, 'record.txt'));
         await fs.rename(action === 'root' ? path.dirname(source) : source, path.join(root, 'moved'));
         await fs.mkdir(source, { recursive: true });
       }
@@ -219,6 +223,50 @@ it.each(['legacy', 'unregistered', 'interrupted', 'replacement'])('recovers inde
   }
   await expect(fs.lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 });
+
+it.each(['busy', 'replacement', 'unknown sibling'])(
+  'cleans verified plaintext independently after an interrupted export (%s)', async condition => {
+    const root = await temporaryDirectory('export-independent');
+    const token = randomUUID().replaceAll('-', ''), stage = 'voxcue-account-export-' + token;
+    const directory = path.join(root, stage), marker = path.join(directory, '.owner');
+    await fs.mkdir(directory);
+    const folder = async (name: string) => {
+      const child = path.join(directory, name);
+      await fs.mkdir(child);
+      await fs.writeFile(path.join(child, 'private'), 'synthetic plaintext');
+      return stageIdentity(child);
+    };
+    const owner = JSON.stringify({ kind: 'voxcue-account-export', version: 4, stage, token,
+      identity: await stageIdentity(directory), data: await folder('data'), moved: await folder('moved-images') });
+    await fs.writeFile(marker, owner);
+    const images = await createImageStage(directory);
+    try {
+      for (const i of [1, 2])
+        await images.write(i, { extension: 'png', bytes: Buffer.from('image') }, new AbortController().signal);
+    } finally { await images.close(); }
+    const first = path.join(images.folder, '1.png');
+    const keep = condition === 'unknown sibling' ? path.join(directory, 'unknown') : first;
+    const zip = path.join(directory, '资料.zip');
+    if (condition === 'unknown sibling') await fs.writeFile(zip, 'unverified');
+    if (condition === 'replacement') await fs.rename(first, path.join(root, 'original'));
+    if (condition !== 'busy') await fs.writeFile(keep, 'unrelated');
+    const unlink = files.unlink;
+    const lock = vi.spyOn(files, 'unlink').mockImplementation(async file => {
+      if (condition === 'busy' && file === first) throw Object.assign(Error('busy'), { code: 'EBUSY' });
+      return unlink(file);
+    });
+    syncBuiltinESMExports();
+    try { await recoverAccountExports(root); }
+    finally { lock.mockRestore(); syncBuiltinESMExports(); }
+    expect(await fs.readFile(keep, 'utf8')).toBe(condition === 'busy' ? 'image' : 'unrelated');
+    expect(await fs.readFile(marker, 'utf8')).toBe(owner);
+    if (condition === 'unknown sibling') expect(await fs.readFile(zip, 'utf8')).toBe('unverified');
+    for (const name of ['data', 'moved-images', 'images/2.png'])
+      await expect(fs.lstat(path.join(directory, name))).rejects.toMatchObject({ code: 'ENOENT' });
+    if (condition !== 'busy') await fs.unlink(keep);
+    await recoverAccountExports(root);
+    await expect(fs.lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
 it('uses the local export operation lease when a crashed writer PID has been reused', async () => {
   const root = await temporaryDirectory('archive-lease');

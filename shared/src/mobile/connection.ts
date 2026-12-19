@@ -53,6 +53,7 @@ interface PendingRequest extends SavedRequest {
   resolve?: () => void;
   draftRevision?: number;
   sharedInputRevision?: number;
+  inputConsumed?: boolean;
   queryDeadline?: number;
 }
 interface DraftBase {
@@ -136,10 +137,9 @@ export class MobileConnection {
   private sendingQuestion = false;
   private recoveringDraft = false;
   private composing = false;
-  private deferredDraft: DraftBase | null = null;
+  private deferredDraft: { remote: DraftBase; force: boolean; consumedBy?: PendingRequest } | null = null;
   private adoptedDraftKey = '';
   private forceDraftSync = false;
-  private deferredDraftForce = false;
   private socket: WebSocket | null = null;
   private active = false;
   private suspended = false;
@@ -772,7 +772,8 @@ export class MobileConnection {
       : 'waiting';
   }
   private settledStatus(): MobileConnectionStatus {
-    return this.awaitingSync || this.pendingRequest || (this.recoveringDraft && this.draftRequest)
+    const waitingForResult = this.pendingRequest && !this.pendingRequest.inputConsumed;
+    return this.awaitingSync || waitingForResult || (this.recoveringDraft && this.draftRequest)
       ? 'syncing'
       : this.readyStatus();
   }
@@ -834,15 +835,23 @@ export class MobileConnection {
     this.update({ draftDirty });
   }
   private acceptSharedDraft(remote: DraftBase, force = false) {
-    if (this.composing) {
-      this.deferredDraft = remote;
-      this.deferredDraftForce ||= force;
-      return;
-    }
     const previous = this.draftBase;
     const sameScene =
       previous?.sessionId === remote.sessionId && previous.sessionEpoch === remote.sessionEpoch;
     if (!force && sameScene && remote.revision < previous.revision) return;
+    // A result timeout can retire the ask before the IME commits the next question.
+    const ask = this.deferredDraft?.consumedBy ?? this.pendingRequest;
+    force ||= !!this.deferredDraft?.force;
+    const consumed = !force && sameScene && ask?.sharedInputRevision !== undefined &&
+      ask.sessionId === remote.sessionId && ask.sessionEpoch === remote.sessionEpoch &&
+      remote.revision === ask.sharedInputRevision + 1 && !remote.manual && !remote.text;
+    // A live clear releases the editor, while the command stays pending until its ACK.
+    if (consumed && remote.revision !== previous.revision) ask.inputConsumed = true;
+    else if (ask && (force || !sameScene)) ask.inputConsumed = false;
+    if (this.composing) {
+      this.deferredDraft = { remote, force, consumedBy: consumed ? ask : undefined };
+      return;
+    }
     const changed =
       !sameScene ||
       remote.revision !== previous.revision ||
@@ -859,10 +868,6 @@ export class MobileConnection {
       remote.revision === request.expectedRevision + 1 &&
       remote.manual &&
       remote.text === request.text;
-    const ask = this.pendingRequest;
-    const consumed = !force && sameScene && ask?.sharedInputRevision !== undefined &&
-      ask.sessionId === remote.sessionId && ask.sessionEpoch === remote.sessionEpoch &&
-      remote.revision === ask.sharedInputRevision + 1 && !remote.manual && !remote.text;
     this.draftBase = remote;
     if (consumed && ask.draftRevision !== this.draftRevision) {
       this.acknowledgeDraft(remote);
@@ -962,7 +967,6 @@ export class MobileConnection {
     this.forceDraftSync = false;
     this.composing = false;
     this.deferredDraft = null;
-    this.deferredDraftForce = false;
   }
   private releaseDraft(ok: boolean) {
     const request = this.draftRequest;
@@ -1102,16 +1106,14 @@ export class MobileConnection {
       this.draftTimer = undefined;
       return;
     }
-    const deferred = this.deferredDraft,
-      force = this.deferredDraftForce;
-    this.deferredDraft = null;
-    this.deferredDraftForce = false;
+    const deferred = this.deferredDraft?.remote;
     if (
       deferred &&
       deferred.sessionId === this.state.snapshot?.sessionId &&
       deferred.sessionEpoch === this.state.snapshot.sessionEpoch
     )
-      this.acceptSharedDraft(deferred, force);
+      this.acceptSharedDraft(deferred);
+    this.deferredDraft = null;
     this.scheduleDraft();
   };
   private async request(command: RemoteCommand, pendingAction: Action, clearDraft: boolean) {

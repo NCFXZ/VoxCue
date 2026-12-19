@@ -1884,9 +1884,8 @@ export class CloudSyncEngine {
           if (!keys.has(target)) continue;
           const remote = reviewed.get(target);
           if (remove) {
-            if (target === key && key.startsWith('base:') && children.length) {
-              // A second device can publish a new file while we delete the
-              // reviewed children. Do not orphan it by dropping the library.
+            if (target === key && key.startsWith('base:')) {
+              // Even an empty library can gain a file while we persist the pause.
               await this.refresh();
               const remaining = await this.checkedGroupKeys(key);
               this.checkRemoval(key, remaining, cloudRemovalVersion(this.options.userId, key, reviewed, [key]));

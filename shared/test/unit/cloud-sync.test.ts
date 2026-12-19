@@ -1519,6 +1519,24 @@ describe('cloud sync consistency and backpressure', () => {
     expect(f.local.has('file:old')).toBe(true);
     expect(f.view.marks['base:a'].status).toBe('paused');
   });
+  it('keeps an initially empty library when a file arrives while persisting the pause', async () => {
+    const f = fixture();
+    f.put('base:a', 'knowledgebase', 'library');
+    await f.enable('knowledgebase');
+    const persist = f.persist.getMockImplementation()!;
+    f.persist.mockImplementationOnce(async value => {
+      await persist(value);
+      await publishBlob(f, 'file:new', packCloudItem('file:new', 'new', { id: 'new', baseId: 'a' }));
+    });
+    const version = f.view.marks['base:a'].removalVersion!;
+    const error = await f.engine.removeCloud('base:a', version).catch(reason => reason);
+    expect(f.calls.filter(call => call.action === 'remove')).toHaveLength(0);
+    expect([...f.remote.values()].map(item => item.name).sort()).toEqual(['base:a', 'file:new']);
+    expect(error).toMatchObject({ message: '云端资料已变化，请核对后重新删除。' });
+    expect(f.local.has('base:a')).toBe(true);
+    expect(f.view.marks['base:a'].status).toBe('paused');
+    expect(f.view.marks['base:a'].removalVersion).not.toBe(version);
+  });
   it('library deletion includes its files, suppresses new children after restart and manual sync restores automation', async () => {
     const f = fixture();
     f.put('base:b', 'knowledgebase', 'library');

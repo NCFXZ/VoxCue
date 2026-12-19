@@ -1,10 +1,10 @@
 @import 'tailwindcss';
 @import './lib/scrollbarGutters.css';
-/* The macOS Chinese sans-serif fallback keeps proportional digits even with
-   tabular-nums. Keep the existing UI face for every character except 0–9. */
+/* Segoe UI Semibold and the macOS Chinese fallback can keep proportional
+   digits with tabular-nums. Restrict the alternate face to 0–9. */
 @font-face {
   font-family: 'VoxCue Digits';
-  src: local('Helvetica Neue'), local('Arial');
+  src: local('Segoe UI'), local('Helvetica Neue'), local('Arial');
   unicode-range: U+0030-0039;
 }
 @font-face {
@@ -68,7 +68,7 @@
 @custom-variant dark (&:is(.dark *));
 :root {
   --ui-fonts: 'Segoe UI Variable', 'Segoe UI';
-  --numeric-font: var(--ui-fonts), 'VoxCue Digits', 'Microsoft YaHei', sans-serif;
+  --numeric-font: 'VoxCue Digits', var(--ui-fonts), 'Microsoft YaHei', sans-serif;
   font-family: var(--ui-fonts), 'Microsoft YaHei', sans-serif;
   color: #25292b;
   background: transparent;

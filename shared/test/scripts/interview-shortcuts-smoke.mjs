@@ -401,9 +401,14 @@ try {
   const retainedHelp = await helpIdentity();
   await invoke('Control+Shift+/');
   await waitHelpVisible(false);
+  // Native visibility and the toolbar's React commit finish independently.
+  await floating.getByRole('button', { name: '快捷键', exact: true, pressed: false, expanded: false })
+    .waitFor({ timeout: 3000 });
   assert.equal(await shortcutsToggle.getAttribute('aria-pressed'), 'false');
   await invoke('Control+Shift+/');
   await waitHelpVisible(true);
+  await floating.getByRole('button', { name: '快捷键', exact: true, pressed: true, expanded: true })
+    .waitFor({ timeout: 3000 });
   help = await findHelp();
   assert.deepEqual(await helpIdentity(), retainedHelp, 'Reopening help reuses its ready native window and renderer');
   await floating.evaluate(async () => {

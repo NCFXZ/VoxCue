@@ -192,7 +192,7 @@ const packagedManifest = JSON.parse(asar.extractFile(archive, 'package.json').to
 assert.equal(packagedManifest.version, version, 'Application version remains the shared version');
 assert.equal(packagedManifest.main, 'dist-electron/shared/electron/main.js');
 // Window policy imports pure contracts deliberately kept outside the ASAR.
-for (const name of ['interviewLayout', 'presentation', 'uiLanguage', 'uiMessages']) {
+for (const name of ['interviewLayout', 'presentation', 'uiLanguage', 'chat', 'uiMessages']) {
   const relative = `dist-electron/shared/electron/contracts/${name}.js`;
   const file = path.join(archive + '.unpacked', relative);
   await mkdir(path.dirname(file), { recursive: true });
