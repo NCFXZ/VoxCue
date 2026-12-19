@@ -86,8 +86,11 @@ Object.assign(window, { conflictFixture: {
     pending.clear();
     useCloudSync.setState({ marks: current, busy: false });
   },
-  badge(status: SyncStatus) {
-    useCloudSync.setState(state => ({ marks: { ...state.marks, 'file:invoice': { status } } }));
+  badge(status: SyncStatus, enabled = true) {
+    useCloudSync.setState(state => ({
+      marks: { ...state.marks, 'file:invoice': status === 'conflict' ? marks['file:invoice'] : { status } },
+      preferences: { ...preferences, enabled: { ...preferences.enabled, knowledgebase: enabled } },
+    }));
   },
   changeRecordVersion() {
     useCloudSync.setState(state => ({
@@ -104,15 +107,14 @@ Object.assign(window, { conflictFixture: {
   },
 } });
 
-const targets: SettingsTarget[] = ['sync-conflicts'];
 function ConflictWorkspace() {
-  const [open, setOpen] = useState(false);
+  const [targets, setTargets] = useState<SettingsTarget[]>();
   const language = useGeneralSettings(state => state.language);
-  return <ConflictSettingsContext.Provider value={() => setOpen(true)}>
+  return <ConflictSettingsContext.Provider value={kind => setTargets([kind ? `sync-${kind}` : 'sync-conflicts'])}>
     <SyncConflictNotice key={language} />
     <SyncBadge key={language + '/badge'} itemKey="file:invoice" label="invoice.txt" />
-    {open && <SettingsDialog theme={theme.classList.contains('dark') ? 'dark' : 'light'}
-      initialTargets={targets} onThemeChange={() => {}} onClose={() => setOpen(false)} />}
+    {targets && <SettingsDialog theme={theme.classList.contains('dark') ? 'dark' : 'light'}
+      initialTargets={targets} onThemeChange={() => {}} onClose={() => setTargets(undefined)} />}
   </ConflictSettingsContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<ConflictWorkspace />);

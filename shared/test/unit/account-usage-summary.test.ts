@@ -78,6 +78,21 @@ it('displays the bound Copilot quantity without a five-hour claim', () => {
 });
 
 it.each([
+  ['requests', 1, '1 request'],
+  ['ai_credits', 1, '1 AI Credit'],
+  ['ai_credits', 1.5, '1.5 AI Credits'],
+  ['tokens', 1, '1 token'],
+  ['tokens', 1_000, '1,000 tokens'],
+] as const)('uses the English unit for %s and amount %s', (unit, remaining, expected) => {
+  useGeneralSettings.setState({ language: 'en' });
+  const usage = copilotAccountUsage({
+    snapshots: { chat: { hasQuota: true, entitlementRequests: 50, usedRequests: 1 } },
+  });
+  usage.quotas[0] = { ...usage.quotas[0], unit, remaining, remainingPercent: null };
+  expect(accountUsageSummary(usage)).toBe(`Copilot ${expected} remaining`);
+});
+
+it.each([
   [0, true],
   [19, true],
   [19.99, true],

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { SpeechCoordinator, validateInterviewInput } from '../../electron/application/speech';
+import { InputConfirmationError, SpeechCoordinator, validateInterviewInput } from '../../electron/application/speech';
 import type {
   InterviewConfiguration,
   InterviewInputState,
@@ -195,14 +195,26 @@ it('preserves the old input when native application fails and rejects overlappin
   ack.resolve({ state: 'running', model: 'synthetic', inputState: muted });
   await changing;
 });
-it('fails closed for an unconfirmed/mismatched native ACK without committing a mode', async () => {
+it.each([false, true])('fails closed for a mismatched native ACK and preserves capture loss (reconnect %s)', async reconnect => {
   const { coordinator, port } = await setup();
   const before = coordinator.configuration;
   port.call.mockResolvedValueOnce({ state: 'running', model: 'synthetic', inputState: remote });
-  await expect(coordinator.setInputState(muted)).rejects.toThrow('未能确认');
+  const change = coordinator.setInputState(muted);
+  await expect(change).rejects.toThrow('未能确认');
+  await expect(change).rejects.toBeInstanceOf(InputConfirmationError);
   expect(coordinator.configuration).toEqual(before);
   expect(port.stop).toHaveBeenCalledOnce();
   expect(coordinator.inputChanging).toBe(false);
+  if (reconnect) expect((await coordinator.reconnect()).state).toBe('running');
+  expect((await coordinator.interview({ op: 'stop' })).transcriptTailIncomplete).toBe(true);
+});
+it('a mismatched input receipt before capture does not claim that a transcript was lost', async () => {
+  const { coordinator, port } = await setup();
+  coordinator.releaseInterview(true);
+  await coordinator.confirm(configuration());
+  port.call.mockResolvedValueOnce({ state: 'paused', model: 'synthetic', inputState: remote });
+  await expect(coordinator.setInputState(muted)).rejects.toBeInstanceOf(InputConfirmationError);
+  expect((await coordinator.interview({ op: 'stop' })).transcriptTailIncomplete).toBeUndefined();
 });
 it('pause immediately cancels the control lane and late ACKs cannot change the old configuration', async () => {
   const { coordinator, port } = await setup(),

@@ -171,13 +171,12 @@ export function useFollowScroll(
   }, [value, identity, options.rememberPosition, options.identities]);
 
   const pauseFollowing = () => {
+    const node = ref.current;
+    if (!node?.clientHeight || node.scrollHeight <= node.clientHeight) return;
     cancelMotion();
     current.current.following = false;
-    const node = ref.current;
-    if (node?.clientHeight) {
-      current.current.top = node.scrollTop;
-      scripted.current = { node, position: current.current, top: node.scrollTop };
-    }
+    current.current.top = node.scrollTop;
+    scripted.current = { node, position: current.current, top: node.scrollTop };
     setFollowing(false);
   };
 
@@ -239,6 +238,8 @@ export function useFollowScroll(
         // A touch becomes reading intent only after a one-finger vertical move.
         if (event.pointerType === 'touch') return;
         const node = event.currentTarget;
+        // React portals can deliver clicks from a dialog above the reading pane.
+        if (event.target instanceof Element && event.target.closest('dialog') !== node.closest('dialog')) return;
         const x = event.clientX - node.getBoundingClientRect().left;
         if (event.button === 1 || x < node.clientLeft || x >= node.clientLeft + node.clientWidth)
           pauseFollowing();

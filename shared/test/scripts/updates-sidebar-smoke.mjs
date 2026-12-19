@@ -32,12 +32,25 @@ app.setAppPath(${JSON.stringify(process.cwd())});
 app.getVersion=()=>require(${JSON.stringify(path.resolve('package.json'))}).version;
 const driver=new EventEmitter();
 driver.downloads=0;
-driver.checkForUpdates=async()=>{driver.emit('update-available',{version:'9.9.9'});return null;};
+driver.checkForUpdates=async force=>{
+ if(driver.retryCalls){
+  driver.retryCalls.push(force);
+  if(driver.retryCalls.length<=2)throw Error('HTTP 503');
+  await new Promise(resolve=>{driver.resumeRetry=resolve;});
+ }
+ driver.emit('update-available',{version:'9.9.9'});
+ return null;
+};
+driver.restoreDownloadedUpdate=async()=>!!driver.retryCalls;
 driver.downloadUpdate=signal=>new Promise((resolve,reject)=>{
  driver.downloads++;
  driver.finishDownload=()=>{driver.emit('update-downloaded');resolve();};
  signal.addEventListener('abort',()=>reject(Object.assign(Error('cancelled'),{name:'AbortError'})),{once:true});
 });
+driver.recheckInstall=async()=>{
+ if(driver.failOnce){driver.failOnce=false;driver.retryCalls=[];throw Error('invalid manifest');}
+ if(globalThis.holdInstall)await new Promise(resolve=>{driver.finishInstallCheck=resolve;});
+};
 driver.quitAndInstall=()=>{
  globalThis.finishInstall=()=>{
  require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'),'installed.json'),JSON.stringify({explicit:true}));
@@ -278,6 +291,49 @@ const morph = async (button, idleSelector, expandedSelector, trigger, expanded) 
     throw error;
   }
 };
+// A direct click changes action while the pointer is still on the expanded pill.
+// Unlike a hover exit, this must also survive the React state change.
+async function clickAndRetract(button, nextLabel) {
+  await pointAtControl(app, button);
+  const sample = await button.evaluateHandle(async (element, label) => {
+    await Promise.all(
+      element.getAnimations({ subtree: true })
+        .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => {})),
+    );
+    const frames = [];
+    const start = performance.now();
+    const done = new Promise(resolve => {
+      function read() {
+        const { width, height, left } = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        frames.push({
+          width, height, left,
+          radii: ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft']
+            .map(corner => style['border' + corner + 'Radius']),
+        });
+        if (!element.isConnected || performance.now() - start > 2500) resolve(null);
+        else if (element.getAttribute('aria-label') === label && width === 36) resolve(frames);
+        else requestAnimationFrame(read);
+      }
+      read();
+    });
+    return { done };
+  }, nextLabel);
+  try {
+    // The pointer stays inside the resulting circle, even when the label retracts.
+    await button.click({ position: { x: 18, y: 18 } });
+    const frames = await sample.evaluate(value => value.done);
+    assert.ok(frames, 'The same sidebar button must retract into the next action: ' + nextLabel);
+    verifyRoundCapFrames(frames);
+    assert.equal(frames.at(-1).width, 36);
+    assert.ok(frames.every(f => f.height === 36 && Math.abs(f.left - frames[0].left) < 1));
+    assert.ok(frames.some(f => f.width > 37 && f.width < frames[0].width - 1),
+      'The sidebar action must shrink through intermediate widths: ' + frames.map(f => f.width));
+  } finally {
+    await sample.dispose();
+  }
+}
 const collapsedAction = async (page, button) => {
   await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
   await page.waitForFunction(() =>
@@ -349,6 +405,15 @@ try {
   await captureRequested(page, 'download-expanded', { animations: 'allow' });
   await available.evaluate((element) => element.blur());
   const progress = sidebar.locator('.download-button');
+  await clickAndRetract(available, '更新下载中');
+  await phase(page, 'downloading');
+  await sidebar.getByRole('button', { name: '更新，取消下载', exact: true }).waitFor();
+  await pointAtControl(app, progress);
+  await progress.locator('.download-button-cancel').waitFor({ state: 'visible' });
+  await clickAndRetract(progress, '下载更新');
+  await phase(page, 'available');
+  await pointAtControl(app, available, false);
+  await aligned(page);
   await assertInitialDownloadProgress(progress, async () => {
     await reminder.getByRole('button', { name: '下载更新', exact: true }).click();
     await phase(page, 'downloading');
@@ -405,6 +470,10 @@ try {
     );
   });
   await captureRequested(page, 'cancel-expanded', { animations: 'allow' });
+  const repeated = await progress.evaluate(button => button.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+  ));
+  assert.equal(repeated, false, 'Holding Enter across the cancellation delay cannot cancel a download');
   await progress.evaluate((element) => element.blur());
   await collapsedAction(page, progress);
   if (process.argv.includes('--preview')) {
@@ -499,14 +568,55 @@ try {
   await phase(page, 'downloaded');
   assert.equal(page.isClosed(), false, 'Default save confirmation cancels installation');
   await page.evaluate(() => window.desktop.updateSessionState(false));
+  const downloads = await app.evaluate(() => {
+    globalThis.updateDriver.failOnce = true;
+    return globalThis.updateDriver.downloads;
+  });
+  await reminderInstall.click();
+  await phase(page, 'error');
+  const failure = '安装前检查更新失败，请重新检查更新。';
+  const checkButton = (root) => root.getByRole('button', { name: '检查更新', exact: true });
+  await reminder.getByText(failure, { exact: true }).waitFor();
+  for (const root of [sidebar, reminder]) {
+    await checkButton(root).waitFor();
+    assert.equal(await root.getByRole('button', { name: /重启.*更新|下载更新/ }).count(), 0);
+  }
+  settings = await openUpdates(page);
+  await settings.getByText(failure, { exact: true }).waitFor();
+  assert.equal(await settings.getByRole('button', { name: /重启并更新|^下载更新$/ }).count(), 0);
+  await checkButton(settings).click();
+  await phase(page, 'error');
+  await checkButton(settings).waitFor();
+  await closeSettings(settings);
+  await checkButton(sidebar).click();
+  await phase(page, 'error');
+  await checkButton(reminder).click();
+  await phase(page, 'checking');
+  for (const root of [sidebar, reminder]) {
+    const checking = root.getByRole('button', { name: '检查中…', exact: true });
+    await checking.waitFor();
+    assert.equal(await checking.isDisabled(), true);
+  }
+  await app.evaluate(() => globalThis.updateDriver.resumeRetry());
+  await phase(page, 'downloaded');
+  await install.waitFor();
+  await reminderInstall.waitFor();
+  assert.deepEqual(await app.evaluate(() => globalThis.updateDriver.retryCalls), [true, true, true]);
+  assert.equal(await app.evaluate(() => globalThis.updateDriver.downloads), downloads);
   const exited = app.waitForEvent('close');
   await app.evaluate(() => {
     globalThis.holdInstall = true;
   });
   await reminderInstall.click();
+  const checkingInstall = sidebar.getByRole('button', { name: '正在检查…', exact: true });
+  await checkingInstall.waitFor();
+  assert.equal(await checkingInstall.isDisabled(), true);
+  assert.equal(await reminder.getByRole('button', { name: '正在检查…', exact: true }).isDisabled(), true);
+  await app.evaluate(() => globalThis.updateDriver.finishInstallCheck());
   const preparing = sidebar.getByRole('button', { name: '正在准备更新', exact: true });
   await preparing.waitFor();
   assert.equal(await preparing.isDisabled(), true);
+  assert.equal(await reminder.getByRole('button', { name: '准备更新…', exact: true }).isDisabled(), true);
   for (const dark of [false, true]) {
     await page.evaluate((dark) => document.documentElement.classList.toggle('dark', dark), dark);
     await assertLoadingIcon(page, preparing.locator('.update-spinner'));
@@ -526,7 +636,7 @@ try {
   settings = await openUpdates(page);
   assert.equal(await toggle().getAttribute('aria-checked'), 'false');
   console.log(
-    'PASS: manual update reminder and progress, silent automatic download, ready-to-install reminder, sidebar morphs, first-second guard and explicit save-protected install.',
+    'PASS: manual update reminder and progress, silent automatic download, ready-to-install reminder, sidebar morphs, 500 ms guard and explicit save-protected install.',
   );
 } finally {
   if (app) await closeUiApp(app);

@@ -19,8 +19,8 @@ const commonName = 'VoxCue Local Development';
 
 function run(command, args, secrets = [], options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', ...options });
-  if (result.error || result.status) {
-    let message = result.error?.message ?? result.stderr ?? '';
+  if (result.error || result.status !== 0) {
+    let message = result.error?.message ?? result.signal ?? result.stderr ?? '';
     for (const secret of secrets) message = message.replaceAll(secret, '[redacted]');
     throw Error(`${path.basename(command)} failed: ${message.trim()}`);
   }

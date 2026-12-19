@@ -91,7 +91,7 @@ export async function prepareProductionRuntime(app, signing) {
       ],
       { encoding: 'utf8' },
     );
-    if (result.error || result.status) throw result.error ?? Error(result.stderr);
+    if (result.error || result.status !== 0) throw result.error ?? Error(result.signal ?? result.stderr);
   }
   await productionFuses(
     path.join(app, 'Contents/Frameworks/Electron Framework.framework/Electron Framework'),

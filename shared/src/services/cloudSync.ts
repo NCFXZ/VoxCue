@@ -38,6 +38,7 @@ export interface SyncMark {
   conflictVersion?: string;
   error?: string;
   cloudPresent?: boolean;
+  removalVersion?: string;
 }
 export interface SyncChoice {
   key: string;
@@ -46,6 +47,15 @@ export interface SyncChoice {
 }
 const conflictVersion = (hash: string | undefined, remote: CloudResource | undefined) =>
   JSON.stringify([hash, remote?.id, remote?.revision, remote?.headVersion, remote?.sha256]);
+function cloudHeads(remote: ReadonlyMap<string, CloudResource>, keys: Iterable<string>) {
+  return JSON.stringify([...keys].sort().flatMap(key => {
+    const item = remote.get(key);
+    return item ? [[key, item.id, item.revision, item.headVersion, item.sha256]] : [];
+  }));
+}
+export function cloudRemovalVersion(userId: string, root: string, remote: ReadonlyMap<string, CloudResource>, keys: Iterable<string>) {
+  return userId + '/' + root + '/' + cloudHeads(remote, keys);
+}
 interface GroupMember {
   key: string;
   local?: string;
@@ -141,6 +151,8 @@ class SyncFailure extends Error {
 }
 
 const maxBaselines = 8192;
+const noSharedHash = '0'.repeat(64);
+const preferencesSaveError = '同步设置未保存，重启后可能恢复原设置。请检查本机空间后点击「立即同步」重试。';
 const maxPendingUploads = 4;
 function validSyncSaved(value: unknown): value is SyncSaved {
   // An upgrade may combine two existing snapshots. New uploads still use the four-request limit.
@@ -237,6 +249,7 @@ export class CloudSyncEngine {
   private localDigests = new Map<string, { revision: string; hash: string }>();
   private profileVersion: unknown;
   private retryPersist = false;
+  private preferencesUnsaved = false;
   private parents = new Map<string, string>();
   private remoteParents = new Map<string, { head: string; parent: string }>();
   private historyGroups = new HistorySyncGroups();
@@ -352,6 +365,7 @@ export class CloudSyncEngine {
       if (this.saved.baselines[key]?.suppressed) {
         marks[key] = {
           ...marks[key],
+          cloudPresent: this.remote.has(key) || !!childrenByParent.get(key)?.some(child => this.remote.has(child)),
           status: this.deleting.has(key)
             ? 'deleting'
             : this.pausing.has(key)
@@ -389,6 +403,16 @@ export class CloudSyncEngine {
         cloudPresent: this.remote.has(key) || children.some((key) => this.remote.has(key)),
       };
     }
+    for (const [key, mark] of Object.entries(marks)) {
+      if (!mark.cloudPresent && mark.status !== 'synced') continue;
+      const members = new Set([key, ...(childrenByParent.get(key) ?? [])]);
+      if (key.startsWith('record:')) {
+        for (const image of this.sources.get(key)?.dependencies ?? []) members.add(image);
+        for (const image of this.historyGroups.images(key, this.remote.get(key)?.headVersion)) members.add(image);
+        for (const image of Object.keys(this.saved.pendingGroups?.[key] ?? {})) members.add(image);
+      }
+      mark.removalVersion = cloudRemovalVersion(this.options.userId, key, this.remote, members);
+    }
     if (this.resolving.size) {
       const scopes = new Set(this.resolving.values());
       for (const [key, mark] of Object.entries(marks)) {
@@ -401,7 +425,7 @@ export class CloudSyncEngine {
       marks,
       storage: this.storage,
       busy: !this.stopped && (!!this.running || this.resolving.size > 0),
-      error: this.error,
+      error: this.preferencesUnsaved ? preferencesSaveError : this.error,
     });
   }
   private mark(key: string, status: SyncStatus, error?: string, version?: string) {
@@ -410,9 +434,13 @@ export class CloudSyncEngine {
   }
   private async persist() {
     this.guard();
+    const preferences = this.saved.preferences;
     try {
       await this.options.persist(structuredClone(this.saved));
-      this.retryPersist = false;
+      if (preferences === this.saved.preferences) {
+        this.retryPersist = false;
+        this.preferencesUnsaved = false;
+      }
     } catch (error) {
       this.retryPersist = true;
       throw error;
@@ -420,6 +448,7 @@ export class CloudSyncEngine {
     this.guard();
   }
   async configure(preferences: SyncPreferences) {
+    this.guard();
     const next = readSyncSaved({
       preferences,
       baselines: this.saved.baselines,
@@ -432,7 +461,17 @@ export class CloudSyncEngine {
     this.saved.preferences = next.preferences;
     // Controls must see the new preferences before another same-frame edit merges them.
     this.emit(true);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      if (this.stopped || this.saved.preferences !== next.preferences) throw error;
+      // A failed write must not switch uploads back on in this session. Keep
+      // the warning visible across unrelated updates until a retry commits.
+      this.preferencesUnsaved = true;
+      this.retryPersist = true;
+      this.emit(true);
+      throw Error(preferencesSaveError);
+    }
     this.emit(true);
     void this.request();
   }
@@ -1395,13 +1434,7 @@ export class CloudSyncEngine {
   private async checkedGroup(root: string, reviewed = false) {
     return this.inspectGroup(root, await this.checkedGroupKeys(root), reviewed);
   }
-  private cloudHeads(keys: Iterable<string>) {
-    return JSON.stringify([...keys].sort().flatMap(key => {
-      const remote = this.remote.get(key);
-      return remote ? [[key, remote.id, remote.revision, remote.headVersion, remote.sha256]] : [];
-    }));
-  }
-  private async removeLocalLibraryMembers(root: string, current: GroupSnapshot, keys: string[], cloudHeads: string,
+  private async removeLocalLibraryMembers(root: string, current: GroupSnapshot, keys: string[], reviewedHeads: string,
     check: () => void) {
     const revisions = new Map(current.members.filter(entry => entry.local)
       .map(entry => [entry.key, this.sources.get(entry.key)?.localRevision ?? null]));
@@ -1415,7 +1448,8 @@ export class CloudSyncEngine {
       await this.options.removeLocalLibrary(root, revisions, keys, async () => {
         guard();
         await this.refresh();
-        if (this.cloudHeads(await this.checkedGroupKeys(root)) !== cloudHeads) throw changed();
+        const members = await this.checkedGroupKeys(root);
+        if (cloudHeads(this.remote, members) !== reviewedHeads) throw changed();
       }, guard);
     } catch (error) {
       if (error instanceof CloudDataConflict) return false;
@@ -1623,7 +1657,7 @@ export class CloudSyncEngine {
           break;
         }
         if (choice.side === 'cloud') {
-          cloudBeforeRemovals = this.cloudHeads(current.members.map(entry => entry.key));
+          cloudBeforeRemovals = cloudHeads(this.remote, current.members.map(entry => entry.key));
           const keys = current.members.filter(entry => !entry.cloud && entry.local).map(entry => entry.key);
           if (kind === 'knowledgebase' && keys.length > 1) {
             complete = await this.removeLocalLibraryMembers(root, current, keys, cloudBeforeRemovals, check);
@@ -1635,7 +1669,7 @@ export class CloudSyncEngine {
         // removal against a fresh cloud listing without rehashing other local originals.
         await this.refresh();
         const currentKeys = await this.checkedGroupKeys(root);
-        if (this.cloudHeads(currentKeys) !== cloudBeforeRemovals) {
+        if (cloudHeads(this.remote, currentKeys) !== cloudBeforeRemovals) {
           complete = false;
           break;
         }
@@ -1782,11 +1816,18 @@ export class CloudSyncEngine {
       await this.refreshUsage(true);
     });
   }
-  private async recordControlKeys(root: string) {
+  private checkRemoval(root: string, keys: Iterable<string>, version?: string) {
+    if (version === undefined || version === cloudRemovalVersion(this.options.userId, root, this.remote, keys)) return;
+    const message = '云端资料已变化，请核对后重新删除。';
+    this.mark(root, 'error', message);
+    throw Error(message);
+  }
+  private async recordControlKeys(root: string, version?: string) {
     const keys = await this.checkedGroupKeys(root);
     // A failed removal can leave cloud-only images after their record is gone.
     for (const [key, baseline] of Object.entries(this.saved.baselines))
       if (key.startsWith('image:') && baseline.suppressed && baseline.parent === root) keys.add(key);
+    this.checkRemoval(root, keys, version);
     for (const key of keys) {
       if (!key.startsWith('image:')) continue;
       const owners = [...this.historyGroups.owners(key, 'local') ?? [], ...this.historyGroups.owners(key, 'cloud') ?? []];
@@ -1802,26 +1843,30 @@ export class CloudSyncEngine {
     }
     return keys;
   }
-  private async suspendGroup(key: string, remove: boolean) {
+  private async suspendGroup(key: string, version?: string) {
     if (!keyValid(key)) throw Error('同步条目无效。');
+    const remove = version !== undefined;
     await this.exclusive(async () => {
       await this.refresh();
       await this.loadSources(syncKindForKey(key));
       const record = key.startsWith('record:');
-      const keys = record ? await this.recordControlKeys(key) :
+      const keys = record ? await this.recordControlKeys(key, version) :
         key.startsWith('base:') ? await this.checkedGroupKeys(key) : this.groupKeys(key);
+      if (!record) this.checkRemoval(key, keys, version);
       const reviewed = this.remote;
       for (const target of keys) {
         const remote = this.remote.get(target);
-        const unrestored =
-          this.saved.baselines[target]?.unrestored ||
-          (!this.sources.has(target) && !this.saved.baselines[target]);
+        // A listed head is not a common ancestor. Preserve the last completed
+        // sync, or discard the pause-only placeholder on first resume.
+        const previous = this.saved.baselines[target];
         this.saved.baselines[target] = {
-          id: remote?.id || (await this.id(target)),
-          revision: remote?.revision || 0,
-          hash: remote?.sha256 || '0'.repeat(64),
+          ...(previous ?? {
+            id: remote?.id || (await this.id(target)),
+            revision: 0,
+            hash: noSharedHash,
+            ...(remote?.headVersion && !this.sources.has(target) ? { unrestored: true } : {}),
+          }),
           suppressed: true,
-          ...(unrestored ? { unrestored: true } : {}),
           ...(target !== key ? { parent: key } : {}),
         };
       }
@@ -1839,6 +1884,13 @@ export class CloudSyncEngine {
           if (!keys.has(target)) continue;
           const remote = reviewed.get(target);
           if (remove) {
+            if (target === key && key.startsWith('base:') && children.length) {
+              // A second device can publish a new file while we delete the
+              // reviewed children. Do not orphan it by dropping the library.
+              await this.refresh();
+              const remaining = await this.checkedGroupKeys(key);
+              this.checkRemoval(key, remaining, cloudRemovalVersion(this.options.userId, key, reviewed, [key]));
+            }
             const current = this.remote.get(target);
             if (current && (current.id !== remote?.id || current.revision !== remote.revision))
               throw Error('资料已变化，请重新选择要保留的版本。');
@@ -1878,11 +1930,12 @@ export class CloudSyncEngine {
       this.mark(key, 'paused');
     });
   }
-  removeCloud(key: string) {
-    return this.suspendGroup(key, true);
+  async removeCloud(key: string, version: string) {
+    if (!version) throw Error('云端资料已变化，请核对后重新删除。');
+    await this.suspendGroup(key, version);
   }
   pause(key: string) {
-    return this.suspendGroup(key, false);
+    return this.suspendGroup(key);
   }
   async resume(key: string) {
     if (!keyValid(key)) throw Error('同步条目无效。');
@@ -1898,7 +1951,8 @@ export class CloudSyncEngine {
           `请先恢复所属${parent.startsWith('base:') ? '知识库' : '个人信息'}的自动同步。`,
         );
       for (const target of this.groupKeys(key)) {
-        if (this.saved.baselines[target]?.unrestored) {
+        const baseline = this.saved.baselines[target];
+        if (baseline?.unrestored || (baseline?.revision === 0 && baseline.hash === noSharedHash)) {
           const parent = this.parentKey(target);
           if (parent) this.parents.set(target, parent);
           delete this.saved.baselines[target];

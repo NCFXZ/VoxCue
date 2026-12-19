@@ -58,16 +58,25 @@ describe('remote renderer boundary', () => {
     for (const value of [
       { op: 'start', host: '0.0.0.0' },
       { op: 'approve' },
+      { op: 'cancelPairing' },
+      { op: 'cancelPairing', revision: -1 },
+      { op: 'cancelPairing', revision: 3, id: 'unexpected' },
       { op: 'execute', command: 'x' },
     ])
       expect(() => validateRemoteConnectionCall(value)).toThrow('Invalid remote');
     expect(validateRemoteSnapshot(snapshot())).toEqual({ snapshot: snapshot(), serialized: JSON.stringify(snapshot()) });
+    const transcript = { id: 'one', text: 'text', time: '', final: true, source: 'microphone', inputMode: 'transcription' };
+    const answer = { id: 'two', question: '截图中的题目', content: 'a', screenshot: 'only' };
+    const rows = { ...snapshot(), transcripts: [transcript], answers: [answer] };
+    expect(validateRemoteSnapshot(rows).snapshot).toEqual(rows);
     for (const truncated of [true, false]) {
       const value = { ...snapshot(), inputDraft: { ...snapshot().inputDraft, truncated } };
       expect(validateRemoteSnapshot(value).snapshot).toEqual(value);
     }
     for (const value of [
       { ...snapshot(), account: 'private' },
+      { ...snapshot(), transcripts: [{ ...transcript, inputMode: 'invalid' }] },
+      { ...snapshot(), answers: [{ ...answer, screenshot: { path: 'private' } }] },
       {
         ...snapshot(),
         transcripts: [{ id: 'one', text: 'text', time: '', final: true, credentials: 'private' }],
@@ -106,6 +115,7 @@ describe('remote renderer boundary', () => {
     const service = {
       start: vi.fn(async () => ({ status: 'waiting' })),
       disconnect: vi.fn(),
+      cancelPairing: vi.fn(),
       approve: vi.fn(),
       reject: vi.fn(),
       state: vi.fn(() => ({
@@ -139,6 +149,9 @@ describe('remote renderer boundary', () => {
       viewState: (state) => state,
     });
     const manage = bridge.handlers.get('remote:connection')!;
+    await expect(manage(event(other), { op: 'cancelPairing', revision: 2 })).rejects.toThrow('Unauthorized');
+    await manage(event(owner), { op: 'cancelPairing', revision: 2 });
+    expect(service.cancelPairing).toHaveBeenCalledExactlyOnceWith(2);
     await expect(manage(event(other), { op: 'start' })).rejects.toThrow('Unauthorized');
     await expect(manage(event(main, {}), { op: 'start' })).rejects.toThrow('Unauthorized');
     await expect(manage(event(main), { op: 'start', port: 80 })).rejects.toThrow();

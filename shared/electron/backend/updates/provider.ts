@@ -15,6 +15,7 @@ import {
   type ReleaseTarget,
 } from './releases';
 import { platformUpdateInfo, type PlatformUpdateInfo } from './cache';
+import { abortable } from '../cancellable';
 import {
   alternateReleaseChannel,
   cnbReleaseIndex,
@@ -78,7 +79,22 @@ async function readPlatformManifest(candidate: ReleaseCandidate, signal: AbortSi
   return { candidate, selected, metadata };
 }
 
-type PlatformRelease = Awaited<ReturnType<typeof readPlatformManifest>>;
+export type PlatformRelease = Awaited<ReturnType<typeof readPlatformManifest>>;
+
+/** Once an index succeeds the other channel may only supply that same release. */
+function releaseReader(target: ReleaseTarget, fetcher: ReleaseFetch) {
+  let selected: ReleaseCandidate | undefined;
+  return async (source: DownloadSource, signal: AbortSignal, repairIndex: boolean) => {
+    const index = (deadline = signal) => readPlatformRelease(target, source, deadline, fetcher, selected);
+    const refresh = selected && repairIndex ? index : undefined;
+    if (!selected) {
+      const candidate = await index();
+      signal.throwIfAborted();
+      selected = candidate;
+    }
+    return readPlatformManifest(source === 'cnb' ? { ...selected, source } : selected, signal, fetcher, refresh);
+  };
+}
 
 /** Fixed public feed lookup shared by the independent platform installers. */
 export function fetchPlatformUpdate(target: ReleaseTarget, lifetime: AbortSignal, fetcher: ReleaseFetch): Promise<PlatformRelease>;
@@ -91,15 +107,10 @@ export async function fetchPlatformUpdate<T>(
   authenticate?: (release: PlatformRelease) => T,
 ): Promise<PlatformRelease | T> {
   const preferred = await resolveDownloadSource(fetcher, lifetime);
-  let selected: ReleaseCandidate | undefined;
+  const lookup = releaseReader(target, fetcher);
   const read = async (source: DownloadSource) => {
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(45000)]);
-    // Once a release has been selected, the mirror may only supply that same
-    // version, manifest and asset. A failed index can still use the other index.
-    const index = (deadline = signal) => readPlatformRelease(target, source, deadline, fetcher, selected);
-    const refresh = selected ? index : undefined;
-    selected ??= await index();
-    const release = await readPlatformManifest(source === 'cnb' ? { ...selected, source } : selected, signal, fetcher, refresh);
+    const release = await lookup(source, signal, true);
     return authenticate ? authenticate(release) : release;
   };
   try {
@@ -108,6 +119,62 @@ export async function fetchPlatformUpdate<T>(
     lifetime.throwIfAborted();
     return read(alternateReleaseChannel(preferred));
   }
+}
+
+// Electron net.fetch reports Chromium network errors. Never classify a generic
+// rejection, HTTP response, TLS error or malformed feed as permission to install.
+function offline(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const code = (error.cause as NodeJS.ErrnoException | undefined)?.code ?? (error as NodeJS.ErrnoException).code;
+  return error.name === 'TimeoutError' ||
+    /^net::ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|TIMED_OUT|CONNECTION_(?:RESET|CLOSED|TIMED_OUT|REFUSED))$/.test(error.message) ||
+    /^(?:ETIMEDOUT|ENETDOWN|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED)$/.test(code ?? '');
+}
+
+/** An explicit restart always consults the live feed, independently of the hourly cache. */
+export async function fetchInstallUpdate<T>(
+  target: ReleaseTarget,
+  lifetime: AbortSignal,
+  fetcher: ReleaseFetch,
+  authenticate: (release: PlatformRelease) => T,
+): Promise<T | undefined> {
+  const end = performance.now() + 3000;
+  async function attempt<R>(limitMs: number, run: (signal: AbortSignal) => Promise<R>) {
+    lifetime.throwIfAborted();
+    const remaining = Math.min(limitMs, Math.ceil(end - performance.now()));
+    if (remaining <= 0) return;
+    const stop = new AbortController();
+    const signal = AbortSignal.any([lifetime, stop.signal]);
+    const timer = setTimeout(() => stop.abort(), remaining);
+    try {
+      return await abortable(run(signal), signal);
+    } catch (error) {
+      lifetime.throwIfAborted();
+      if (!stop.signal.aborted && !offline(error)) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const preferred = await attempt(500, signal => resolveDownloadSource(fetcher, signal)) ?? 'github';
+  const lookup = releaseReader(target, fetcher);
+  let failure: unknown;
+  for (const source of [preferred, alternateReleaseChannel(preferred)]) {
+    // Leave the mirror one third of the remaining time even if the first source hangs.
+    const limit = source === preferred ? Math.ceil((end - performance.now()) * 2 / 3) : Infinity;
+    try {
+      // A size mismatch must fail closed. An extra index repair timing out
+      // would otherwise turn an observed invalid manifest into an offline result.
+      const release = await attempt(limit, signal => lookup(source, signal, false));
+      lifetime.throwIfAborted();
+      if (release) return authenticate(release);
+    } catch (error) {
+      lifetime.throwIfAborted();
+      failure = error ?? Error('Invalid release');
+    }
+  }
+  if (failure !== undefined) throw failure;
+  return undefined;
 }
 
 /** Fixed public repository, native transport, stock downloader/hash/install behavior. */

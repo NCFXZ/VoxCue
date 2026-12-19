@@ -14,7 +14,7 @@ import {
   focusUiWindow,
   waitForRestoredMainWindow,
 } from './install-ui-account.mjs';
-import { assertDownloadButton, assertInitialDownloadProgress, holdControl, installInteractionClock, pointAtControl } from './assert-download-button.mjs';
+import { assertActionCrossfade, assertDownloadButton, assertInitialDownloadProgress, holdControl, installInteractionClock, pointAtControl } from './assert-download-button.mjs';
 import { assertLoadingIcon } from './assert-loading-icon.mjs';
 import { captureRequested } from './capture-requested.mjs';
 
@@ -124,6 +124,9 @@ driver.downloadUpdate = signal => new Promise((resolve, reject) => {
   driver.finishDownload = resolve; driver.failDownload = reject;
   signal?.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), {once:true});
 });
+driver.recheckInstall = async () => {
+  if (driver.holdCheck) await new Promise(resolve => { driver.finishInstallCheck = resolve; });
+};
 driver.quitAndInstall = () => {
   if (driver.holdInstall) { driver.preparingInstall = true; return; }
   require('node:fs').writeFileSync(require('node:path').join(app.getPath('userData'), 'installed.json'), JSON.stringify({saved:true}));
@@ -237,7 +240,7 @@ const assertFeedbackAlignment = async (settings) => {
 };
 const assertLoadingMotion = async (page, button) => {
   assert.equal(await button.isDisabled(), true);
-  const spinner = button.locator('span:has(> svg)');
+  const spinner = button.locator('.update-spinner:has(> svg)');
   if (process.platform === 'darwin') {
     await assertLoadingIcon(page, spinner);
     return 1;
@@ -254,7 +257,7 @@ const assertLoadingMotion = async (page, button) => {
   assert.ok(initial.duration > 0, 'Busy update animation must have a positive duration');
   await page.waitForFunction(
     ({ initial }) => {
-      const spinner = document.querySelector('.settings-entry button:disabled span:has(> svg)');
+      const spinner = document.querySelector('.settings-entry button:disabled .update-spinner:has(> svg)');
       return (
         spinner &&
         getComputedStyle(spinner).transform !== initial &&
@@ -499,7 +502,7 @@ try {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     assert.equal(
       await checking
-        .locator('span:has(> svg)')
+        .locator('.update-spinner:has(> svg)')
         .evaluate((element) => getComputedStyle(element).animationName),
       'none',
       'Honor the existing system reduced-motion preference',
@@ -517,7 +520,7 @@ try {
   });
   await settings.getByRole('button', { name: '检查更新', exact: true }).waitFor();
   assert.equal(
-    await settings.locator('button span:has(> svg)').count(),
+    await settings.locator('button .update-spinner:has(> svg)').count(),
     0,
     'Completed check removes its spinner',
   );
@@ -529,11 +532,29 @@ try {
     .getByRole('alert')
     .getByText('检查更新失败，请检查网络连接或稍后重试。', { exact: true })
     .waitFor();
+  const beforePending = await app.evaluate(() => {
+    globalThis.updateDriver.behavior = 'pending';
+    return globalThis.updateDriver.checks.length;
+  });
+  await pointAtControl(app, checkButton);
+  await freezeHoldClock();
+  const pendingHold = await holdControl(app, checkButton);
+  try {
+    await page.clock.fastForward(5000);
+    await waitForHeldCheck(beforePending);
+    await checking.waitFor();
+    assert.equal(await checking.isDisabled(), true);
+  } finally {
+    await pendingHold.release();
+    await page.clock.resume();
+  }
   await app.evaluate(() => {
     globalThis.updateDriver.behavior = 'available';
+    globalThis.updateDriver.finishCheck();
   });
-  await settings.getByRole('button', { name: '检查更新', exact: true }).click();
   await settings.getByText('发现新版本 0.2.0', { exact: true }).waitFor();
+  assert.deepEqual(await app.evaluate((_electron, before) => globalThis.updateDriver.checks.slice(before), beforePending), [true],
+    'Releasing a hold on the disabled button does not trigger another check or consume the next download click');
   await assertFeedbackAlignment(settings);
   await assertInitialDownloadProgress(settings.locator('.download-button'), async () => {
     await settings.getByRole('button', { name: '下载更新', exact: true }).click();
@@ -549,9 +570,12 @@ try {
     { app },
   );
   await settings.getByRole('button', { name: '更新，取消下载', exact: true }).hover();
-  await settings.getByRole('button', { name: '更新，取消下载', exact: true }).click();
+  const action = settings.locator('.action-transition');
+  await assertActionCrossfade(action, () =>
+    settings.getByRole('button', { name: '更新，取消下载', exact: true }).click());
   await waitPhase(page, 'available');
-  await settings.getByRole('button', { name: '下载更新', exact: true }).click();
+  await assertActionCrossfade(action, () =>
+    settings.getByRole('button', { name: '下载更新', exact: true }).click());
   await waitPhase(page, 'downloading');
   await app.evaluate(() =>
     globalThis.updateDriver.failDownload(Error('synthetic checksum failure')),
@@ -562,12 +586,14 @@ try {
     .waitFor();
   await settings.getByRole('button', { name: '下载更新', exact: true }).click();
   await waitPhase(page, 'downloading');
-  await app.evaluate(() => {
+  await assertActionCrossfade(action, () => app.evaluate(() => {
     globalThis.updateDriver.emit('update-downloaded');
     globalThis.updateDriver.finishDownload();
-  });
+  }));
   await settings.getByRole('button', { name: '重启并更新', exact: true }).waitFor();
   await assertFeedbackAlignment(settings);
+  assert.equal(await settings.getByRole('button', { name: '检查更新', exact: true }).count(), 0);
+  assert.equal(await settings.getByRole('button', { name: '重启并更新', exact: true }).isEnabled(), true);
   const configuration = {
     mode: 'local',
     options: { sources: ['system'] },
@@ -610,7 +636,18 @@ try {
     async () => !(await window.desktop.updates({ op: 'status' })).interviewActive,
   );
   await page.evaluate(() => window.desktop.updateSessionState(true));
-  await settings.getByRole('button', { name: '重启并更新', exact: true }).click();
+  await app.evaluate(() => { globalThis.updateDriver.holdCheck = true; });
+  await assertActionCrossfade(action, () =>
+    settings.getByRole('button', { name: '重启并更新', exact: true }).click());
+  const verifying = settings.getByRole('button', { name: '正在检查…', exact: true });
+  await verifying.waitFor();
+  assert.equal(await verifying.isDisabled(), true);
+  assert.equal(await settings.getByRole('button', { name: '检查更新', exact: true }).count(), 0);
+  assert.equal(await settings.getByText('正在保存聊天并准备更新…', { exact: true }).count(), 0);
+  await app.evaluate(() => {
+    globalThis.updateDriver.holdCheck = false;
+    globalThis.updateDriver.finishInstallCheck();
+  });
   await waitPhase(page, 'downloaded');
   assert.equal(page.isClosed(), false, 'Default confirmation cancels install');
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();

@@ -16,6 +16,7 @@ export function FollowLatestButton({
   return (
     <>
       <Button
+        motionKey={busy}
         className="follow-latest"
         type="button"
         variant="outline"

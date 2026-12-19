@@ -840,6 +840,8 @@ describe('更新 IPC 白名单', () => {
       { op: 'download', id: 'qwen' },
       { op: 'remove', id: 'qwen' },
       { op: 'cancel' },
+      { op: 'cancel', id: 'qwen' },
+      { op: 'cancel', id: 'batch' },
       { op: 'status', id: 'qwen' },
     ])
       expect(() => handle(event, call)).toThrow('main only');
@@ -863,7 +865,12 @@ describe('更新 IPC 白名单', () => {
       { op: 'download', url: 'https://evil.test' },
       { op: 'download', id: '../private' },
       { op: 'download', id: 'copilot' },
-      { op: 'cancel', id: 'speech' },
+      { op: 'cancel' },
+      { op: 'cancel', id: '../speech' },
+      { op: 'cancel', id: 'speech', force: true },
+      { op: 'cancel', id: 'batch', force: true },
+      { op: 'remove', id: 'batch' },
+      { op: 'download', id: 'batch' },
       { op: 'status', path: '/' },
       { op: 'remove' },
       { op: 'remove', id: '../private' },
@@ -876,6 +883,12 @@ describe('更新 IPC 白名单', () => {
     expect(() => handle(event, { op: 'download' }, { url: 'https://evil.test' })).toThrow();
     await handle(event, { op: 'download', id: 'rag' });
     expect(service.download).toHaveBeenCalledWith('rag');
+    await handle(event, { op: 'cancel', id: 'rag' });
+    expect(service.cancel).toHaveBeenCalledExactlyOnceWith('rag');
+    await handle(event, { op: 'download' });
+    expect(service.download).toHaveBeenLastCalledWith(undefined);
+    await handle(event, { op: 'cancel', id: 'batch' });
+    expect(service.cancel).toHaveBeenLastCalledWith('batch');
     await handle(event, { op: 'remove', id: 'speech' });
     expect(service.remove).toHaveBeenCalledWith('speech');
     registerComponentIpc(

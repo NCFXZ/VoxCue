@@ -204,6 +204,12 @@ it('超长转写保留完整来源，整理成短问题后手动提交一次', a
   const ids = Array.from({ length: 61 }, (_, index) => 'system-' + index);
   for (const id of ids) receive({ type: 'segment', segment: final({ id, text: '问'.repeat(100) }) });
   receive({ type: 'segment', segment: final({ id: 'mic', source: 'microphone', text: '另一音源' }) });
+  const prefix = useInterview.getState().pendingQuestion;
+  receive({ type: 'segment', segment: final({ id: 'empty', text: '临时文字', final: false }) });
+  receive({ type: 'segment', segment: final({ id: 'empty', text: '' }) });
+  expect(useInterview.getState().error).toContain('6000');
+  expect(useInterview.getState().draftQuestion).toBe(prefix);
+  expect(useInterview.getState().transcripts.some(row => row.id === 'empty')).toBe(false);
   expect(useInterview.getState().submitInput()).toBe(false);
   useInterview.getState().setInputDraft('');
   expect(useInterview.getState().submitInput({ fallbackQuestion: '上一段显示的文字' })).toBe(false);

@@ -19,6 +19,8 @@ export function validateRemoteConnectionCall(value: unknown): RemoteConnectionCa
   if (!object(value) || typeof value.op !== 'string') throw Error('Invalid remote request');
   if (['status', 'start', 'pair', 'disconnect'].includes(value.op) && keys(value, ['op']))
     return value as unknown as RemoteConnectionCall;
+  if (value.op === 'cancelPairing' && keys(value, ['op', 'revision']) && revision(value.revision))
+    return value as unknown as RemoteConnectionCall;
   if (
     ['approve', 'reject'].includes(value.op) &&
     keys(value, ['op', 'id']) &&
@@ -77,13 +79,14 @@ export function validateRemoteSnapshot(value: unknown) {
   for (const row of value.transcripts) {
     if (
       !object(row) ||
-      !keys(row, ['id', 'text', 'time', 'final', 'source', 'textTruncated']) ||
+      !keys(row, ['id', 'text', 'time', 'final', 'source', 'inputMode', 'textTruncated']) ||
       !text(row.id, 128) ||
       !row.id ||
       !text(row.text, 16000) ||
       !text(row.time, 128) ||
       typeof row.final !== 'boolean' ||
       (row.source !== undefined && !['microphone', 'system'].includes(row.source as string)) ||
+      (row.inputMode !== undefined && !['remote', 'transcription'].includes(row.inputMode as string)) ||
       (row.textTruncated !== undefined && typeof row.textTruncated !== 'boolean')
     )
       throw Error('Invalid remote transcript');
@@ -91,10 +94,11 @@ export function validateRemoteSnapshot(value: unknown) {
   for (const row of value.answers) {
     if (
       !object(row) ||
-      !keys(row, ['id', 'question', 'content', 'status', 'error', 'contentTruncated']) ||
+      !keys(row, ['id', 'question', 'screenshot', 'content', 'status', 'error', 'contentTruncated']) ||
       !text(row.id, 128) ||
       !row.id ||
       !text(row.question, 6000) ||
+      (row.screenshot !== undefined && row.screenshot !== 'only') ||
       !text(row.content, 128000) ||
       (row.status !== undefined &&
         !['streaming', 'completed', 'stopped', 'failed'].includes(row.status as string)) ||

@@ -209,6 +209,44 @@ it('starts an unload checkpoint before the renderer disappears and recovers its 
   expect((await historyRepository.get(header.id))?.transcripts).toEqual([first, interim]);
 });
 
+it('归档失败后收到超时的取消回执，恢复快照仍保留未定稿、录音故障与撤回状态', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  const f = await fixture('copilot');
+  const id = useInterview.getState().sessionId!;
+  const pending = Promise.withResolvers<void>();
+  let receive!: (event: object) => void;
+  Object.assign(window.desktop!, {
+    onChatEvent(callback: typeof receive) { receive = callback; return () => {}; },
+    interviewCancel: async () => {},
+    interviewAnswer: async ({ id }: { id: string }) => {
+      receive({ id, type: 'delta', text: '尚未通过终审' });
+      await pending.promise;
+      return { ok: false, error: { message: '终审拒绝', discardPartial: true } };
+    },
+  });
+  f.emit({ type: 'segment', segment: { id: 'last', text: '尚未定稿', source: 'system',
+    final: false, startMs: 0, endMs: 1000 } });
+  f.emit({ type: 'recording', active: false, error: '录音写入失败' });
+  const answer = useInterview.getState().ask('合成问题');
+  const failure = vi.spyOn(historyRepository, 'save').mockRejectedValue(Error('storage full'));
+  try {
+    expect(await useInterview.getState().end()).toBe(false);
+  } finally {
+    failure.mockRestore();
+    pending.resolve();
+    await answer;
+  }
+  useInterview.setState({ sessionId: null });
+  await navigator.locks.request('voxcue-interview-drafts' + id, () => {});
+  expect(await recoverInterviewDrafts()).toBe(true);
+  expect(await historyRepository.get(id)).toMatchObject({
+    status: 'interrupted', recordingError: '录音写入失败',
+    transcripts: [{ text: '尚未定稿', final: false }],
+    answers: [{ question: '合成问题', status: 'stopped', content: '' }],
+  });
+});
+
 it('serializes crashed-draft recovery with deletion and preserves the latest speech if deletion fails', async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);

@@ -1,7 +1,7 @@
 import { InterviewReveal } from './InterviewReveal';
 import { useHeightTransition } from './ui/useHeightTransition';
 import { t, uiLocale } from '../i18n';
-import { useUpdates } from '../stores/updates';
+import { updateInstallFeedback, useUpdates } from '../stores/updates';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { openChatLink } from '../services/chat';
 import { Button } from './ui/button';
@@ -36,12 +36,18 @@ export function UpdatesPanel() {
     void openChatLink(url).catch(() => setLinkError(error));
   }
   const state = updates.state;
+  useEffect(() => {
+    const current = useUpdates.getState();
+    if (!current.state && current.error) void current.run('status');
+  }, []);
   const storeManaged = state?.phase === 'unavailable' && state.message === storeUpdateMessage;
-  const busy = !state || ['checking', 'downloading', 'installing'].includes(state.phase);
-  const downloaded = state?.phase === 'downloaded';
-  const available =
-    state?.phase === 'available' || (state?.phase === 'error' && !!state.availableVersion);
-  const canCheck = !busy && state?.phase !== 'unavailable' && !downloaded && !available;
+  const retryStatus = !state && !!updates.error;
+  const busy = state ? ['checking', 'downloading', 'installing'].includes(state.phase) : !retryStatus;
+  const install = updateInstallFeedback(state);
+  const downloaded = state?.phase === 'downloaded' || (state?.phase === 'installing' && !install);
+  const available = !state?.retryInstallCheck &&
+    (state?.phase === 'available' || (state?.phase === 'error' && !!state.availableVersion));
+  const canCheck = !!state && !busy && state.phase !== 'unavailable' && !downloaded && !available;
   const canCheckNow = useRef(canCheck);
   canCheckNow.current = canCheck;
   const hold = useRef<{ timer?: number; keyboard: boolean; forced: boolean }>({
@@ -81,7 +87,7 @@ export function UpdatesPanel() {
     };
   }, []);
   const label = !state
-    ? '正在读取更新状态…'
+    ? retryStatus ? null : '正在读取更新状态…'
     : state.phase === 'unavailable'
       ? state.message === '开发版本不检查线上更新，请使用 VoxCue 安装版。'
         ? null
@@ -90,10 +96,10 @@ export function UpdatesPanel() {
         ? '正在检查更新…'
         : state.phase === 'downloading'
           ? `正在下载更新 ${Math.floor(state.progress ?? 0)}%`
-          : state.phase === 'downloaded'
+          : downloaded
             ? `版本 ${state.availableVersion} 已下载，可以重启安装。`
-            : state.phase === 'installing'
-              ? '正在保存聊天并准备更新…'
+            : install
+              ? install.summary
               : available
                 ? `发现新版本 ${state.availableVersion}`
                 : state.lastCheckedAt && state.phase === 'idle'
@@ -118,7 +124,9 @@ export function UpdatesPanel() {
             )}
           </p>
         </div>
-        <ActionTransition>
+        <ActionTransition phase={retryStatus ? 'retry' : state?.phase === 'downloading' && state.progress === null
+          ? 'starting'
+          : available ? 'available' : downloaded ? 'downloaded' : !busy ? 'check' : install?.label ?? state?.phase}>
           {state?.phase === 'downloading' ? (
             <DownloadButton
               label="更新"
@@ -132,17 +140,23 @@ export function UpdatesPanel() {
                 busy || state?.phase === 'unavailable' || (downloaded && state.interviewActive)
               }
               onPointerDown={(event) => {
-                if (event.button === 0 && canCheck) startHold(false);
+                if (event.button !== 0) return;
+                // A disabled control may never receive the preceding release.
+                // Only suppress the click belonging to that original hold.
+                hold.current.forced = false;
+                if (canCheck) startHold(false);
               }}
               onPointerUp={cancelHold}
               onPointerLeave={cancelHold}
               onPointerCancel={cancelHold}
               onBlur={cancelHold}
               onKeyDown={(event) => {
-                if (canCheck && (event.key === ' ' || event.key === 'Enter')) {
-                  event.preventDefault();
-                  if (!event.repeat) startHold(true);
-                }
+                if (event.key !== ' ' && event.key !== 'Enter') return;
+                if (event.repeat) return event.preventDefault();
+                hold.current.forced = false;
+                if (!canCheck) return;
+                event.preventDefault();
+                startHold(true);
               }}
               onKeyUp={(event) => {
                 if (event.key !== ' ' && event.key !== 'Enter') return;
@@ -153,32 +167,34 @@ export function UpdatesPanel() {
                 else if (keyboard && canCheck) void updates.run('check');
               }}
               onClick={(event) => {
-                if (hold.current.forced) {
+                if (hold.current.forced && event.detail > 0) {
                   event.preventDefault();
                   hold.current.forced = false;
                   return;
                 }
-                void updates.run(downloaded ? 'install' : available ? 'download' : 'check');
+                void updates.run(!state ? 'status' : downloaded ? 'install' : available ? 'download' : 'check');
               }}
             >
-              {busy ? (
-                <span className="update-spinner" aria-hidden="true">
-                  <Loader size={16} />
-                </span>
-              ) : available ? (
-                <Download size={16} />
-              ) : (
-                <Update size={16} />
-              )}
-              {state?.phase === 'checking'
-                ? t('检查中…')
-                : state?.phase === 'installing'
-                  ? t('准备更新…')
-                  : downloaded
-                    ? t('重启并更新')
-                    : available
-                      ? t('下载更新')
-                      : t('检查更新')}
+              <span className="action-caption">
+                {busy && !downloaded ? (
+                  <span className="update-spinner" aria-hidden="true">
+                    <Loader size={16} />
+                  </span>
+                ) : available ? (
+                  <Download size={16} />
+                ) : (
+                  <Update size={16} />
+                )}
+                {retryStatus ? t('重试') : state?.phase === 'checking'
+                  ? t('检查中…')
+                  : install
+                    ? t(install.label)
+                    : downloaded
+                      ? t('重启并更新')
+                      : available
+                        ? t('下载更新')
+                        : t('检查更新')}
+              </span>
             </Button>
           )}
         </ActionTransition>

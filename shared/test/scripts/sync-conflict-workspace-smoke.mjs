@@ -210,6 +210,53 @@ try {
   assert.equal(icons.get('error'), icons.get('conflict'));
   assert.equal(new Set([syncingIcon, doneIcon, icons.get('unsynced'), icons.get('error')]).size, 4);
 
+  for (const status of ['synced', 'unsynced', 'checking', 'paused']) {
+    await page.evaluate(status => window.conflictFixture.badge(status, false), status);
+    assert.equal(await icon('同步已关闭'), icons.get('unsynced'));
+  }
+  await badge('同步已关闭').click();
+  await popup.getByText('同步已关闭', { exact: true }).waitFor();
+  assert.equal(await popup.getByRole('button', { name: '自动同步' }).count(), 0);
+  await popup.getByRole('button', { name: '前往设置', exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.closest('[data-settings-target="sync-knowledgebase"]'));
+  assert.equal(await page.getByRole('switch', { name: '同步知识库' }).getAttribute('aria-checked'), 'false');
+  await page.getByRole('button', { name: '关闭设置', exact: true }).click();
+  await page.evaluate(() => window.conflictFixture.badge('paused'));
+  await badge('已暂停同步').click();
+  await popup.getByRole('button', { name: '自动同步', exact: true }).click();
+  // No engine is installed in this fixture. A failed attempt must stay visible at the action.
+  await popup.getByText('同步服务尚未准备好。', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await popup.waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => {
+    window.conflictFixture.configure('zh-CN', false);
+    window.conflictFixture.badge('conflict', false);
+  });
+  await badge('同步已关闭').click();
+  assert.deepEqual(await popup.getByRole('button').allTextContents(), ['前往设置']);
+  await popup.getByRole('button', { name: '前往设置' }).click();
+  await page.waitForFunction(() => document.activeElement?.closest('[data-settings-target="sync-knowledgebase"]'));
+  await page.getByRole('button', { name: '查看冲突', exact: true }).click();
+  const mixed = page.getByRole('dialog', { name: '资料冲突', exact: true });
+  const disabledHint = mixed.getByText('请先在「设置 → VoxCue 账号」中开启对应同步。');
+  await disabledHint.waitFor();
+  assert.ok(await disabledHint.evaluate(hint => {
+    const name = hint.closest('.sync-version-group').querySelector('.sync-item-name');
+    return Math.abs(hint.getBoundingClientRect().left - name.getBoundingClientRect().left) <= 1;
+  }), 'Disabled sync guidance should align with the item name');
+  await mixed.getByRole('button', { name: '全选本地' }).click();
+  assert.equal(await mixed.getByRole('radio', { checked: true }).count(), 2);
+  await page.evaluate(() => window.conflictFixture.badge('conflict', true));
+  await mixed.getByRole('group', { name: 'Dispatch' }).waitFor();
+  await mixed.getByRole('button', { name: '全选云端' }).click();
+  await page.evaluate(() => window.conflictFixture.badge('conflict', false));
+  await mixed.getByRole('group', { name: 'Dispatch' }).waitFor({ state: 'hidden' });
+  await mixed.getByRole('button', { name: '保留所选版本' }).click();
+  await mixed.waitFor({ state: 'hidden' });
+  assert.deepEqual((await progress()).sort(), ['profile:main/cloud', 'record:session/cloud']);
+  await page.getByRole('button', { name: '关闭设置', exact: true }).click();
+
   await page.evaluate(() => window.conflictFixture.configure('zh-CN', false));
   await badge('资料冲突').click();
   await popup.getByRole('button', { name: '前往设置', exact: true }).click();

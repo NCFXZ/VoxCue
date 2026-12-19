@@ -270,6 +270,21 @@ try {
   assert.deepEqual(await saved(), resume);
   const start = page.getByRole('dialog', { name: '开始面试', exact: true });
   await start.waitFor();
+  const confirmStart = start.getByRole('button', { name: '确认开始', exact: true });
+  await start.getByRole('button', { name: '确认开始', exact: true, disabled: false }).waitFor();
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'copilot-interview-input-mode-v1') throw Error('Synthetic storage failure');
+      return save.call(this, key, value);
+    };
+  });
+  await start.getByRole('radio', { name: '现场面试' }).click();
+  const saveError = start.getByRole('alert').filter({ hasText: '面试设置保存失败' });
+  await saveError.first().waitFor();
+  assert.equal(await saveError.count(), 1);
+  assert.equal(await start.getByRole('radio', { name: '远程面试' }).isChecked(), true);
+  assert.equal(await confirmStart.isEnabled(), true);
   await start.getByRole('button', { name: '取消', exact: true }).click();
   await page.reload();
   await page.getByRole('button', { name: '新对话', exact: true }).click();

@@ -1,4 +1,4 @@
-import { orderedAccountQuotas, quotaPercentage } from '../services/accountUsageSummary';
+import { orderedAccountQuotas, quotaPercentage, quotaQuantity } from '../services/accountUsageSummary';
 import { InterviewReveal } from './InterviewReveal';
 import { t, uiLocale } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
@@ -37,18 +37,19 @@ const quantity = (value: number | null, unit: AccountQuota['unit']) => {
     value !== 0 && Math.abs(value) < 0.000001
       ? value.toExponential(2)
       : value.toLocaleString(uiLocale(), { maximumFractionDigits: 6 });
-  return unit === 'percent'
-    ? `${number}%`
-    : `${number} ${unit === 'ai_credits' ? 'AI Credits' : unit === 'tokens' ? 'token' : t('次')}`;
+  return quotaQuantity(number, unit);
 };
-function resetCountdown(resetAt: number, now: number) {
+function resetCountdown(resetAt: number, now: number, estimated: boolean) {
   const remaining = resetAt - now;
   if (remaining <= 0) return t('重置时间待更新');
   const hours = Math.floor(remaining / 3_600_000);
-  if (hours >= 24) return t(`${Math.floor(hours / 24)}天${hours % 24}小时后重置`);
   const minutes = Math.ceil(remaining / 60_000);
-  if (hours === 0) return t(`${minutes}分钟后重置`);
-  return t(`${Math.floor(minutes / 60)}小时${minutes % 60}分钟后重置`);
+  const countdown = hours >= 24
+    ? t('{0}天{1}小时后重置', [Math.floor(hours / 24), hours % 24])
+    : hours === 0
+      ? t('{0}分钟后重置', [minutes])
+      : t('{0}小时{1}分钟后重置', [Math.floor(minutes / 60), minutes % 60]);
+  return estimated ? t('预计{0}', [countdown]) : countdown;
 }
 function SkeletonLine({ className = '' }: { className?: string }) {
   return <span className={`quota-skeleton-line ${className}`} />;
@@ -104,7 +105,7 @@ function Quota({
             {loading ? (
               <SkeletonLine className="quota-skeleton-reset" />
             ) : (
-              `${value?.resetEstimated ? t('预计') : ''}${resetCountdown(value!.resetAt!, now)}`
+              resetCountdown(value!.resetAt!, now, value!.resetEstimated)
             )}
           </p>
         )}
@@ -247,6 +248,7 @@ export function UsagePanel({ service }: { service?: AccountService } = {}) {
           {live && (
             <Button
               variant="ghost"
+              motionKey={details.loadingUsage}
               disabled={details.loadingUsage}
               onClick={() => void refreshUsage()}
               aria-label={t('刷新账户额度')}

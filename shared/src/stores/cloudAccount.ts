@@ -10,6 +10,7 @@ interface AccountStore {
   state: CloudAccountState;
   loaded: boolean;
   revision: number;
+  exportStatus?: 'busy' | 'saved' | { error: string };
   call(call: CloudAccountCall): Promise<CloudAccountResult>;
   setLocalMode(enabled: boolean): Promise<CloudAccountResult>;
   load(): Promise<void>;
@@ -21,14 +22,24 @@ export const useCloudAccount = create<AccountStore>((set, get) => ({
   revision: 0,
   async call(call) {
     const leaving = call.action === 'logout' || call.action === 'delete';
-    if (leaving) await stopCloudWork();
-    const result = window.desktop?.cloudAccount
-      ? await window.desktop.cloudAccount(call)
-      : { ok: false as const, state: get().state, error: '请在桌面应用中使用账号服务。' };
+    const owner = get().state.user?.id;
+    let result: CloudAccountResult;
+    try {
+      if (leaving) await stopCloudWork();
+      result = window.desktop?.cloudAccount
+        ? await window.desktop.cloudAccount(call)
+        : { ok: false, state: get().state, error: '请在桌面应用中使用账号服务。' };
+    } catch (error) {
+      // Shutdown stops the sync worker before either IPC can reject. Reconnect the surviving session.
+      if (leaving && owner && owner === get().state.user?.id)
+        set({ revision: get().revision + 1 });
+      throw error;
+    }
     set({
       state: result.state,
       loaded: true,
       revision: get().revision + (leaving ? 1 : 0),
+      ...(owner !== result.state.user?.id && get().exportStatus !== 'busy' ? { exportStatus: undefined } : {}),
     });
     return result;
   },
@@ -46,7 +57,8 @@ export const useCloudAccount = create<AccountStore>((set, get) => ({
     if (!enabled) await stopCloudWork();
     if (!window.desktop?.setLocalMode) throw Error('请在桌面应用中切换使用模式。');
     const result = await window.desktop.setLocalMode(enabled);
-    set({ state: result.state, loaded: true, revision: get().revision + (result.ok ? 1 : 0) });
+    set({ state: result.state, loaded: true, revision: get().revision + (result.ok ? 1 : 0),
+      ...(result.ok && get().exportStatus !== 'busy' ? { exportStatus: undefined } : {}) });
     return result;
   },
 }));

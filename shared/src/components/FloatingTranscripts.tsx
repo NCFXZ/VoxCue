@@ -29,12 +29,13 @@ export const FloatingTranscripts = memo(function FloatingTranscripts({ transcrip
   running: boolean;
 }) {
   useGeneralSettings(state => state.language);
-  const interviewer = t('面试官'), microphone = t(inputMode === 'transcription' ? '麦克风' : '面试者');
+  const interviewer = t('面试官'), microphone = t('麦克风'), interviewee = t('面试者');
   const gap = t('音频间断，片段可能不完整');
-  return transcripts.map(transcript => (
-    <TranscriptRow key={transcript.id} transcript={transcript}
-      interviewee={transcript.source === 'microphone' && inputMode !== 'transcription'}
-      speaker={transcript.source === 'microphone' ? microphone : interviewer}
-      caret={!transcript.final && running} gap={gap} />
-  ));
+  return transcripts.map(transcript => {
+    const mic = transcript.source === 'microphone';
+    const isMe = mic && (transcript.inputMode ?? inputMode) === 'remote';
+    return <TranscriptRow key={transcript.id} transcript={transcript}
+      interviewee={isMe} speaker={isMe ? interviewee : mic ? microphone : interviewer}
+      caret={!transcript.final && running} gap={gap} />;
+  });
 });

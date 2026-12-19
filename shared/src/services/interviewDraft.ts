@@ -52,6 +52,7 @@ export function startInterviewDraft(header: Omit<Header, 'endedAt'>, onError: ()
     }).catch(reject);
   });
   let closed = false;
+  let sealed = false;
   function write(endedAt: number, entry?: { position: number; value: Entry }, failedArchive?: InterviewRecord) {
     if (closed) return tail;
     return tail = tail.then(async () => {
@@ -64,10 +65,11 @@ export function startInterviewDraft(header: Omit<Header, 'endedAt'>, onError: ()
   }
   return {
     put(position?: number, value?: Entry) {
+      if (sealed) return tail;
       return write(Date.now(), value && position !== undefined ? { position, value } : undefined);
     },
     checkpoint(record: InterviewRecord) {
-      if (closed || !database) return;
+      if (closed || sealed || !database) return;
       try {
         const tx = database.transaction(['sessions', 'rows'], 'readwrite');
         tx.objectStore('rows').put({ checkpoint: record }, [header.id, 'checkpoint']);
@@ -75,7 +77,12 @@ export function startInterviewDraft(header: Omit<Header, 'endedAt'>, onError: ()
         tx.commit();
       } catch { onError(); }
     },
-    keep(record: InterviewRecord) { return write(record.endedAt, undefined, record); },
+    keep(record: InterviewRecord) {
+      // A late cancellation receipt must never replace the full recovery
+      // snapshot with the header of a single incremental answer write.
+      sealed = true;
+      return write(record.endedAt, undefined, record);
+    },
     drain() { return tail; },
     async close(saved: boolean) {
       closed = true;

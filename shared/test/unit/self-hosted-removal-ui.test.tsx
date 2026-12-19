@@ -123,3 +123,13 @@ it('still disables the active model server before removing its saved configurati
   expect(vi.mocked(use.disable).mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0]);
   expect(use.removed).toHaveBeenCalledExactlyOnceWith(server.id);
 });
+
+it('keeps the active model server and token if disabling the connection failed', async () => {
+  const remove = vi.spyOn(selfHostedServers, 'remove').mockResolvedValue();
+  const { use } = fixture('model', true);
+  vi.mocked(use.disable).mockResolvedValueOnce(false);
+  expect(await rendered.confirm!()).toBe(false);
+  expect(use.disable).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+  expect(use.removed).not.toHaveBeenCalled();
+});

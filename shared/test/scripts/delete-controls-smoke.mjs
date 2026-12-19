@@ -327,12 +327,25 @@ try {
   await second('职位描述摘要').click();
   await panel.getByText('删除失败，请重试。', { exact: true }).waitFor();
   await settle(page);
+  assert.equal(await page.locator('.preparation-notices [role="alert"]').count(), 0,
+    'Profile deletion failures must not also appear in chat');
   for (const theme of ['light', 'dark']) {
     await page.evaluate(
       (theme) => document.documentElement.classList.toggle('dark', theme === 'dark'),
       theme,
     );
     await settle(page);
+    const visibleFailure = await panel.locator('.confirm-delete-message').evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const section = node.closest('details').getBoundingClientRect();
+      const actions = node.closest('.profile-section-actions');
+      const edit = actions.querySelector('button').getBoundingClientRect();
+      return getComputedStyle(node).boxShadow === 'none' &&
+        Math.abs(bounds.left - actions.getBoundingClientRect().left) < 1 &&
+        bounds.right <= edit.left && bounds.bottom <= section.bottom && bounds.top >= section.top &&
+        node.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
+    });
+    assert.ok(visibleFailure, 'The delete failure must be readable inside the expanded section');
     await verifyContinuousCorners(page, `delete-error-${theme}`);
     await page.screenshot({ animations: 'disabled' });
     await captureRequested(page, 'delete-error-' + theme);
@@ -350,6 +363,15 @@ try {
   await second('自定义指令').click();
   assert.equal((await saved()).customInstructions, '');
   const skills = panel.locator('details[aria-label="面试技能"]');
+  for (const heading of [skills.locator(':scope > summary'), skills.locator('.profile-entry > summary')]) {
+    await heading.hover();
+    await settle(page);
+    assert.ok(await heading.evaluate(node => {
+      const style = getComputedStyle(node);
+      return parseFloat(style.paddingLeft) > 0 && style.paddingLeft === style.paddingRight &&
+        style.backgroundColor !== 'rgba(0, 0, 0, 0)';
+    }), 'Disclosure highlights leave space at both inline edges');
+  }
   await skills.locator('.profile-entry > summary').click();
   await skills.getByRole('button', { name: '删除技能：合成技能', exact: true }).click();
   await second('技能：合成技能').click();
@@ -395,6 +417,14 @@ try {
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   const row = page.locator('.conversation-row').filter({ hasText: '未发送待删除对话' });
   await row.hover();
+  const removeDraft = row.locator('.conversation-delete');
+  await removeDraft.focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await removeDraft.getAttribute('aria-label'), '确认删除：对话：未发送待删除对话');
+  await page.keyboard.press('Escape');
+  await settle(page);
   await row.getByRole('button', { name: '删除对话：未发送待删除对话', exact: true }).click();
   await page.waitForFunction(() => {
     const r = document

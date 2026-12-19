@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CloudSyncEngine,
+  cloudRemovalVersion,
   decideSync,
   defaultSyncPreferences,
   syncItemsWithStatus,
@@ -11,10 +12,12 @@ import {
 import {
   decodeCloudItem,
   digestCloudBlob,
+  localCloudItems,
   packCloudItem,
   unpackCloudItem,
   type LocalSyncItem,
 } from '../../src/services/cloudData';
+import { profileStorageKey } from '../../src/services/storedValues';
 import { movedCloudItems, movedProfileHash, recordMovedCloudItems } from '../../src/services/migrationSyncProtection';
 import {
   validCloudSyncCall,
@@ -271,6 +274,11 @@ function fixture(saved?: SyncSaved, moved?: ReturnType<typeof movedCloudItems>) 
     get engine() {
       return engine;
     },
+    // A cloud-only fixture can review its remote group before its first local sync.
+    review(root: string, images: string[]) {
+      const listed = new Map([...remote.values()].map(row => [row.name, row]));
+      return cloudRemovalVersion(userId, root, listed, [root, ...images]);
+    },
     restart(cold = false) {
       engine.stop();
       engine = new CloudSyncEngine({
@@ -326,6 +334,53 @@ async function publishBlob(f: ReturnType<typeof fixture>, key: string, blob: Blo
     headVersion: crypto.randomUUID(), revision: (previous?.revision ?? 0) + 1, createdAt: 1 });
 }
 describe('cloud sync consistency and backpressure', () => {
+  it('preserves the synced copy on profile corruption but honors a genuinely removed local key', async () => {
+    const f = fixture();
+    const values = new Map([[profileStorageKey, JSON.stringify({ name: 'Local', background: '', jobDescription: '' })]]);
+    vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null });
+    try {
+      f.ports.profileVersion = () => values.get(profileStorageKey) ?? null;
+      f.ports.list = (kind) => localCloudItems(kind, { bases: [], documents: [] });
+      f.ports.get = async (kind, key) => (await f.ports.list(kind)).find(item => item.key === key);
+      await f.enable('profile');
+      expect(f.saved.baselines['profile:main']).toBeDefined();
+      f.calls.length = 0;
+      values.set(profileStorageKey, '');
+      await f.engine.request(true);
+      expect(f.view.error).toContain('本地资料读取失败');
+      expect(f.calls.every(call => call.action === 'list')).toBe(true);
+      expect(f.remote.size).toBe(1);
+      values.delete(profileStorageKey);
+      await f.engine.request(true);
+      expect(f.remote.size).toBe(0);
+    } finally {
+      f.engine.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a failed opt-out effective and visible until a successful durable retry', async () => {
+    const f = fixture(), key = 'profile:main';
+    f.put(key, 'profile', 'first version');
+    await f.enable('profile');
+    f.calls.length = 0;
+    f.persist.mockRejectedValueOnce(Error('disk full')).mockRejectedValueOnce(Error('disk full'));
+    await expect(f.engine.configure(defaultSyncPreferences())).rejects.toThrow('同步设置未保存');
+    expect(f.saved.preferences.enabled.profile).toBe(true);
+    expect(f.view.preferences.enabled.profile).toBe(false);
+    f.put(key, 'profile', 'private edit');
+    await f.engine.refreshStorage();
+    expect(f.view.error).toContain('同步设置未保存');
+    await f.engine.request();
+    expect(f.view.error).toContain('同步设置未保存');
+    await f.engine.request(true);
+    expect(f.view.error).toBeUndefined();
+    expect(f.saved.preferences.enabled.profile).toBe(false);
+    f.restart();
+    await f.engine.request();
+    expect(f.calls.every(call => call.action === 'list')).toBe(true);
+    expect(await [...f.remote.values()][0].blob.text()).toBe('first version');
+  });
   describe('background conflict submissions', () => {
     async function conflictingRecords(keys: string[]) {
       const f = fixture();
@@ -1292,11 +1347,28 @@ describe('cloud sync consistency and backpressure', () => {
     expect(profileStarts).toHaveLength(2);
     expect(f.view.marks['file:doc'].status).toBe('synced');
   });
+  it.each(['unchanged', 'edited', 'no baseline'])('keeps the last shared version across pause and restart (%s)', async mode => {
+    const f = fixture(), key = 'profile:main';
+    f.put(key, 'profile', 'original');
+    if (mode !== 'no baseline') await f.enable('profile');
+    await publishBlob(f, key, new Blob(['other device']));
+    await f.engine.pause(key);
+    expect(f.saved.baselines[key].unrestored).toBeFalsy();
+    if (mode === 'edited') f.put(key, 'profile', 'local changes');
+    f.restart();
+    if (mode === 'no baseline') await f.enable('profile');
+    f.calls.length = 0;
+    await f.engine.resume(key);
+    expect(await [...f.remote.values()][0].blob.text()).toBe('other device');
+    expect(f.calls.some(c => ['begin', 'prune', 'remove'].includes(c.action))).toBe(false);
+    expect(f.view.marks[key].status).toBe(mode === 'unchanged' ? 'synced' : 'conflict');
+    if (mode === 'unchanged') expect(await f.local.get(key)!.blob.text()).toBe('other device');
+  });
   it('deleting only a cloud copy preserves local data and suppresses subsequent auto-upload', async () => {
     const f = fixture();
     f.put('profile:main', 'profile', 'JD');
     await f.enable('profile');
-    await f.engine.removeCloud('profile:main');
+    await f.engine.removeCloud('profile:main', f.view.marks['profile:main'].removalVersion!);
     await f.engine.request();
     expect(f.remote.size).toBe(0);
     expect(await f.local.get('profile:main')!.blob.text()).toBe('JD');
@@ -1313,7 +1385,7 @@ describe('cloud sync consistency and backpressure', () => {
     f.local.set('record:a', { kind: 'history', blob: recordBlob('record:a', 'A', [shared, sole]), dependencies: [shared, sole] });
     await f.enable('history');
     await publishBlob(f, 'record:b', recordBlob('record:b', 'B', [shared]));
-    await f.engine.removeCloud('record:a');
+    await f.engine.removeCloud('record:a', f.view.marks['record:a'].removalVersion!);
     expect([...f.remote.values()].map(row => row.name).sort()).toEqual([shared, 'record:b']);
     expect(f.saved.baselines[shared]?.suppressed).toBeFalsy();
     expect(f.local.has(sole)).toBe(true);
@@ -1325,15 +1397,15 @@ describe('cloud sync consistency and backpressure', () => {
     const blocked = (target: string) => f.setHook(async c =>
       c.action === 'remove' && f.remote.get(c.id)?.name === target ? { ok: false, status: 503, error: 'try again' } : undefined);
     blocked(key);
-    await expect(f.engine.removeCloud(key)).rejects.toThrow();
+    await expect(f.engine.removeCloud(key, f.review(key, images))).rejects.toThrow();
     expect([...f.remote.values()].map(item => item.name).sort()).toEqual([key, ...images].sort());
     f.restart();
     blocked(images[1]);
-    await expect(f.engine.removeCloud(key)).rejects.toThrow();
+    await expect(f.engine.removeCloud(key, f.review(key, images))).rejects.toThrow();
     expect([...f.remote.values()].map(item => item.name)).toEqual([images[1]]);
     f.setHook(undefined);
     f.restart();
-    await f.engine.removeCloud(key);
+    await f.engine.removeCloud(key, f.review(key, images));
     expect(f.remote.size).toBe(0);
   });
   it.each(['local', 'cloud'] as const)('rechecks new %s screenshot owners after removing the cloud record', async side => {
@@ -1348,7 +1420,7 @@ describe('cloud sync consistency and backpressure', () => {
       }
       return undefined;
     });
-    await f.engine.removeCloud(key);
+    await f.engine.removeCloud(key, f.review(key, [image]));
     expect([...f.remote.values()].some(item => item.name === image)).toBe(true);
     expect(f.saved.baselines[image]?.suppressed).toBeFalsy();
   });
@@ -1360,7 +1432,7 @@ describe('cloud sync consistency and backpressure', () => {
     expect(f.saved.baselines[image]).toMatchObject({ suppressed: true, parent: key });
     f.restart();
     await publishBlob(f, other, recordBlob(other, 'B', [image]));
-    await f.engine.removeCloud(key);
+    await f.engine.removeCloud(key, f.review(key, [image]));
     expect([...f.remote.values()].map(item => item.name).sort()).toEqual([image, other]);
     expect(f.saved.baselines[image]?.suppressed).toBeFalsy();
   });
@@ -1385,8 +1457,8 @@ describe('cloud sync consistency and backpressure', () => {
     });
     const uploading = f.enable('knowledgebase');
     await started;
-    const removing = f.engine.removeCloud('profile:main');
-    await expect(f.engine.removeCloud('profile:main')).rejects.toThrow('另一项');
+    const removing = f.engine.removeCloud('profile:main', f.view.marks['profile:main'].removalVersion!);
+    await expect(f.engine.removeCloud('profile:main', f.view.marks['profile:main'].removalVersion!)).rejects.toThrow('另一项');
     release();
     await Promise.all([uploading, removing]);
     await f.engine.idle();
@@ -1399,22 +1471,60 @@ describe('cloud sync consistency and backpressure', () => {
     expect(f.view.marks['file:doc'].status).toBe('synced');
     expect(await f.local.get('profile:main')!.blob.text()).toBe('JD');
   });
-  it('discovers new cloud-only files in the selected library before deleting its cloud copy', async () => {
+  it.each(['file:a', 'base:a', 'profile:main', 'record:a'])('rejects a cloud deletion after a reviewed head changes (%s)', async root => {
+    const f = fixture();
+    const child = root === 'profile:main' ? 'resume:main' : root === 'record:a' ? 'image:a' : 'file:a';
+    const kind = syncKindForKey(root);
+    const value = (v: string) => child === 'file:a' ? packCloudItem(child, v, { id: 'a', baseId: 'a' }) : new Blob([v]);
+    if (kind === 'knowledgebase') f.put('base:a', kind, 'original');
+    if (kind === 'profile') f.put(root, kind, 'original');
+    if (kind === 'history') f.local.set(root, { kind, blob: recordBlob(root, 'a', [child]), dependencies: [child] });
+    f.local.set(child, { kind, blob: value('original'), parent: kind === 'knowledgebase' ? 'base:a' : undefined });
+    await f.enable(kind);
+    const version = f.view.marks[root].removalVersion!;
+    expect(version).toBeTruthy();
+    await publishBlob(f, child, value('changed remotely'));
+    await expect(f.engine.removeCloud(root, version)).rejects.toThrow('云端资料已变化');
+    expect(f.view.marks[root].removalVersion).not.toBe(version);
+    expect(f.calls.filter(call => call.action === 'remove')).toHaveLength(0);
+    expect(f.saved.baselines[root]?.suppressed).toBeFalsy();
+    await f.engine.removeCloud(root, f.view.marks[root].removalVersion!);
+    expect([...f.remote.values()].some(row => row.name === child)).toBe(false);
+  });
+  it('requires renewed confirmation when new files appear in a library and leaves other libraries alone', async () => {
     const f = fixture();
     f.put('base:a', 'knowledgebase', 'Library A');
     await f.enable('knowledgebase');
     for (const base of ['a', 'b'])
       await publishBlob(f, 'file:' + base, packCloudItem('file:' + base, 'original', { id: base, baseId: base }));
-    await f.engine.removeCloud('base:a');
+    const version = f.view.marks['base:a'].removalVersion!;
+    await expect(f.engine.removeCloud('base:a', version)).rejects.toThrow('云端资料已变化');
+    expect(f.calls.filter(call => call.action === 'remove')).toHaveLength(0);
+    await f.engine.removeCloud('base:a', f.view.marks['base:a'].removalVersion!);
     expect([...f.remote.values()].map(row => row.name)).toEqual(['file:b']);
     expect(f.local.has('base:a')).toBe(true);
+  });
+  it('keeps the library when another device adds a file during deletion of the reviewed children', async () => {
+    const f = fixture();
+    f.put('base:a', 'knowledgebase', 'library');
+    f.put('file:old', 'knowledgebase', 'old', 'base:a');
+    await f.enable('knowledgebase');
+    f.setHook(async call => {
+      if (call.action === 'remove' && f.remote.get(call.id)?.name === 'file:old')
+        await publishBlob(f, 'file:new', packCloudItem('file:new', 'new', { id: 'new', baseId: 'a' }));
+      return undefined;
+    });
+    await expect(f.engine.removeCloud('base:a', f.view.marks['base:a'].removalVersion!)).rejects.toThrow('云端资料已变化');
+    expect([...f.remote.values()].map(item => item.name).sort()).toEqual(['base:a', 'file:new']);
+    expect(f.local.has('file:old')).toBe(true);
+    expect(f.view.marks['base:a'].status).toBe('paused');
   });
   it('library deletion includes its files, suppresses new children after restart and manual sync restores automation', async () => {
     const f = fixture();
     f.put('base:b', 'knowledgebase', 'library');
     f.put('file:one', 'knowledgebase', 'first', 'base:b');
     await f.enable('knowledgebase');
-    await f.engine.removeCloud('base:b');
+    await f.engine.removeCloud('base:b', f.view.marks['base:b'].removalVersion!);
     expect(f.remote.size).toBe(0);
     expect(f.local.size).toBe(2);
     f.put('file:two', 'knowledgebase', 'second', 'base:b');
@@ -1584,7 +1694,7 @@ describe('cloud sync consistency and backpressure', () => {
       }
       return undefined;
     });
-    await f.engine.removeCloud('file:second');
+    await f.engine.removeCloud('file:second', f.view.marks['file:second'].removalVersion!);
     expect(activeStates).toEqual(['deleting']);
     expect(f.view.marks['base:a'].status).toBe('error');
     expect(f.view.marks['file:first'].status).toBe('error');

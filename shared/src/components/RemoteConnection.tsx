@@ -1,3 +1,5 @@
+import { copyIcon, useCopyFeedback } from './useCopyFeedback';
+import { ActionTransition } from './ActionTransition';
 import { InterviewReveal } from './InterviewReveal';
 import { useEffect, useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
@@ -7,7 +9,7 @@ import { Button } from './ui/button';
 import { InterviewNotice } from './InterviewNotice';
 import { ConfirmDisconnectButton } from './ui/confirm-delete-button';
 import { Modal } from './ui/modal';
-import { Check, Copy, Link, LinkOff, Loader, Refresh, Settings, X } from './icons';
+import { Check, Link, LinkOff, Loader, Refresh, Settings, X } from './icons';
 
 function openPairing() {
   const remote = useRemoteConnection.getState();
@@ -81,24 +83,13 @@ export function RemoteConnectionRecovery({ onSettings, container }: {
       description={t('电脑继续转录和回答。设备恢复网络后可重新连接。')}>
       <Button variant="outline" disabled={loading} onClick={openPairing}>
         <Refresh size={16} />
-        {t(loading ? '连接中…' : '重新连接设备')}
+        {t('重新连接设备')}
       </Button>
       <Button variant="ghost" disabled={loading} onClick={onSettings}>
         <Settings size={16} />
         {t('设置')}
       </Button>
     </InterviewNotice>
-  );
-}
-
-function CloseDeviceConnection({ disabled = false }: { disabled?: boolean }) {
-  const { state, loading, disconnect } = useRemoteConnection();
-  if (state?.status !== 'waiting' && state?.status !== 'reconnecting') return null;
-  return (
-    <Button variant="ghost" disabled={loading || disabled} onClick={() => void disconnect()}>
-      <LinkOff size={16} />
-      {t('关闭设备连接')}
-    </Button>
   );
 }
 
@@ -115,25 +106,36 @@ export function RemoteConnectionSettings({ disabled = false }: { disabled?: bool
           </p>
         </div>
         <div className="remote-connection-actions">
-          <CloseDeviceConnection disabled={disabled} />
-          {connected ? (
-            <ConfirmDisconnectButton
-              iconOnly={false}
-              target={state.clientName === '设备浏览器' ? t('设备浏览器') : state.clientName || t('已连接的设备')}
-              revision={state.revision}
-              disabled={disabled || loading}
-              warning="设备将停止接收本场内容和控制电脑"
-              onConfirm={async () => {
-                await disconnect();
-                return !useRemoteConnection.getState().error;
-              }}
-            />
-          ) : (
-            <Button variant="outline" disabled={disabled || loading} onClick={openPairing}>
-              {loading ? <Loader size={16} /> : <Link size={16} />}
-              {t(loading ? '连接中…' : '连接设备')}
+          {state?.status === 'reconnecting' && (
+            <Button variant="ghost" disabled={loading || disabled} onClick={() => void disconnect()}>
+              <LinkOff size={16} />
+              {t('停止重连')}
             </Button>
           )}
+          <ActionTransition phase={connected}>
+            {connected ? (
+              <ConfirmDisconnectButton
+                iconOnly={false}
+                fixedWidth
+                target={state.clientName === '设备浏览器' ? t('设备浏览器') : state.clientName || t('已连接的设备')}
+                revision={state.revision}
+                disabled={disabled || loading}
+                warning="设备将停止接收本场内容和控制电脑"
+                failureReported
+                onConfirm={async () => {
+                  await disconnect();
+                  return !useRemoteConnection.getState().error;
+                }}
+              />
+            ) : (
+              <Button variant="outline" disabled={disabled || loading} onClick={openPairing}>
+                <span className="action-caption">
+                  <Link size={16} />
+                  {t('连接设备')}
+                </span>
+              </Button>
+            )}
+          </ActionTransition>
         </div>
       </div>
       <InterviewReveal resizeKey={t(error)}>{error ? <p className="danger-text" role="alert">{t(error)}</p> : null}</InterviewReveal>
@@ -170,18 +172,22 @@ export function RemotePairingCode({ url }: { url: string }) {
 function PairingContent() {
   const { state, pairing, loading, error } = useRemoteConnection();
   const [now, setNow] = useState(Date.now);
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
+  const { copy, result } = useCopyFeedback();
+  const pairingId = String(pairing?.expiresAt);
+  const copied = pairing && result?.id === pairingId && result.content === pairing.url ? result.ok : null;
+  const Icon = copyIcon(copied);
   useEffect(() => {
     setNow(Date.now());
-    setCopied(false);
-    setCopyError(false);
-    if (!pairing) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    if (!pairing || pairing.expiresAt <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= pairing.expiresAt) window.clearInterval(timer);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [pairing?.url, pairing?.expiresAt]);
-  const expired = !!pairing && pairing.expiresAt <= now;
-  const pairingError = t(error || state?.error || (copyError ? '复制失败，请手动选择连接网址。' : ''));
+  const expired = pairing ? pairing.expiresAt <= now : state?.status === 'waiting';
+  const pairingError = t(error || state?.error || '');
   return (
     <>
       <div className="remote-pairing-visual" aria-busy={loading}>
@@ -195,7 +201,9 @@ function PairingContent() {
         )}
         <InterviewReveal>{pairing && !expired ? (
           <p className="remote-pairing-expiry" role="status" aria-live="off">
-            {t('二维码将在 {0} 秒后过期', [Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000))])}
+            <span data-number-width={t('二维码将在 {0} 秒后过期', ['000'])}>
+              {t('二维码将在 {0} 秒后过期', [Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000))])}
+            </span>
           </p>
         ) : null}</InterviewReveal>
       </div>
@@ -207,18 +215,11 @@ function PairingContent() {
             <Button
               variant="ghost"
               size="icon"
-              aria-label={t(copied ? '已复制连接网址' : '复制连接网址')}
-              onClick={() => {
-                void navigator.clipboard.writeText(pairing.url).then(
-                  () => {
-                    setCopied(true);
-                    setCopyError(false);
-                  },
-                  () => setCopyError(true),
-                );
-              }}
+              motionKey={copied ?? 'idle'}
+              aria-label={t(copied === false ? '复制失败，请手动选择连接网址。' : copied ? '已复制连接网址' : '复制连接网址')}
+              onClick={() => void copy({ id: pairingId, content: pairing.url })}
             >
-              {copied ? <Check size={16} /> : <Copy size={16} />}
+              <Icon size={16} />
             </Button>
           </div>
         </label>
@@ -229,7 +230,6 @@ function PairingContent() {
         </p>
       ) : null}</InterviewReveal>
       <div className="remote-pairing-refresh">
-        <CloseDeviceConnection />
         <Button variant="outline" disabled={loading} onClick={openPairing}>
           <Refresh size={16} />
           {t('刷新二维码')}
@@ -253,7 +253,7 @@ export function RemoteConnectionDialogs({
 }: {
   onVisibilityChange?(open: boolean): Promise<void>;
 }) {
-  const { state, pairing, dialogOpen, setDialogOpen, loading, error, approve, reject } = useRemoteConnection();
+  const { state, pairing, dialogOpen, setDialogOpen, loading, approvingId, error, approve, reject } = useRemoteConnection();
   const owner = typeof window !== 'undefined' && window.location?.hash === '#interview'
     ? 'interview'
     : 'main';
@@ -286,6 +286,7 @@ export function RemoteConnectionDialogs({
   const backdrop = owner === 'interview' ? 'transparent' : 'viewport';
   if (state?.pending) {
     const pending = state.pending;
+    const approving = approvingId === pending.id;
     return (
       <Modal
         title={t('允许设备连接？')}
@@ -294,12 +295,16 @@ export function RemoteConnectionDialogs({
         onClose={() => void reject(pending.id)}
         footer={
           <div className="remote-approval-actions">
-            <CloseDeviceConnection />
             <Button variant="ghost" disabled={loading} onClick={() => void reject(pending.id)}>
+              <X size={16} />
               {t('拒绝')}
             </Button>
             <Button disabled={loading} onClick={() => void approve(pending.id)}>
-              {loading && <Loader size={16} />}
+              <span className="action-transition" aria-hidden="true">
+                <ActionTransition inline phase={approving}>
+                  {approving ? <Loader size={16} /> : <Check size={16} />}
+                </ActionTransition>
+              </span>
               {t('允许连接')}
             </Button>
           </div>

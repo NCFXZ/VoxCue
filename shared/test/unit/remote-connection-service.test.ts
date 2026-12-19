@@ -235,7 +235,9 @@ async function pair(service: RemoteConnectionService, origin: string, acknowledg
     code: pending.code,
     name: 'Temporary phone',
   });
+  const closing = service.state().pairingRevision!;
   service.approve(pending.id);
+  await service.cancelPairing(closing);
   const approved = await phone.next('paired');
   expect(approved.protocolVersion).toBe(REMOTE_PROTOCOL_VERSION);
   return { ...phone, token: approved.token, approved };
@@ -520,6 +522,20 @@ it('expires and rejects invitations without silently replacing an approved devic
   expect(() => service.approve(pending.id)).toThrow('失效');
 });
 
+it('ignores a stale QR close and shuts down the listener on closing the current one', async () => {
+  const { service, origin } = await start();
+  service.pairing();
+  const prior = service.state().pairingRevision!;
+  service.pairing();
+  const latest = service.state().pairingRevision!;
+  expect(latest).toBeGreaterThan(prior);
+  await service.cancelPairing(prior);
+  expect(service.state().status).toBe('waiting');
+  await service.cancelPairing(latest);
+  expect(service.state()).toMatchObject({ status: 'off', addresses: [] });
+  await expect(rawGet(origin, '/')).rejects.toThrow();
+});
+
 it('closes the idle listener after an invitation expires without a paired device', async () => {
   let now = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -529,7 +545,7 @@ it('closes the idle listener after an invitation expires without a paired device
   const token = new URLSearchParams(new URL(invitation.url).hash.slice(1)).get('pair');
   expect((await post(origin, '/pair', { token, name: 'Temporary phone' })).status).toBe(401);
   expect(service.state().status).toBe('waiting');
-  await service.disconnect();
+  await service.cancelPairing(service.state().pairingRevision!);
   expect(service.state()).toMatchObject({ status: 'off', pending: null, addresses: [] });
   await expect(rawGet(origin, '/')).rejects.toThrow();
 });

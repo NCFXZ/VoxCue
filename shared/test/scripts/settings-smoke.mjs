@@ -797,6 +797,18 @@ try {
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'detached' });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800));
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('speech:call');
+    ipcMain.handle('speech:call', () => ({ state: 'error', devices: [] }));
+  });
+  await userMenu.press('Enter');
+  await page.getByRole('menuitem', { name: '设置', exact: true }).press('Enter');
+  await category('面试设置').click();
+  await settings.getByRole('alert').filter({ hasText: '无法读取音频设备。' }).first().waitFor();
+  assert.equal(await settings.getByText('无法读取音频设备。', { exact: true }).count(), 1);
+  await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.user-button'));
   assert.deepEqual(errors, []);
   console.log(
     'Settings categories, language switching, keyboard, themes, persistence and responsive layout passed',

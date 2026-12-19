@@ -275,11 +275,17 @@ export class RemoteConnectionService {
     if (this.authorization) throw new Error('已有设备连接，请先断开连接。');
     this.clearPending();
     this.pairingRecord = { token: secret(), expiresAt: Date.now() + PAIR_MS };
-    this.change({ status: 'waiting', clientName: null, pending: null, error: null });
+    this.change({ status: 'waiting', pairingRevision: this.current.revision + 1,
+      clientName: null, pending: null, error: null });
     return {
       url: `${this.origin}/#pair=${this.pairingRecord.token}`,
       expiresAt: this.pairingRecord.expiresAt,
     };
+  }
+
+  async cancelPairing(revision: number) {
+    if (this.current.status === 'waiting' && this.current.pairingRevision === revision)
+      await this.disconnect();
   }
 
   approve(id: string): RemoteConnectionState {
@@ -426,7 +432,7 @@ export class RemoteConnectionService {
           server.close(() => resolve());
           server.closeAllConnections();
         });
-      this.change({ status: 'off', addresses: [], clientName: null, pending: null, error: null });
+      this.change({ status: 'off', pairingRevision: undefined, addresses: [], clientName: null, pending: null, error: null });
     });
     this.lifecycle = operation.catch(() => {});
     return operation;
@@ -715,6 +721,7 @@ export class RemoteConnectionService {
     this.sendingSnapshot = false;
     this.change({
       status: 'connected',
+      pairingRevision: undefined,
       clientName: authorization.name,
       pending: null,
       error: null,

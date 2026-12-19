@@ -144,6 +144,26 @@ it('刷新中不沿用旧额度，ChatGPT不借用Copilot额度', () => {
   expect(html).toContain('href="https://chatgpt.com/settings/usage"');
   expect(html).not.toMatch(/剩余 50|本应用用量|quota-skeleton/);
 });
+it('英文用量显示单次请求，预估重置时间与倒计时正确分隔', () => {
+  vi.useFakeTimers();
+  const now = Date.UTC(2026, 9, 24, 12);
+  vi.setSystemTime(now);
+  useGeneralSettings.setState({ language: 'en' });
+  fixture.usage = copilotAccountUsage({
+    snapshots: { chat: { entitlementRequests: 50, usedRequests: 1, remainingPercentage: 98 } },
+  });
+  const html = renderToStaticMarkup(<UsagePanel />);
+  expect(html).toContain('<dd>1 request</dd>');
+  expect(html).toContain('<dd>49 requests</dd>');
+  const quota = fixture.usage.quotas[0];
+  quota.resetEstimated = true;
+  quota.resetAt = now + 60_000;
+  expect(renderToStaticMarkup(<UsagePanel />)).toContain('Resets in 1m (estimated)');
+  useGeneralSettings.setState({ language: 'zh-CN' });
+  expect(renderToStaticMarkup(<UsagePanel />)).toContain('预计1分钟后重置');
+  quota.resetAt = now;
+  expect(renderToStaticMarkup(<UsagePanel />)).toContain('>重置时间待更新<');
+});
 it('ChatGPT返回两窗显示两窗，仅周则不生成五小时卡片', () => {
   fixture.mode = 'chatgpt';
   fixture.usage = chatGPTAccountUsage({
@@ -352,7 +372,10 @@ it.each(['chatgpt', 'copilot'] as const)('shows the account quota inside only th
   );
   expect(before).toContain(`aria-controls="account-settings-${mode}"`);
   expect(before).toContain('aria-expanded="true"');
-  expect(before).toContain('禁用</button>');
+  const connectedRow = before.slice(before.lastIndexOf(`data-settings-target="${mode}"`));
+  const primary = connectedRow.split('<div class="ai-service-actions">')[1]?.match(/<button\b[^>]*>[\s\S]*?<\/button>/)?.[0];
+  expect(primary).toContain('class="action-caption"');
+  expect(primary?.replace(/<[^>]*>/g, '')).toBe('禁用');
   expect(after).toContain('剩余 59%');
   expect(html).toContain('未登录');
 });

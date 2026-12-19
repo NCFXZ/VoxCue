@@ -10,6 +10,7 @@ import { installUiAccount, closeUiApp } from './install-ui-account.mjs';
 import { verifyContinuousCorners, cornerShapeNames } from './continuous-corners.mjs';
 import { waitForAsync } from './wait-for-async.mjs';
 import { assertFixedUiZoom } from './assert-fixed-ui-zoom.mjs';
+import { assertActionCrossfade } from './assert-download-button.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import workspace from '../../scripts/workspace.mjs';
 await mkdir(path.join(testRoot, 'test/results'), { recursive: true });
@@ -192,8 +193,13 @@ try {
     document.documentElement.classList.contains('web-materials'),
   );
   if (process.env.VOXCUE_TEST_SCALE_FACTOR) await assertFixedUiZoom(app, floating);
+  await floating.emulateMedia({ reducedMotion: 'no-preference' });
   const automaticAnswer = floating.getByRole('button', { name: '静音后自动提交完整问题', exact: true });
   await automaticAnswer.click();
+  assert.equal(await automaticAnswer.getAttribute('aria-pressed'), 'false');
+  assert.equal(await automaticAnswer.locator('.toggle-dot').count(), 1);
+  assert.equal(await automaticAnswer.locator('svg').count(), 1);
+  assert.equal(await automaticAnswer.locator('.action-exit').count(), 0);
   await app.evaluate(
     ({ desktopCapturer, screen, nativeImage, BrowserWindow }) => {
       desktopCapturer.getSources = async (options) => {
@@ -232,6 +238,43 @@ try {
   );
   const camera = floating.getByRole('button', { name: '截取图像', exact: true });
   assert.equal(await camera.locator('.floating-screenshot-text').innerText(), '截图');
+  const verifyCameraTransition = async (trigger) => {
+    const probe = await camera.evaluateHandle((button) => {
+      const icon = button.querySelector('svg');
+      const label = button.querySelector('.floating-screenshot-text');
+      const frames = [];
+      let frame;
+      const read = () => {
+        const box = button.getBoundingClientRect();
+        frames.push({
+          stable: icon === button.querySelector('svg') && button.querySelectorAll('svg').length === 1 &&
+            label === button.querySelector('.floating-screenshot-text') && !icon.getAnimations().length &&
+            (!button.matches('[aria-busy="true"]') || getComputedStyle(button).opacity === '1'),
+          right: box.right,
+          icon: icon.getBoundingClientRect().left - box.left,
+          label: label.getBoundingClientRect().left - box.left,
+          width: box.width,
+        });
+        frame = requestAnimationFrame(read);
+      };
+      read();
+      return () => { cancelAnimationFrame(frame); return frames; };
+    });
+    let frames;
+    try {
+      await assertActionCrossfade(camera, trigger);
+    } finally {
+      frames = await probe.evaluate(stop => stop());
+      await probe.dispose();
+    }
+    assert.ok(frames.every(frame => frame.stable), 'Keep the screenshot icon and label mounted');
+    for (const key of ['right', 'icon', 'label'])
+      assert.ok(frames.every(frame => Math.abs(frame[key] - frames[0][key]) < 1),
+        'Screenshot content jumped at ' + key + ': ' + JSON.stringify(frames));
+    const [low, high] = [frames[0].width, frames.at(-1).width].sort((a, b) => a - b);
+    if (high - low > 1)
+      assert.ok(frames.some(({ width }) => width > low && width < high), 'Interpolate the suffix width');
+  };
   assert.equal(await floating.locator('.floating-composer-options').getByRole('status').count(), 0);
   const verifyCameraContent = async () => {
     const geometry = await camera.evaluate((button) => {
@@ -304,14 +347,15 @@ try {
       (count) => document.querySelectorAll('.floating-screenshot-preview').length === count,
       count,
     );
-    await camera.getByText(count + '/5', { exact: true }).waitFor({ state: 'attached' });
     await floating.waitForFunction(
       () =>
         !document
           .querySelector('.floating-screenshot-button')
-          .getAnimations()
+          .getAnimations({ subtree: true })
           .some((animation) => animation.playState === 'running'),
     );
+    await camera.getByText(count + '/5', { exact: true }).waitFor({ state: 'attached' });
+    assert.equal(await camera.locator('.floating-screenshot-count').isVisible(), count > 0);
     const shape = await camera.evaluate((button) => ({
       iconOnly: button.classList.contains('button-icon'),
       radius: getComputedStyle(button).borderTopLeftRadius,
@@ -383,7 +427,7 @@ try {
   assert.equal(await captured(), 0, 'Extra modifiers must not trigger the screenshot shortcut');
   await input.press('Alt+s');
   assert.equal(await captured(), 0, 'The old screenshot shortcut must not capture');
-  await pressScreenshot();
+  await verifyCameraTransition(pressScreenshot);
   await floating.waitForFunction(
     () =>
       document.querySelector('.floating-screenshot-button').getAttribute('aria-busy') === 'true',
@@ -476,7 +520,7 @@ try {
     });
     assert.ok(bounds.left >= 0 && bounds.right >= 0 && bounds.gap > 0);
   }
-  await send.click();
+  await verifyCameraTransition(() => send.click());
   const multi = await waitAnswer(1);
   await waitCount(0);
   assert.equal(multi.imageInputs, 5);
@@ -485,12 +529,17 @@ try {
   assert.equal(await captured(), 6);
   const sentImages = floating.locator('.floating-question .interview-image-thumbnail');
   assert.equal(await sentImages.count(), 5, 'Sent thumbnails stay inside the question bubble');
+  const unsent = '查看截图时保留的草稿';
+  await input.fill(unsent);
   await sentImages.first().click();
   const liveViewer = floating.getByRole('dialog', { name: '截图', exact: true });
   await liveViewer.locator('.interview-image-canvas img').waitFor();
   await checkMouseWheelZoom(floating, liveViewer);
   const viewerCaptures = await captured();
   await liveViewer.press(shortcut);
+  await pressScreenshot();
+  await app.evaluate(() => globalThis.screenshotShortcuts.get('Control+Shift+Enter')());
+  await liveViewer.locator('.interview-image-canvas img').waitFor();
   assert.equal(await captured(), viewerCaptures, 'Viewer keyboard input must not capture again');
   const overlays = await liveViewer.evaluate((viewer) =>
     ['.is-previous', '.is-next', '.interview-image-position'].map((selector) => {
@@ -549,6 +598,9 @@ try {
     .waitFor();
   await liveViewer.press('Escape');
   await liveViewer.waitFor({ state: 'hidden' });
+  assert.equal(await input.inputValue(), unsent, 'Viewing images must block global submission');
+  assert.equal(await captured(), viewerCaptures);
+  assert.equal(await app.evaluate(() => globalThis.screenshotRequests.length), 1);
   checks.push(
     'capture stages previews without sending; count expands through 5/5, remove/add works, manual send uses all five original images',
   );
@@ -778,6 +830,24 @@ try {
     await reply.getByText('回答第一段。', { exact: true }).waitFor();
     // Deliver a later real stream delta after the question's original animation has settled.
     await floating.waitForFunction(() => !document.querySelector('.floating-question.sent-message-enter'));
+    await waitForAnswerEnd(true);
+    // A locator click scrolls the thumbnail into the pane's padded area and
+    // deliberately pauses following. Click its visible lower half in place.
+    const thumbnail = await sentImages.last().boundingBox();
+    assert.ok(thumbnail);
+    await floating.mouse.click(thumbnail.x + thumbnail.width / 2, thumbnail.y + thumbnail.height * 0.75);
+    await liveViewer.locator('.interview-image-canvas img').waitFor();
+    assert.equal(await answerScroll.getAttribute('data-following-latest'), 'true',
+      'Opening a visible screenshot must preserve following');
+    await checkMouseWheelZoom(floating, liveViewer);
+    await liveViewer.locator('.dialog-heading').click({ button: 'middle' });
+    await liveViewer.getByRole('button', { name: '关闭截图', exact: true }).hover();
+    await floating.mouse.wheel(0, -100);
+    await liveViewer.press('PageUp');
+    await floating.keyboard.press('Escape');
+    await liveViewer.waitFor({ state: 'hidden' });
+    assert.equal(await answerScroll.getAttribute('data-following-latest'), 'true',
+      'Zooming or paging inside a screenshot must not pause the answer stream behind it');
     const samples = [];
     for (const [addition, selector, ending] of [
       ['', 'p', '回答第一段。'],

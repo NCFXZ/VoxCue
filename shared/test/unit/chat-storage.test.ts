@@ -3,6 +3,26 @@ import { IDBFactory } from 'fake-indexeddb';
 import { expect, it, vi } from 'vitest';
 import { localChats, openChatDatabase, transferStoredChats, type ChatSnapshot } from '../../../shared/src/services/chats';
 
+it('reports a recoverable save failure when storage cannot start a transaction', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const db = await openChatDatabase();
+  const start = vi.spyOn(Object.getPrototypeOf(db), 'transaction').mockImplementationOnce(() => {
+    throw new DOMException('Synthetic transaction failure', 'InvalidStateError');
+  });
+  const snapshot: ChatSnapshot = {
+    activeConversation: null, conversations: [], draft: '保留草稿', attachments: [], modelId: '', effort: 'auto', webSearch: true,
+  };
+  try {
+    await expect(localChats.write(snapshot)).rejects.toThrow('聊天保存失败，请检查本机存储空间后重试。');
+    await localChats.write(snapshot);
+    expect((await localChats.read())?.draft).toBe(snapshot.draft);
+  } finally {
+    start.mockRestore();
+    db.close();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('stores grounded answer text and its timestamp without Google suggestions or search metadata', async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   const now = Date.now();

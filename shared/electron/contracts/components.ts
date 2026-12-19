@@ -1,4 +1,5 @@
 export type ComponentId = 'speech' | 'qwen' | 'rag';
+export type ComponentDownloadId = ComponentId | 'batch';
 export const componentPresentation = {
   speech: { label: '轻量语音识别', description: '支持中英文，资源占用低。' },
   qwen: { label: '多语言语音识别', description: '支持30种语言，建议启用硬件加速。' },
@@ -6,6 +7,8 @@ export const componentPresentation = {
 } as const;
 export interface ComponentState {
   revision: number;
+  /** Set for the entire selected download, including cache and source checks. */
+  downloadId?: ComponentDownloadId;
   phase:
     | 'checking'
     | 'needed'
@@ -16,6 +19,8 @@ export interface ComponentState {
     | 'cancelled'
     | 'error';
   error: string | null;
+  /** Retry a failed local scan without starting a network operation. */
+  retryCheck?: boolean;
   removable?: boolean;
   items: {
     id: ComponentId;
@@ -28,7 +33,8 @@ export interface ComponentState {
   }[];
 }
 export type ComponentCall =
-  | { op: 'status' | 'cancel' }
+  | { op: 'status' }
+  | { op: 'cancel'; id: ComponentDownloadId }
   | { op: 'download'; id?: ComponentId }
   | { op: 'remove'; id: ComponentId };
 

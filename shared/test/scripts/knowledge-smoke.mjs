@@ -145,7 +145,9 @@ try {
   await cloud.click();
   await popover.waitFor();
   await base.locator('.upload-dropzone').click();
+  assert.equal(await cloud.getAttribute('aria-expanded'), 'false');
   await base.locator('.sync-popover').waitFor({ state: 'detached' });
+  assert.equal(await base.isVisible(), true, 'Only the sync popover should close inside a dialog');
   await captureRequested(base, 'knowledge-new-base-no-cloud-popover');
   const upload = async (text) => {
     await base.getByLabel('导入知识库文档').setInputFiles([
@@ -449,6 +451,22 @@ try {
   await reading.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await page.getByRole('button', { name: '云端资料A：已同步', exact: true }).waitFor();
   await page.getByRole('button', { name: '云端资料B：已同步', exact: true }).waitFor();
+  const syncedBadge = page.getByRole('button', { name: '云端资料A：已同步', exact: true });
+  await syncedBadge.press('Enter');
+  const cloudDelete = page.getByRole('button', { name: /从云端删除/ });
+  await cloudDelete.waitFor();
+  await page.waitForFunction(() => {
+    const menu = document.querySelector('.sync-popover');
+    const action = menu?.querySelector('.confirm-delete');
+    if (!action || menu.getAnimations({ subtree: true }).some(animation => animation.playState === 'running')) return false;
+    const rect = action.getBoundingClientRect(), frame = menu.getBoundingClientRect();
+    return Math.abs(rect.left - frame.left - (frame.right - rect.right)) < 1;
+  }, undefined, { timeout: 3000 });
+  await page.keyboard.press('Tab');
+  assert.ok(await cloudDelete.evaluate((button) => document.activeElement === button));
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await syncedBadge.evaluate((button) => document.activeElement === button));
+  await page.locator('.sync-popover').waitFor({ state: 'detached' });
   assert.deepEqual(await app.evaluate(() => globalThis.cloudRestoreUi.imports), imported);
   await app.evaluate(() => globalThis.cloudRestoreUi.forget('a-1'));
   await page.locator('.knowledge-card').filter({ hasText: '云端资料A' }).click();

@@ -1,4 +1,5 @@
 import { InterviewReveal } from './InterviewReveal';
+import { ActionTransition } from './ActionTransition';
 import { useInterviewAudioPreview } from './InterviewAudioPreview';
 import { t, uiLocale } from '../i18n';
 import { apiProviders, isApiProvider, type ApiBalance, type ApiProvider } from '../../electron/contracts/apiConnections';
@@ -57,12 +58,13 @@ import { preparationActions, preparationStep } from '../services/preparationGuid
 import { PersonalInfoPanel } from './PersonalInfoPanel';
 import { FollowLatestButton } from './FollowLatestButton';
 import { localKnowledge } from '../services/knowledge';
-import { readDroppedFiles, effortLabels, missingModelLabel } from '../services/chatOptions';
+import { effortLabels, missingModelLabel } from '../services/chatOptions';
 import { useChatConnection } from '../stores/chatConnection';
 import { apiConnections } from '../services/apiConnections';
 import { accountUsageSummaryParts } from '../services/accountUsageSummary';
 import { AccountUsageSummary, InterviewApiBillingRow } from './AccountUsageSummary';
 import { useModelProvider } from './useModelProvider';
+import { copyState, useCopyFeedback } from './useCopyFeedback';
 import { useInterviewServiceSummary } from './useInterviewServiceSummary';
 import './preparation-notices.css';
 import './chatMessages.css';
@@ -279,15 +281,13 @@ export function PreparationPage({
     return () => resize.disconnect();
   }, [panelWidth]);
   const [profileError, setProfileError] = useState<string | null>(null);
-  const visibleError =
-    state.chatStorageError ||
-    connection.error ||
-    (state.error &&
-    !state.messages.some((message) => message.error === state.error) &&
-    !(infoOpen && profileError === state.error)
-      ? state.error
-      : null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const chatErrors = [
+    state.chatStorageError,
+    connection.error,
+    state.error && !state.messages.some((message) => message.error === state.error) &&
+      !(infoOpen && profileError === state.error) ? state.error : null,
+  ].map(message => message ? t(message) : '');
+  const { result: copyResult, copy } = useCopyFeedback();
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   useEffect(() => {
@@ -330,7 +330,7 @@ export function PreparationPage({
     });
   };
   const submit = () => {
-    if ((!input.trim() && !state.attachments.length) || state.streaming) return;
+    if ((!input.trim() && !state.attachments.length) || state.streaming || state.readingFiles) return;
     const text = input;
     void state.send(text);
   };
@@ -346,10 +346,9 @@ export function PreparationPage({
     if (openingInterview || inputMode === interviewSettings.inputMode) return;
     const settings = useInterviewSettings.getState();
     settings.setInputMode(inputMode);
-    if (useInterviewSettings.getState().inputMode !== inputMode) {
-      setInterviewError(useInterviewSettings.getState().error);
-      return;
-    }
+    // A failed preference write leaves the current mode and its access
+    // report valid. The settings store already owns the save error.
+    if (useInterviewSettings.getState().inputMode !== inputMode) return;
     ++accessAttempt.current;
     setAccessReport(null);
     setCheckingAccess(true);
@@ -616,6 +615,7 @@ export function PreparationPage({
                   {t('取消')}
                 </Button>
                 <Button
+                  motionKey={openingInterview}
                   style={{ width: startActionWidth, paddingInline: 8 }}
                   disabled={
                     openingInterview ||
@@ -876,21 +876,7 @@ export function PreparationPage({
             event.preventDefault();
             dragDepth.current = 0;
             setDragging(false);
-            if (!state.chatsReady) return;
-            const conversation = state.activeConversation;
-            void readDroppedFiles(event.dataTransfer)
-              .then((files) => {
-                const current = usePreparation.getState();
-                if (!current.chatsReady) return;
-                if (current.activeConversation !== conversation)
-                  throw Error('读取文件期间已切换对话，请在当前对话重新拖入文件。');
-                current.addAttachments(files);
-              })
-              .catch((error) =>
-                usePreparation.setState({
-                  error: error instanceof Error ? error.message : '读取文件失败。',
-                }),
-              );
+            void state.addDroppedFiles(event.dataTransfer);
           }}
         >
           {dragging && (
@@ -908,30 +894,33 @@ export function PreparationPage({
               </div>
             </div>
           )}
-          <div ref={notices} className="chat-settings-notices">
-            <UpdateNotice />
-            <AnnouncementNotice onNavigate={(target) => {
-              if (target === 'personal-info') openInfo();
-              else onAnnouncementAction?.(target);
-            }} />
-            <HomeNoticeSlot>
-              <SyncConflictNotice />
-            </HomeNoticeSlot>
-            <HomeNoticeSlot>
-              <LocalImportNotice onSettings={onImportSettings} />
-            </HomeNoticeSlot>
-            <HomeNoticeSlot>
-              <ComponentsNotice
-                only="speech"
-                onSettings={onComponentSettings}
-                onSpeechSettings={onSpeechServiceSettings}
-                onPerformanceSettings={onSpeechSettings}
-                speechOptions={interviewSettings.configuration.options}
-              />
-            </HomeNoticeSlot>
-            <HomeNoticeSlot>
-              <ComponentsNotice only="rag" onSettings={onComponentSettings} />
-            </HomeNoticeSlot>
+          <div className="chat-intro">
+            <div ref={notices} className="chat-settings-notices">
+              <UpdateNotice />
+              <AnnouncementNotice onNavigate={(target) => {
+                if (target === 'personal-info') openInfo();
+                else onAnnouncementAction?.(target);
+              }} />
+              <HomeNoticeSlot>
+                <SyncConflictNotice />
+              </HomeNoticeSlot>
+              <HomeNoticeSlot>
+                <LocalImportNotice onSettings={onImportSettings} />
+              </HomeNoticeSlot>
+              <HomeNoticeSlot>
+                <ComponentsNotice
+                  only="speech"
+                  onSettings={onComponentSettings}
+                  onSpeechSettings={onSpeechServiceSettings}
+                  onPerformanceSettings={onSpeechSettings}
+                  speechOptions={interviewSettings.configuration.options}
+                />
+              </HomeNoticeSlot>
+              <HomeNoticeSlot>
+                <ComponentsNotice only="rag" onSettings={onComponentSettings} />
+              </HomeNoticeSlot>
+            </div>
+            {state.chatsReady && !state.messages.length && <section className="welcome">{guide()}</section>}
           </div>
           {state.messages.length ? (
             <div
@@ -951,8 +940,8 @@ export function PreparationPage({
                         ? state.messages[index + 1].startedAt
                         : undefined)
                     }
-                    copied={copied === message.id ? copied : null}
-                    onCopied={setCopied}
+                    copied={copyResult?.id === message.id ? copyState(copyResult, message.content) : null}
+                    onCopy={copy}
                     retryDisabled={
                       index === state.messages.length - 1 && ['failed', 'stopped'].includes(message.status ?? '')
                         ? state.streaming || authBusy || (authResolved && !connection.models.length)
@@ -964,8 +953,6 @@ export function PreparationPage({
                 ))}
               </div>
             </div>
-          ) : state.chatsReady ? (
-            <section className="welcome">{guide()}</section>
           ) : null}
           <div ref={composerArea} className="composer-area chat-composer">
             <FollowLatestButton
@@ -975,15 +962,17 @@ export function PreparationPage({
               onClick={chatScroll.scrollToLatest}
             />
             <div className="preparation-notices">
-              <InterviewReveal resizeKey={visibleError || 'offline'}>
-                {(visibleError || (authResolved && !connection.live)) ? (
-                  <p
-                    role={visibleError ? 'alert' : undefined}
-                    className={`simulation-disclaimer ${visibleError ? 'danger-text' : ''}`}
-                  >
-                    {t(visibleError || '请先连接模型服务。')}
-                  </p>
-                ) : null}
+              {chatErrors.map((message, index) => (
+                <InterviewReveal key={index} resizeKey={message}>
+                  {message && chatErrors.indexOf(message) === index ? (
+                    <p role="alert" className="simulation-disclaimer danger-text">{message}</p>
+                  ) : null}
+                </InterviewReveal>
+              ))}
+              <InterviewReveal>
+                {!chatErrors.some(Boolean) && authResolved && !connection.live && (
+                  <p className="simulation-disclaimer">{t('请先连接模型服务。')}</p>
+                )}
               </InterviewReveal>
               <InterviewReveal>
                 {connection.error ? (
@@ -1000,6 +989,7 @@ export function PreparationPage({
               <InterviewReveal>
                 {state.chatStorageError ? (
                   <Button
+                    motionKey={state.chatsReady}
                     variant="outline"
                     onClick={() => {
                       if (state.chatsReady) void state.flushChats();
@@ -1035,7 +1025,7 @@ export function PreparationPage({
                       !event.nativeEvent.isComposing
                     ) {
                       event.preventDefault();
-                      submit();
+                      if (!event.repeat) submit();
                     }
                   }}
                   rows={2}
@@ -1044,7 +1034,7 @@ export function PreparationPage({
                   <div className="composer-tools">
                     <ChatTools
                       actions={
-                        <div className="composer-actions">
+                        <ActionTransition className="composer-actions" phase={state.streaming}>
                           {state.streaming ? (
                             <Button
                               key="stop"
@@ -1057,7 +1047,7 @@ export function PreparationPage({
                                 state.stop();
                               }}
                             >
-                              <Square size={16} />
+                              <span className="action-caption"><Square size={16} /></span>
                             </Button>
                           ) : (
                             <Button
@@ -1067,16 +1057,17 @@ export function PreparationPage({
                               type="submit"
                               disabled={
                                 !state.chatsReady ||
+                                state.readingFiles ||
                                 (!input.trim() && !state.attachments.length) ||
                                 authBusy ||
                                 (authResolved && !connection.models.length)
                               }
                               aria-label={t('发送消息')}
                             >
-                              <ArrowUp size={16} />
+                              <span className="action-caption"><ArrowUp size={16} /></span>
                             </Button>
                           )}
-                        </div>
+                        </ActionTransition>
                       }
                     />
                   </div>
@@ -1099,6 +1090,7 @@ export function PreparationPage({
             )
           }
           open={infoOpen}
+          pageVisible={visible}
           onDirtyChange={onDraftChange}
           onErrorChange={setProfileError}
           onComponentSettings={onComponentSettings}

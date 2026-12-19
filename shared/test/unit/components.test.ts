@@ -18,13 +18,17 @@ import { qwenInt8Aligner } from '../../electron/backend/components/qwen-int8-cat
 import { qwenWindowsRuntime } from '../../electron/backend/components/qwen-windows-runtime-catalog';
 import { componentLeaseAbsent, holdComponentLease } from '../../electron/backend/components/lease';
 import { regionLookup, resolveDownloadSource } from '../../electron/backend/downloads';
+import { transferPolicy } from '../../electron/backend/transferPolicy';
 import type { ComponentState } from '../../electron/contracts/components';
 const Zip = require('adm-zip');
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
-async function fixture() {
+function downloadRequest([url, init]: Parameters<typeof fetch>) {
+  const address = new URL(String(url));
+  return [address.hostname, path.posix.basename(address.pathname), new Headers(init?.headers).get('range')];
+}
+async function fixture(data = Buffer.from('fixed public fixture')) {
   const root = path.join(await temporaryDirectory('components'), 'cache');
   await mkdir(root);
-  const data = Buffer.from('fixed public fixture');
   const zip = new Zip();
   zip.addFile('speech/model.onnx', data);
   const bytes: Buffer = zip.toBuffer();
@@ -52,6 +56,27 @@ async function fixture() {
   return { root, pkg, bytes, data, fetcher, service };
 }
 describe('独立组件下载与版本缓存', () => {
+  it.each(['speech', undefined] as const)('stops %s before source selection on cache failure and retries locally', async id => {
+    const f = await fixture();
+    const root = path.join(f.root, 'occupied');
+    await writeFile(root, 'fixture');
+    const source = vi.fn(async () => 'github' as const);
+    const service = new ComponentService({ root, packages: [f.pkg], managed: true,
+      source, fetch: f.fetcher as typeof fetch, emit() {} });
+    const failed = await service.download(id);
+    expect(failed).toMatchObject({ phase: 'error', retryCheck: true, error: expect.stringContaining('缓存') });
+    expect(failed.downloadId).toBeUndefined();
+    expect(failed.items[0].phase).toBe('pending');
+    await rename(root, path.join(f.root, 'moved'));
+    const retry = service.status();
+    expect(service.state()).toMatchObject({ phase: 'checking', error: null, retryCheck: false });
+    await expect(service.remove('speech')).rejects.toThrow('请等待当前组件操作完成');
+    expect(await retry).toMatchObject({ phase: 'needed', error: null, retryCheck: false });
+    expect(source).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect((await service.download(id)).phase).toBe('ready');
+    expect(source).toHaveBeenCalledTimes(1);
+  });
   it('records finished package operations once and excludes cache hits and progress', async () => {
     const f = await fixture();
     const record = vi.fn();
@@ -83,9 +108,56 @@ describe('独立组件下载与版本缓存', () => {
       fetch: f.fetcher as typeof fetch, source, emit() {} });
     expect((await service.download()).phase).toBe('ready');
     expect(source).toHaveBeenCalledOnce();
-    expect(f.fetcher).toHaveBeenCalledWith('https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/models-v1.0.0/fixture.zip',
+    expect(f.fetcher).toHaveBeenCalledExactlyOnceWith(
+      new URL('https://cnb.cool/voxcue-release/voxcue-release/-/releases/download/models-v1.0.0/fixture.zip'),
       expect.objectContaining({ credentials: 'omit' }));
     expect(await readFile(path.join(componentLocation(f.root, f.pkg), 'files/speech/model.onnx'))).toEqual(f.data);
+  });
+  it('单卷持续推进超过两小时仍可完成，只限制无进展的等待', async () => {
+    const f = await fixture(Buffer.from(Array.from({ length: 256 }, (_, i) => i)));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    // Node owns the native AbortSignal timer. Put it on the same synthetic clock.
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    try {
+      let offset = 0;
+      const start = Date.now();
+      const interval = Math.ceil(125 * 60_000 / f.bytes.length);
+      expect(interval).toBeLessThan(45_000);
+      f.fetcher.mockImplementationOnce(async () => new Response(new ReadableStream({
+        pull(controller) {
+          vi.advanceTimersByTime(interval);
+          controller.enqueue(f.bytes.subarray(offset, ++offset));
+          if (offset === f.bytes.length) controller.close();
+        },
+      }, { highWaterMark: 0 })));
+      expect((await f.service().download('speech')).phase).toBe('ready');
+      expect(Date.now() - start).toBeGreaterThan(120 * 60_000);
+      expect(f.fetcher).toHaveBeenCalledOnce();
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+  it.each(['reset', 'extra'])('收满预期字节后异常结束（%s）会换源从零重传并校验', async mode => {
+    const f = await fixture();
+    let sent = false;
+    f.fetcher.mockImplementationOnce(async () => new Response(new ReadableStream({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(f.bytes);
+        } else if (mode === 'reset') controller.error(Error('connection reset'));
+        else controller.enqueue(Uint8Array.of(1));
+      },
+    }, { highWaterMark: 0 })));
+    expect((await f.service().download('speech')).phase).toBe('ready');
+    expect((f.fetcher.mock.calls as unknown as Parameters<typeof fetch>[]).map(downloadRequest)).toEqual([
+      ['github.com', f.pkg.asset, null], ['cnb.cool', f.pkg.asset, null],
+    ]);
   });
   it.each([
     ['GB', 'github.com', 'cnb.cool'],
@@ -227,6 +299,34 @@ describe('独立组件下载与版本缓存', () => {
     }
     service.dispose();
   });
+  it('测速期间向新窗口公开目标，拒绝其他组件接管，过时的取消不影响现有任务', async () => {
+    const f = await fixture();
+    const source = vi.fn((signal: AbortSignal) => new Promise<'github'>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const service = new ComponentService({
+      root: f.root,
+      packages: [f.pkg, { ...f.pkg, id: 'rag' }],
+      managed: true,
+      fetch: f.fetcher as typeof fetch,
+      source,
+      emit: vi.fn(),
+    });
+    const pending = service.download('rag');
+    expect((await service.status()).downloadId).toBe('rag');
+    await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
+    expect(await service.status()).toMatchObject({ phase: 'needed', downloadId: 'rag' });
+    expect(service.download('rag')).toBe(pending);
+    await expect(service.download('speech')).rejects.toThrow(/其他本地组件/);
+    await expect(service.download()).rejects.toThrow(/其他本地组件/);
+    expect((await service.cancel('speech')).downloadId).toBe('rag');
+    expect((await service.cancel('batch')).downloadId).toBe('rag');
+    expect(source.mock.calls[0][0].aborted).toBe(false);
+    await service.cancel('rag');
+    expect((await pending).phase).toBe('cancelled');
+    expect(service.state().downloadId).toBeUndefined();
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
   it('单项缓存离线复用及下载中的状态查询均不触发其他组件校验', async () => {
     const f = await fixture();
     const packages = [f.pkg, { ...f.pkg, id: 'rag' as const }];
@@ -290,8 +390,63 @@ describe('独立组件下载与版本缓存', () => {
     );
     expect(await readFile(path.join(f.root, 'output/speech/model.onnx'))).toEqual(f.data);
   });
-  it('Qwen 两源均失败时保护就绪状态，切换成功后保留已校验分卷及后续下载源', async () => {
+  it('只在首个待下载的大文件比较两源，整批复用胜出源，缓存命中时不再联网', async () => {
     const f = await fixture();
+    const data = randomBytes(transferPolicy.minFileBytes);
+    const zip = new Zip();
+    zip.addFile('speech/model.onnx', data);
+    const bytes: Buffer = zip.toBuffer();
+    const large = { ...f.pkg, asset: 'large.zip', id: 'rag' as const,
+      bytes: bytes.length, sha256: digest(bytes),
+      files: [{ ...f.pkg.files[0], bytes: data.length, sha256: digest(data) }] };
+    const source = vi.fn(async () => 'cnb' as const);
+    const { probeBytes } = transferPolicy;
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      if (new Headers(init?.headers).has('range')) {
+        const body = new URL(String(url)).hostname === 'cnb.cool'
+          ? new ReadableStream({ start(controller) { controller.enqueue(bytes.subarray(0, 1024)); } })
+          : new Uint8Array(bytes.subarray(0, probeBytes));
+        return new Response(body, {
+          status: 206, headers: { 'Content-Range': `bytes 0-${probeBytes - 1}/${bytes.length}` },
+        });
+      }
+      return new Response(new Uint8Array(String(url).endsWith(f.pkg.asset) ? f.bytes : bytes));
+    });
+    const service = new ComponentService({
+      root: f.root, managed: true, source, fetch: fetcher, emit() {},
+      packages: [f.pkg, large, { ...large, id: 'qwen', asset: 'next.zip' }],
+    });
+    expect((await service.download()).phase).toBe('ready');
+    expect((await service.download()).phase).toBe('ready');
+    expect(source).toHaveBeenCalledOnce();
+    const range = `bytes=0-${probeBytes - 1}`;
+    expect(fetcher.mock.calls.map(downloadRequest)).toEqual([
+      ['cnb.cool', 'large.zip', range], ['github.com', 'large.zip', range],
+      ['github.com', f.pkg.asset, null], ['github.com', 'large.zip', null], ['github.com', 'next.zip', null],
+    ]);
+  });
+  it('测速期间保持待下载，取消后不创建暂存目录或发起正式下载', async () => {
+    const f = await fixture();
+    const bytes = transferPolicy.minFileBytes;
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream(), {
+      status: 206, headers: { 'Content-Range': `bytes 0-${transferPolicy.probeBytes - 1}/${bytes}` },
+    }));
+    const service = new ComponentService({
+      root: f.root, packages: [{ ...f.pkg, bytes }], managed: true, fetch: fetcher, emit() {},
+    });
+    const download = service.download('speech');
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(service.state().items[0]).toMatchObject({ phase: 'pending', received: 0 });
+    expect(await readdir(f.root)).toEqual([]);
+    await service.cancel();
+    expect((await download).phase).toBe('cancelled');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
+    expect(await readdir(f.root)).toEqual([]);
+  });
+  it.each(['支持续传', '忽略续传', '前缀损坏'])('Qwen 跨源保留已校验分卷及后续下载源，%s', async (mode) => {
+    const f = await fixture();
+    const resume = mode === '支持续传';
     const archives = ['asr', 'aligner', 'runtime'].map((name) => {
       const data = Buffer.from(`synthetic ${name}`),
         zip = new Zip();
@@ -325,16 +480,21 @@ describe('独立组件下载与版本缓存', () => {
     };
     let fail = true;
     let interrupt = () => {};
-    const fetcher = vi.fn(async (url) => {
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
       const part = archives.find((item) => String(url).endsWith(item.part.asset))!;
       if (fail && part === archives[1]) throw Error('synthetic interrupted alignment resource');
       if (!fail && part === archives[1] && new URL(String(url)).hostname === 'github.com') {
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(new Uint8Array(part.bytes.subarray(0, 2)));
+            controller.enqueue(mode === '前缀损坏' ? new Uint8Array(2) : new Uint8Array(part.bytes.subarray(0, 2)));
             interrupt = () => controller.error(Error('synthetic transport loss'));
           },
         }));
+      }
+      if (mode !== '忽略续传' && new Headers(init?.headers).has('range')) {
+        return new Response(new Uint8Array(part.bytes.subarray(2)), {
+          status: 206, headers: { 'Content-Range': `bytes 2-${part.bytes.length - 1}/${part.bytes.length}` },
+        });
       }
       return new Response(new Uint8Array(part.bytes));
     });
@@ -360,18 +520,19 @@ describe('独立组件下载与版本缓存', () => {
     fetcher.mockClear();
     expect((await service.download('qwen')).phase).toBe('ready');
     expect(service.ready('qwen')).toBe(true);
-    expect(fetcher.mock.calls.map(([url]) => {
-      const address = new URL(String(url));
-      return [address.hostname, path.posix.basename(address.pathname)];
-    })).toEqual([
-      ['github.com', 'asr.zip'], ['github.com', 'aligner.zip'], ['cnb.cool', 'aligner.zip'],
-      ['cnb.cool', 'runtime.zip'],
+    expect(fetcher.mock.calls.map(downloadRequest)).toEqual([
+      ['github.com', 'asr.zip', null], ['github.com', 'aligner.zip', null],
+      ['cnb.cool', 'aligner.zip', `bytes=2-${archives[1].bytes.length - 1}`],
+      ...(resume ? [] : [['cnb.cool', 'aligner.zip', null]]),
+      ['cnb.cool', 'runtime.zip', null],
     ]);
     const progress = emit.mock.calls.map(([state]) => state.items.find((item) => item.id === 'qwen')!.received);
-    expect(progress[progress.indexOf(archives[0].bytes.length + 2) + 1]).toBe(archives[0].bytes.length);
+    const prefix = archives[0].bytes.length;
+    expect(progress).toContain(prefix + 2);
+    expect(progress[progress.indexOf(prefix + 2) + 1]).toBe(resume ? prefix + archives[1].bytes.length : prefix);
     expect(emit.mock.calls.every(([state]) => state.error === null)).toBe(true);
     await service.download('qwen');
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fetcher).toHaveBeenCalledTimes(resume ? 4 : 5);
     await expect(service.remove('speech')).rejects.toThrow('随应用提供');
     expect((await service.remove('qwen')).phase).toBe('needed');
     expect(service.ready('speech')).toBe(true);
@@ -383,7 +544,7 @@ describe('独立组件下载与版本缓存', () => {
     expect(f.fetcher).not.toHaveBeenCalled();
     expect((await service.download('speech')).phase).toBe('ready');
     expect(f.fetcher).toHaveBeenCalledExactlyOnceWith(
-      'https://github.com/NCPub/VoxCue-release/releases/download/models-v1.0.0/fixture.zip',
+      new URL('https://github.com/NCPub/VoxCue-release/releases/download/models-v1.0.0/fixture.zip'),
       expect.objectContaining({ credentials: 'omit' }),
     );
     f.fetcher.mockImplementation(async () => {
@@ -409,26 +570,28 @@ describe('独立组件下载与版本缓存', () => {
     await rm(file);
     expect((await f.service().status()).phase).toBe('needed');
   });
-  it('网络失败和摘要不匹配不会发布半成品，重试只下载缺失组件', async () => {
+  it.each([true, false])('两源分别网络失败、摘要不匹配时不重复下载损坏归档，首源离线 %s', async (offline) => {
     const f = await fixture();
-    f.fetcher.mockImplementationOnce(
-      async () => new Response(new Uint8Array(Buffer.alloc(f.bytes.length))),
-    ).mockRejectedValueOnce(Error('alternate source offline'));
+    const unavailable = async () => { throw Error('source offline'); };
+    const corrupted = async () => new Response(new Uint8Array(f.bytes.length));
+    f.fetcher.mockImplementationOnce(offline ? unavailable : corrupted)
+      .mockImplementationOnce(offline ? corrupted : unavailable);
     const service = f.service();
     expect((await service.download()).phase).toBe('error');
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
     expect(await readdir(f.root)).toEqual([]);
     expect((await service.download()).phase).toBe('ready');
   });
   it('拒绝超长、截断及错误 Content-Length', async () => {
-    for (const response of [
-      () => new Response(new Uint8Array(1)),
-      () => new Response(new Uint8Array(10000)),
-      () => new Response('x', { headers: { 'content-length': '1' } }),
-    ]) {
+    for (const [response, requests] of [
+      [() => new Response(new Uint8Array(1)), 3], // Truncated, ignored Range, clean retry.
+      [() => new Response(new Uint8Array(10000)), 2],
+      [() => new Response('x', { headers: { 'content-length': '1' } }), 2],
+    ] as const) {
       const f = await fixture();
       f.fetcher.mockImplementation(async () => response());
       expect((await f.service().download()).phase).toBe('error');
-      expect(f.fetcher).toHaveBeenCalledTimes(2);
+      expect(f.fetcher).toHaveBeenCalledTimes(requests);
       expect(await readdir(f.root)).toEqual([]);
     }
   });
@@ -496,13 +659,16 @@ describe('独立组件下载与版本缓存', () => {
     const service = f.service(),
       download = service.download();
     await ready;
+    expect((await service.status()).downloadId).toBe('batch');
     const [stage] = await readdir(f.root);
     const owner = JSON.parse(await readFile(path.join(f.root, stage, '.owner.json'), 'utf8'));
     expect(owner).toMatchObject({ version: 4, identity: expect.any(String), target: path.basename(componentLocation(f.root, f.pkg)) });
     await f.service().status();
     expect(await readdir(f.root)).toContain(stage);
-    await service.cancel();
+    expect((await service.cancel('speech')).phase).toBe('downloading');
+    await service.cancel('batch');
     expect((await download).phase).toBe('cancelled');
+    expect(service.state().downloadId).toBeUndefined();
     expect(await readdir(f.root)).toEqual([]);
     expect(await componentLeaseAbsent(owner.lease)).toBe(true);
     expect((await service.download()).phase).toBe('ready');

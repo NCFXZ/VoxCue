@@ -1,5 +1,6 @@
-import { t, uiLocale } from '../i18n';
+import { t } from '../i18n';
 import { historyRepository, type InterviewRecord } from './history';
+import { exportRecord } from './historyPresentation';
 import { localKnowledge } from './knowledge';
 import { usePreparation } from '../stores/preparation';
 import type { AccountDataCall } from '../../electron/contracts/accountData';
@@ -12,16 +13,39 @@ import { downloadCloudBlob } from './cloudDownload';
 import { movedCloudItems, projectMovedProfile } from './migrationSyncProtection';
 import type { CloudResource, CloudResourceList } from '../../electron/contracts/cloudSync';
 import { recordFeature } from './telemetry';
+import { userError } from './errors';
 
 export async function exportAccountData(): Promise<boolean> {
-  await stopCloudWork();
+  const { state, revision, exportStatus } = useCloudAccount.getState();
+  // The settings panel can unmount while the archive is being written. Only the
+  // operation that suspended sync may restart it and advance the session revision.
+  if (exportStatus === 'busy') throw Error('已有资料正在导出。');
+  useCloudAccount.setState({ exportStatus: 'busy' });
+  const sameSession = () => {
+    const current = useCloudAccount.getState();
+    return current.revision === revision && current.state.user?.id === state.user?.id &&
+      current.state.localMode === state.localMode;
+  };
+  const guardOwner = () => {
+    if (!sameSession()) throw Error('账号已变化，请重新导出资料。');
+  };
+  let outcome: typeof exportStatus;
   try {
-    return await exportSavedData();
+    await stopCloudWork();
+    guardOwner();
+    const saved = await exportSavedData(guardOwner);
+    if (saved) outcome = 'saved';
+    return saved;
+  } catch (cause) {
+    outcome = { error: userError(cause, '资料导出失败，请重试。') };
+    throw cause;
   } finally {
-    useCloudAccount.setState((s) => ({ revision: s.revision + 1 }));
+    useCloudAccount.setState(sameSession()
+      ? { revision: revision + 1, exportStatus: outcome }
+      : { exportStatus: undefined });
   }
 }
-async function exportSavedData(): Promise<boolean> {
+async function exportSavedData(guardOwner: () => void): Promise<boolean> {
   const api = window.desktop?.accountData;
   if (!api) throw Error('请在桌面应用中导出资料。');
   const { user, localMode } = useCloudAccount.getState().state;
@@ -33,10 +57,6 @@ async function exportSavedData(): Promise<boolean> {
   const saved = userId || owner ? await readAccountSyncSaved((userId || owner)!) : undefined;
   const moved = userId ? movedCloudItems(userId) : undefined;
   const remoteOnly = new Map<string, CloudResource>();
-  const guardOwner = () => {
-    const current = useCloudAccount.getState().state;
-    if (current.user?.id !== userId || current.localMode !== localMode) throw Error('账号已变化，请重新导出资料。');
-  };
   const readRemote = (resource: CloudResource) => downloadCloudBlob(resource, async call => {
     guardOwner();
     const response = await window.desktop!.cloudSync({ ...call, userId: userId! });
@@ -54,7 +74,9 @@ async function exportSavedData(): Promise<boolean> {
     let cursor: string | undefined;
     const cursors = new Set<string>();
     do {
+      guardOwner();
       const result = await window.desktop!.cloudSync({ action: 'list', userId: userId!, cursor });
+      guardOwner();
       if (!result.ok) throw Error('无法核对云端资料，请恢复网络后导出。');
       const page = result.value as CloudResourceList;
       if (!Array.isArray(page.items) || page.items.length > 50) throw Error('云端资料列表无效。');
@@ -162,19 +184,7 @@ async function exportSavedData(): Promise<boolean> {
         await send({ action: 'stageImage', token, id, bytes: new Uint8Array(await image.payload.arrayBuffer()) });
         staged.add(id);
       }
-      const transcript = [
-        record.title,
-        t('开始：{0}', [new Date(record.startedAt).toLocaleString(uiLocale())]),
-        t('结束：{0}', [new Date(record.endedAt).toLocaleString(uiLocale())]),
-        '\n' + t('转录'),
-        ...record.transcripts.map(
-          (row) =>
-            `${row.time} ${t('{0}：{1}', [t(row.source === 'microphone' ? '面试者' : '面试官'), row.text])}`,
-        ),
-        '\n' + t('问答'),
-        ...record.answers.map((a) => `${a.question}\n${a.content}`),
-      ].join('\n');
-      const data = new Blob([transcript], { type: 'text/plain;charset=utf-8' });
+      const data = new Blob([exportRecord(record)], { type: 'text/plain;charset=utf-8' });
       await file(
         {
           action: 'file',

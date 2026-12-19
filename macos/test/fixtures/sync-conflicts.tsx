@@ -8,7 +8,7 @@ import { historyStoreNames, openDocumentsDatabase } from '../../../shared/src/se
 import { useGeneralSettings } from '../../../shared/src/stores/generalSettings';
 import { useCloudAccount } from '../../../shared/src/stores/cloudAccount';
 import { useCloudSync } from '../../../shared/src/stores/cloudSync';
-import type { SyncMark } from '../../../shared/src/services/cloudSync';
+import { defaultSyncPreferences, type SyncMark } from '../../../shared/src/services/cloudSync';
 import '../../../shared/src/styles.css';
 import { installPlatformMaterials } from '../../../shared/src/platform/materials';
 
@@ -44,7 +44,9 @@ function reset() {
   choices.length = 0;
   pending.clear();
   rejectNext = false;
-  useCloudSync.setState({ ready: true, busy: false, marks: {
+  const preferences = defaultSyncPreferences();
+  preferences.enabled = { profile: true, history: true, knowledgebase: true };
+  useCloudSync.setState({ ready: true, busy: false, preferences, marks: {
     ...Object.fromEntries(keys.map(key => [key, { status: 'conflict', conflictVersion: key + '-v1', cloudPresent: true }])),
     'profile:main': { status: 'conflict', groupVersion: 'profile-v1', itemStatus: 'synced' },
     'resume:main': { status: 'conflict', parentKey: 'profile:main', conflictVersion: 'resume-v1' },

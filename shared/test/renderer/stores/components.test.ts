@@ -160,7 +160,7 @@ it.each([
     const selected = s.useInterviewSettings.getState().configuration;
     for (const [call, state] of [
       [{ op: 'download', id: 'qwen' }, snapshot(2, 'downloading', 'downloading', 'pending')],
-      [{ op: 'cancel' }, snapshot(3, 'pending', 'cancelled', 'pending')],
+      [{ op: 'cancel', id: 'qwen' }, snapshot(3, 'pending', 'cancelled', 'pending')],
       [{ op: 'download', id: 'qwen' }, snapshot(4, 'ready', 'ready', 'pending')],
       [{ op: 'remove', id: 'qwen' }, snapshot(5, 'pending', 'needed', 'pending')],
     ] as const) {

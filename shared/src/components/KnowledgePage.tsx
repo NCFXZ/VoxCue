@@ -46,15 +46,30 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
   const [gridReady, setGridReady] = useState(state.bases.length > 0);
   const base = state.bases.find((item) => item.id === state.selectedId);
   const baseRevision = documentRevision(base);
+  const removalFailureReported = () => {
+    const { error, errorBaseId } = useKnowledge.getState();
+    return !!error && errorBaseId === base?.id;
+  };
   const removalAlert = state.removalError && (
     <div role="alert" className="inline-error knowledge-inline-error">
       <span>{t(state.removalError)}</span>
       {state.removals.length > 0 ? (
-        <Button variant="ghost" disabled={state.removalRunning} onClick={() => void state.resumeRemovals()}>
+        <Button
+          motionKey="retry"
+          variant="ghost"
+          disabled={state.removalRunning}
+          onClick={() => void state.resumeRemovals()}
+        >
           {t('重试删除')}
         </Button>
       ) : (
-        <Button variant="ghost" size="icon" aria-label={t('关闭错误提示')} onClick={state.dismissRemovalError}>
+        <Button
+          motionKey="dismiss"
+          variant="ghost"
+          size="icon"
+          aria-label={t('关闭错误提示')}
+          onClick={state.dismissRemovalError}
+        >
           <X size={16} />
         </Button>
       )}
@@ -190,6 +205,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
                 revision={baseRevision}
                 active={!editing}
                 disabled={state.busy || removingBase}
+                failureReported={removalFailureReported}
                 onConfirm={() =>
                   useKnowledge.getState().selectedId === base.id ? state.removeBase(baseRevision) : false
                 }
@@ -273,6 +289,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
             <input
               ref={fileInput}
               type="file"
+              tabIndex={-1}
               multiple
               disabled={state.busy}
               accept={documentAccept}
@@ -325,6 +342,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
                         revision={revision}
                         warning={t('将删除原件及当前索引，无法恢复')}
                         aria-label={t('删除文档 ') + doc.name}
+                        failureReported={removalFailureReported}
                         onConfirm={() => useKnowledge.getState().selectedId === base.id ? state.removeDocument(doc.id, revision) : false}
                       />
                     </div>
@@ -348,6 +366,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
           <form
             onSubmit={async (event) => {
               event.preventDefault();
+              if (state.busy || !name.trim()) return;
               const ok = editing === 'create' ? await state.create(name) : await state.rename(name);
               if (ok) setEditing(null);
             }}
@@ -358,6 +377,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
                 autoFocus
                 maxLength={60}
                 required
+                readOnly={state.busy}
                 value={name}
                 placeholder={t('例如：前端工程师 · 项目资料')}
                 onChange={(event) => setName(event.target.value)}
@@ -383,7 +403,7 @@ export function KnowledgePage({ onComponentSettings }: { onComponentSettings?: O
                 <X size={16} />
                 {t('取消')}
               </Button>
-              <Button type="submit" disabled={state.busy || !name.trim()}>
+              <Button motionKey={state.busy} type="submit" disabled={state.busy || !name.trim()}>
                 {state.busy ? <Loader size={16} /> : <Save size={16} />}
                 {state.busy ? t('保存中') : t('保存')}
               </Button>

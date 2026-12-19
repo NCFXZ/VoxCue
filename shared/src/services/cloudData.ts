@@ -11,7 +11,7 @@ import { SyncYield } from './cloudLifecycle';
 export { CloudDataConflict } from './localChanges';
 import { commitWithHistoryImages, historyImageIds, restoreHistoryImage } from './historyImageRemoval';
 import { removeHistoryRecord } from './historyRecordingRemoval';
-import { hasSavedProfile, legacyProfileModificationKey, profileStorageKey, readStoredProfile } from './storedValues';
+import { hasSavedProfile, legacyProfileModificationKey, loadStoredProfile, profileStorageKey, readStoredProfile } from './storedValues';
 import {
   localKnowledge,
   readKnowledgeOriginal,
@@ -169,8 +169,7 @@ export async function localCloudItems(
   sourceHistory?: InterviewRecord[],
 ): Promise<LocalSyncItem[]> {
   if (kind === 'profile') {
-    const raw = localStorage.getItem(profileStorageKey);
-    const profile = raw ? readStoredProfile(raw) : undefined;
+    const profile = loadStoredProfile();
     const resumes = source
       ? source.documents.filter((d) => d.baseId === 'personal-resume')
       : await localKnowledge.listDocuments('personal-resume');

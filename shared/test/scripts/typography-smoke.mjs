@@ -129,6 +129,44 @@ const verifyNeutralSelection = async (page, name) => {
       assert.equal(sample.selectedText, sample.expectedText, name + ': text remains selectable');
   }
 };
+const verifyTabularDigits = async (page, ...selectors) => {
+  const samples = await page.evaluate(async (selectors) => {
+    await document.fonts.ready;
+    // Measure independent glyphs in the field's inherited font, outside its layout.
+    // A fixed-width label alone can hide changes in the width of its digits.
+    const strip = document.createElement('span');
+    strip.style.cssText = 'position:fixed;visibility:hidden;display:flex;width:max-content;font:inherit';
+    for (const digit of '0123456789') {
+      const glyph = document.createElement('span');
+      glyph.style.cssText = 'all:unset';
+      glyph.textContent = digit;
+      strip.append(glyph);
+    }
+    return selectors.flatMap((selector) => {
+      const fields = [...document.querySelectorAll(selector)].filter(
+        (node) => node.checkVisibility({ visibilityProperty: true }) && /\d/.test(node.textContent),
+      );
+      if (!fields.length) throw Error('Missing numeric field: ' + selector);
+      return fields.map((node) => {
+        const variant = getComputedStyle(node).fontVariantNumeric;
+        node.append(strip);
+        try {
+          const widths = [...strip.children].map((digit) => digit.getBoundingClientRect().width);
+          return { selector, variant, widths };
+        } finally {
+          strip.remove();
+        }
+      });
+    });
+  }, selectors);
+  for (const { selector, variant, widths } of samples) {
+    assert.match(variant, /\btabular-nums\b/, selector);
+    assert.ok(
+      Math.min(...widths) > 0 && Math.max(...widths) - Math.min(...widths) <= 1 / 64,
+      `${selector}: unequal digit widths ${widths.join(', ')}`,
+    );
+  }
+};
 const inspectMath = async (page, selector, name) => {
   const content = page.locator(selector).last();
   await content.locator('.katex-html').nth(2).waitFor();
@@ -212,7 +250,7 @@ const inspect = async (page, name) => {
       .map((e) => e.getBoundingClientRect().height);
     const standardControls = [
       ...active.querySelectorAll(
-        '.settings-choice,.speech-select,.history-filters input,.history-filters > button,.dialog-footer > .ui-button:not(.button-icon)',
+        '.settings-choice,.speech-select,.history-filters input,.history-filters > button,.dialog-footer > .ui-button:not(.button-icon),.dialog-footer > .action-transition > .ui-button:not(.button-icon)',
       ),
     ]
       .filter(visible)
@@ -223,12 +261,12 @@ const inspect = async (page, name) => {
       }));
     const misalignedIcons = [
       ...active.querySelectorAll(
-        '.ui-button > svg,.settings-choice > svg,.settings-sidebar nav button > svg,.history-filters button > svg',
+        '.ui-button > svg, .ui-button > .action-caption > svg, .settings-choice > svg, .settings-sidebar nav button > svg, .history-filters button > svg',
       ),
     ]
       .filter(visible)
       .flatMap((icon) => {
-        const button = icon.parentElement;
+        const button = icon.closest('.ui-button,button');
         const b = button.getBoundingClientRect(),
           i = icon.getBoundingClientRect();
         const offset = i.top + i.height / 2 - b.top - b.height / 2;
@@ -239,7 +277,7 @@ const inspect = async (page, name) => {
     const misalignedFooters = [...active.querySelectorAll('.dialog-footer')]
       .filter(visible)
       .flatMap((footer) => {
-        const controls = [...footer.querySelectorAll(':scope > button')].filter(visible);
+        const controls = [...footer.querySelectorAll(':scope > button, :scope > .action-transition > button')].filter(visible);
         return controls
           .slice(1)
           .filter((control, index) => {
@@ -591,6 +629,7 @@ try {
       e.scrollTop = 0;
     });
     await inspect(page, `personal-${theme}`);
+    await verifyTabularDigits(page, '.personal-panel > header small', '.profile-section-heading > span');
     const section = panel.locator('details[aria-label="自定义指令"]');
     if (!(await section.evaluate((e) => e.open))) await section.locator(':scope > summary').click();
     await section.getByRole('button', { name: '编辑', exact: true }).click();
@@ -666,6 +705,7 @@ try {
     assert.equal(await page.getByRole('button', { name: '清除筛选', exact: true }).count(), 0);
     await page.getByRole('searchbox').fill('');
     await inspect(page, `history-${theme}`);
+    await verifyTabularDigits(page, '.history-date strong', '.history-date span', '.history-summary p');
     await page
       .locator('.history-row')
       .first()
@@ -675,6 +715,7 @@ try {
     await inspect(page, `record-${theme}`);
     await page.getByRole('button', { name: 'AI 回答面板', exact: true }).click();
     await inspect(page, `record-answers-${theme}`);
+    await verifyTabularDigits(page, '.record-facts', '.record-panel-toggle > span', '.record-answer-meta time');
     await page.getByRole('button', { name: '重命名标题', exact: true }).click();
     await inspect(page, `record-rename-${theme}`);
     await page
@@ -706,6 +747,7 @@ try {
     });
     await library.locator('.document-row').getByRole('alert').waitFor();
     await inspect(page, `knowledge-documents-error-${theme}`);
+    await verifyTabularDigits(page, '.dialog-section-title > span', '.document-status-prefix');
     assert.equal(await library.getByRole('button', { name: '预览', exact: true }).count(), 0);
     await library.getByRole('button', { name: '重命名', exact: true }).click();
     await inspect(page, `knowledge-rename-${theme}`);
@@ -723,6 +765,7 @@ try {
     .getByText('我会先确认问题和边界，再结合已知事实说明实现方法。', { exact: true })
     .waitFor();
   await inspect(page, 'chat-dark');
+  await verifyTabularDigits(page, '.chat-message-time');
   const mainWindow = await app.browserWindow(page);
   try {
     await sizeUiWindow(mainWindow, page, 960, 680);

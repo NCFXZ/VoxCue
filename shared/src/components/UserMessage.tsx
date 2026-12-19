@@ -40,6 +40,7 @@ export function UserMessage({ message }: { message: ChatMessage }) {
             </span>
           )}
           <Button
+            motionKey={expanded}
             variant="ghost"
             className="user-message-toggle"
             data-reveal-on-hover

@@ -174,6 +174,138 @@ it('honors a terminal withdrawal when stop races the desktop reply', async () =>
   expect(stopped).toMatchObject({ content: '', status: 'stopped' });
   expect(JSON.stringify(stopped)).not.toContain('待处理摘要');
 });
+async function startUnsettledReply() {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('window', new EventTarget());
+  const state = usePreparation.getState;
+  usePreparation.setState({ chatsReady: false });
+  await state().restoreChats();
+  const ready = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Awaited<ReturnType<typeof streamChat>>>();
+  vi.mocked(streamChat).mockImplementationOnce(async ({ id }, emit) => {
+    emit({ id, type: 'delta', text: '待审核正文' });
+    emit({ id, type: 'reasoning-summary', text: '待审核摘要' });
+    emit({ id, type: 'activity', activity: { kind: 'commentary', phase: 'writing', detail: '待审核过程' } });
+    emit({ id, type: 'profile-preview', preview: { name: '待审核资料' } });
+    ready.resolve();
+    return result.promise;
+  });
+  const sending = state().send('保留问题');
+  await ready.promise;
+  state().setDraft('后续草稿');
+  return {
+    state,
+    async finish(withdraw: boolean) {
+      if (withdraw) result.reject(new ChatRequestError({ message: '终审拒绝', discardPartial: true }));
+      else result.resolve({ ok: true, answerText: '终稿', sources: [], usage: null });
+      await sending;
+    },
+    async dispose() {
+      result.reject(new DOMException('Stopped', 'AbortError'));
+      await sending;
+      window.dispatchEvent(new Event('pagehide'));
+      usePreparation.setState({ chatsReady: false });
+    },
+  };
+}
+it.each([true, false])('关窗等待已停止回复的终审结果，普通停止保留已显示片段（撤回 %s）', async withdraw => {
+  const { state, finish, dispose } = await startUnsettledReply();
+  try {
+    state().stopAll();
+    const closing = state().flushChats(true);
+    await state().flushChats();
+    expect(state().messages.at(-1)?.content).toBe('待审核正文');
+    expect(JSON.stringify(await localChats.read())).not.toContain('待审核');
+    await finish(withdraw);
+    expect(await closing).toBe(true);
+    const saved = (await localChats.read())!;
+    expect(saved.draft).toBe('后续草稿');
+    expect(saved.conversations[0].messages.at(-1)).toMatchObject({
+      status: 'stopped', content: withdraw ? '' : '待审核正文',
+    });
+    if (withdraw) expect(JSON.stringify(saved)).not.toContain('待审核');
+  } finally { await dispose(); }
+});
+it.each([true, false])('自动保存和页面离开都不写入待终审片段，保留问题和最新草稿（关窗等待 %s）', async closing => {
+  const { state, finish, dispose } = await startUnsettledReply();
+  try {
+    expect(await state().flushChats()).toBe(true);
+    expect(JSON.stringify(await localChats.read())).not.toContain('待审核');
+    if (closing) state().stopAll();
+    const saved = closing ? state().flushChats(true) : undefined;
+    state().setDraft('重载前的草稿');
+    window.dispatchEvent(new Event('pagehide'));
+    const restored = (await localChats.read())!;
+    expect(restored.draft).toBe('重载前的草稿');
+    expect(restored.conversations[0].messages[0].content).toBe('保留问题');
+    expect(JSON.stringify(restored)).not.toContain('待审核');
+    if (saved) {
+      await finish(true);
+      expect(await saved).toBe(true);
+    }
+  } finally { await dispose(); }
+});
+it('终审无响应不阻塞退出，迟到的撤回不能覆盖同一会话重试的终稿', async () => {
+  const { state, finish, dispose } = await startUnsettledReply();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    state().stopAll();
+    const id = state().messages.at(-1)!.id;
+    let closed = false;
+    const closing = state().flushChats(true).then(saved => { closed = saved; });
+    await state().flushChats();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await closing;
+    expect(closed).toBe(true);
+    expect(JSON.stringify(await localChats.read())).not.toContain('待审核');
+    vi.mocked(streamChat).mockResolvedValueOnce({ ok: true, answerText: '新终稿', usage: null, sources: [] });
+    await state().retry(id);
+    await finish(true);
+    await state().flushChats();
+    expect((await localChats.read())!.conversations[0].messages.at(-1)).toMatchObject({
+      status: 'completed', content: '新终稿',
+    });
+  } finally {
+    vi.useRealTimers();
+    await dispose();
+  }
+});
+it.each([true, false])('切换账号后同 ID 的导入会话不会被旧回执改写或提前保存（撤回 %s）', async withdraw => {
+  const { state, finish, dispose } = await startUnsettledReply();
+  try {
+    state().stopAll();
+    await state().flushChats();
+    const imported = structuredClone(state().conversations[0]);
+    imported.messages.at(-1)!.content = '新账户的历史';
+    usePreparation.setState({ conversations: [imported], messages: imported.messages });
+    const write = vi.spyOn(localChats, 'write');
+    try {
+      await finish(withdraw);
+      expect(state().messages.at(-1)?.content).toBe('新账户的历史');
+      expect(write).not.toHaveBeenCalled();
+    } finally { write.mockRestore(); }
+  } finally { await dispose(); }
+});
+it('普通停止在后台收到回执后主动保存可用片段，不覆盖当前会话的终稿和草稿', async () => {
+  const { state, finish, dispose } = await startUnsettledReply();
+  try {
+    state().stop();
+    state().reset(true);
+    vi.mocked(streamChat).mockResolvedValueOnce({ ok: true, answerText: '另一会话终稿', usage: null, sources: [] });
+    await state().send('另一问题');
+    state().setDraft('另一草稿');
+    await state().flushChats();
+    await finish(false);
+    await vi.waitFor(async () => {
+      const saved = (await localChats.read())!;
+      expect(saved.conversations[0].messages.at(-1)).toMatchObject({ status: 'stopped', content: '待审核正文' });
+      expect(saved.conversations[1].messages.at(-1)).toMatchObject({ status: 'completed', content: '另一会话终稿' });
+      expect(saved.draft).toBe('另一草稿');
+    });
+  } finally { await dispose(); }
+});
 it('ignores Google suggestion events received after a request has stopped', async () => {
   usePreparation.setState({ chatsReady: false });
   const ready = Promise.withResolvers<void>();
@@ -324,6 +456,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
+it('requires review after recovering a failed profile read and never writes the empty fallback', async () => {
+  const state = usePreparation.getState;
+  const key = 'copilot-personal-info-v1';
+  const docs = vi.spyOn(localKnowledge, 'listDocuments').mockResolvedValue([]);
+  usePreparation.setState({ chatsReady: true, info: { name: '', background: '', jobDescription: '' } });
+  try {
+    localStorage.setItem(key, '{invalid');
+    await state().load();
+    expect(state().updateInfo({ name: '改名' })).toBe(false);
+    expect(localStorage.getItem(key)).toBe('{invalid');
+    localStorage.setItem(key, JSON.stringify(base));
+    expect(state().updateInfo({ name: '改名' })).toBe(false);
+    expect(state().info).toEqual(base);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(base);
+    expect(state().updateInfo({ name: '改名' })).toBe(true);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ ...base, name: '改名' });
+  } finally {
+    docs.mockRestore();
+    usePreparation.setState({ chatsReady: false, profileReadFailed: false });
+  }
+});
 it('allows closing after a failed initial read without replacing unreadable chats', async () => {
   const state = usePreparation.getState;
   usePreparation.setState({ chatsReady: false, chatStorageError: null });
@@ -353,7 +506,8 @@ it('allows clearing an unavailable knowledge base while preventing a new selecti
   const selected = usePreparation.getState();
   const hook = vi.spyOn(store, 'usePreparation').mockReturnValue(selected);
   try {
-    const html = renderToStaticMarkup(createElement(PersonalInfoPanel, { open: true }));
+    const html = renderToStaticMarkup(createElement(PersonalInfoPanel, { open: true, pageVisible: true }));
+    expect(html).toContain('正在读取…');
     const trigger = html.match(/<button[^>]+aria-label="面试知识库"[^>]*>/)?.[0];
     expect(trigger).toBeDefined();
     expect(trigger).not.toContain('disabled');
@@ -373,6 +527,292 @@ it('preserves a newer clear when a previous knowledge selection finishes late', 
     expect(usePreparation.getState().selectedKnowledgeBaseId).toBeNull();
     expect(localStorage.getItem('copilot-interview-knowledge-base-v1')).toBe('null');
   } finally { bases.mockRestore(); }
+});
+it.each([false, true])('never borrows draft files on retry (original attachment %s)', async originalFile => {
+  const state = usePreparation.getState;
+  const original = new File(['原附件'], 'original.txt');
+  const attachments = [{ id: 'file', name: original.name, size: original.size, file: original }];
+  usePreparation.setState({
+    messages: [
+      { id: 'user', role: 'user', content: '原问题',
+        ...(originalFile ? { options: { modelId: 'test', webSearch: true, attachments } } : {}) },
+      { id: 'reply', role: 'assistant', content: '', status: 'failed' },
+    ],
+    draft: '另一个问题',
+  });
+  state().addAttachments([new File(['仅供下一次发送'], 'next.txt')]);
+  const draftFiles = state().attachments;
+  const read = vi.spyOn(draftFiles[0].file!, 'arrayBuffer');
+  await state().retry('reply');
+  expect(vi.mocked(streamChat).mock.calls[0][0].turns).toMatchObject([
+    { content: '原问题', files: originalFile ? [{ name: 'original.txt' }] : [] },
+  ]);
+  expect(read).not.toHaveBeenCalled();
+  expect(state().messages[0].options?.attachments).toEqual(originalFile ? attachments : []);
+  expect(state().draft).toEqual('另一个问题');
+  expect(state().attachments).toBe(draftFiles);
+});
+describe('asynchronous attachment selection', () => {
+  const state = usePreparation.getState;
+  const drop = (name?: string) => {
+    const file = Promise.withResolvers<File>();
+    const entry = { name, isFile: true, file: file.promise.then.bind(file.promise) };
+    const transfer = { items: [{ webkitGetAsEntry: () => entry }] } as unknown as DataTransfer;
+    return { ...file, finished: state().addDroppedFiles(transfer) };
+  };
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    usePreparation.setState({ chatsReady: true });
+  });
+  afterEach(async () => {
+    await state().flushChats();
+    usePreparation.setState({ chatsReady: false });
+  });
+  it('pins model and reasoning before checking files without resetting the next selection', async () => {
+    const checking = Promise.withResolvers<void>();
+    const check = vi.spyOn(localChats, 'checkFiles').mockReturnValueOnce(checking.promise);
+    try {
+      const model = useChatConnection.getState().models[0];
+      useChatConnection.setState({ models: [
+        { ...model, reasoningEfforts: ['low', 'high'] },
+        { ...model, id: 'other', reasoningEfforts: ['low', 'high'] },
+      ] });
+      state().setModel('test');
+      state().setEffort('low');
+      state().setDraft('问题');
+      const sending = state().send('问题');
+      state().setModel('other');
+      state().setEffort('high');
+      checking.resolve();
+      await sending;
+      expect(vi.mocked(streamChat).mock.calls[0][0]).toMatchObject({ modelId: 'test', effort: 'low' });
+      expect(state()).toMatchObject({ modelId: 'other', effort: 'high' });
+    } finally { check.mockRestore(); }
+  });
+  it.each(['picker', 'read error'])('does not send a stale draft after failed replacement via %s', async method => {
+    state().addAttachments([new File(['old'], 'cv.txt'), new File(['keep'], 'keep.txt')]);
+    if (method === 'picker') state().addAttachments([new File([], 'cv.txt')]);
+    else {
+      const replacement = drop('cv.txt');
+      replacement.reject(Error('read failed'));
+      await replacement.finished;
+    }
+    expect(state().error).toContain('旧版本');
+    state().addAttachments([new File(['later'], 'new.txt')]);
+    await state().send('问题');
+    expect(vi.mocked(streamChat).mock.calls[0][0].turns.at(-1)?.files?.map(f => f.name))
+      .toEqual(['keep.txt', 'new.txt']);
+  });
+  it.each([true, false])('combines overlapping folder drops by relative path, latest resolves first = %s', async latestFirst => {
+    const folder = (unique: string, content: string) => {
+      const ready = Promise.withResolvers<void>();
+      let first = true;
+      const children = [unique, 'same.txt'].map(name => ({
+        isFile: true, name, file: (success: (file: File) => void) => success(new File([content], name)),
+      }));
+      const entry = { isFile: false, name: 'docs', createReader: () => ({
+        readEntries: (success: (batch: unknown[]) => void) => ready.promise.then(() => {
+          success(first ? children : []);
+          first = false;
+        }),
+      }) };
+      const done = state().addDroppedFiles({ items: [{ webkitGetAsEntry: () => entry }] } as unknown as DataTransfer);
+      return async () => { ready.resolve(); await done; };
+    };
+    const earlier = folder('first.txt', 'old');
+    const later = folder('second.txt', 'newer');
+    await (latestFirst ? later : earlier)();
+    await (latestFirst ? earlier : later)();
+    expect(state().attachments.map(a => a.name).sort()).toEqual(['docs/first.txt', 'docs/same.txt', 'docs/second.txt']);
+    expect(state().attachments.find(a => a.name === 'docs/same.txt')?.size).toBe(5);
+  });
+  it('releases a replaced child without losing earlier or later siblings on a late read failure', async () => {
+    const pending = Promise.withResolvers<File>();
+    const reading = Promise.withResolvers<void>();
+    const child = (name: string, content: string) => ({
+      name, isFile: true, file: (receive: (file: File) => void) => receive(new File([content], name)),
+    });
+    const folder = (...entries: unknown[]) => {
+      const entry = { name: 'docs', isFile: false, createReader: () => ({
+        readEntries: (receive: (batch: unknown[]) => void) => receive(entries.splice(0)),
+      }) };
+      return state().addDroppedFiles({ items: [{ webkitGetAsEntry: () => entry }] } as unknown as DataTransfer);
+    };
+    await folder(child('b.txt', 'original'));
+    const older = folder(child('b.txt', 'updated'), {
+      name: 'a.txt', isFile: true,
+      file(resolve: (file: File) => void, reject: (error: Error) => void) {
+        reading.resolve();
+        void pending.promise.then(resolve, reject);
+      },
+    }, child('c.txt', 'last'));
+    await reading.promise;
+    await folder(child('a.txt', 'latest'));
+    await older;
+    pending.reject(Error('obsolete read failed'));
+    await Promise.resolve();
+    expect(state()).toMatchObject({ readingFiles: false, error: null });
+    expect(Object.fromEntries(await Promise.all(state().attachments.map(async file =>
+      [file.name, await file.file!.text()])))).toEqual({
+      'docs/a.txt': 'latest', 'docs/b.txt': 'updated', 'docs/c.txt': 'last',
+    });
+  });
+  it('isolates delayed file drops between two unnamed drafts, including failures', async () => {
+    const first = drop();
+    const failed = drop();
+    state().reset(true);
+    state().setDraft('另一个草稿');
+    first.resolve(new File(['旧文件'], 'pending.txt'));
+    await first.finished;
+    expect(state().attachments).toEqual([]);
+    expect(state().error).toContain('已切换对话');
+    const current = drop();
+    current.resolve(new File(['新文件'], 'current.txt'));
+    await current.finished;
+    failed.reject(Error('先前的文件读取失败'));
+    await failed.finished;
+    expect(state().attachments.map(file => file.name)).toEqual(['current.txt']);
+    expect(state().draft).toBe('另一个草稿');
+    expect(state().error).toBeNull();
+  });
+  it('waits for a new explicit send after a drop in an existing conversation', async () => {
+    await state().send('前一条消息');
+    state().setDraft('本次问题');
+    const pending = drop();
+    expect(state().readingFiles).toBe(true);
+    await state().send(state().draft);
+    pending.resolve(new File(['合成文件'], 'current.txt'));
+    await pending.finished;
+    expect(streamChat).toHaveBeenCalledTimes(1);
+    expect(state().readingFiles).toBe(false);
+    expect(state().draft).toEqual('本次问题');
+    expect(state().attachments.map(file => file.name)).toEqual(['current.txt']);
+    await state().send(state().draft);
+    expect(vi.mocked(streamChat).mock.calls[1][0].turns.at(-1)).toMatchObject({
+      content: '本次问题', files: [{ name: 'current.txt' }],
+    });
+    expect(state().attachments).toEqual([]);
+  });
+  it('invalidates a send under validation when a drop starts, even if canceled', async () => {
+    const checking = Promise.withResolvers<void>();
+    const check = vi.spyOn(localChats, 'checkFiles').mockReturnValueOnce(checking.promise);
+    try {
+      state().setDraft('正在验证的消息');
+      const sending = state().send(state().draft);
+      const pending = drop();
+      state().cancelDroppedFiles();
+      checking.resolve();
+      pending.resolve(new File(['合成文件'], 'canceled.txt'));
+      await Promise.all([sending, pending.finished]);
+      expect(streamChat).not.toHaveBeenCalled();
+      expect(state()).toMatchObject({ draft: '正在验证的消息', readingFiles: false, attachments: [] });
+    } finally { check.mockRestore(); }
+  });
+  it('preserves the next draft when stopping the current response during a drop', async () => {
+    const ready = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<Awaited<ReturnType<typeof streamChat>>>();
+    vi.mocked(streamChat).mockImplementationOnce(() => { ready.resolve(); return result.promise; });
+    const sending = state().send('本次问题');
+    await ready.promise;
+    state().setDraft('下一条消息');
+    const pending = drop();
+    state().stop();
+    pending.resolve(new File(['合成文件'], 'next.txt'));
+    result.resolve({ ok: true, usage: null, sources: [], answerText: '迟到的回复' });
+    await Promise.all([sending, pending.finished]);
+    expect(state().messages.at(-1)?.status).toBe('stopped');
+    expect(state().attachments.map(file => file.name)).toEqual(['next.txt']);
+    expect(state()).toMatchObject({ draft: '下一条消息', readingFiles: false, error: null });
+  });
+  it('prioritizes the last selection over a late read, even after removal', async () => {
+    const obsolete = drop();
+    const alsoObsolete = drop();
+    const newer = drop();
+    const latest = new File(['新的'], 'same.txt');
+    newer.resolve(latest);
+    await newer.finished;
+    obsolete.resolve(new File(['旧的'], 'same.txt'));
+    await obsolete.finished;
+    expect(state().attachments[0].file).toBe(latest);
+    expect(state().readingFiles).toBe(true);
+    state().removeAttachment(state().attachments[0].id);
+    alsoObsolete.resolve(new File(['较旧的'], 'same.txt'));
+    await alsoObsolete.finished;
+    expect(state().attachments).toEqual([]);
+    const slow = drop();
+    state().addAttachments([latest]);
+    slow.resolve(new File(['旧的'], 'same.txt'));
+    await slow.finished;
+    expect(state().attachments[0].file).toBe(latest);
+    expect(state()).toMatchObject({ readingFiles: false, error: null });
+  });
+  it.each(['file picker', 'drop'])('retires delayed reads before validating a same-name %s replacement', async method => {
+    const previous = drop('pending.txt');
+    const invalid = new File([], 'pending.txt');
+    if (method === 'drop') {
+      const next = drop('pending.txt');
+      next.resolve(invalid);
+      await next.finished;
+    } else state().addAttachments([invalid]);
+    const error = state().error;
+    expect(error).toContain('pending.txt');
+    expect(state().readingFiles).toBe(false);
+    previous.resolve(new File(['旧文件'], 'pending.txt'));
+    await previous.finished;
+    expect(state()).toMatchObject({ error, attachments: [], readingNames: [] });
+    await state().send('合成问题');
+    expect(vi.mocked(streamChat).mock.calls[0][0].turns.at(-1)?.files).toEqual([]);
+  });
+  it.each(['resolve', 'reject'])('ignores a late %s after cancelling a single replacement, preserving staged content and siblings', async outcome => {
+    const existing = new File(['original'], 'same.txt');
+    state().addAttachments([existing]);
+    const delayed = Promise.withResolvers<File>();
+    const items = [
+      { name: 'same.txt', isFile: true, file: delayed.promise.then.bind(delayed.promise) },
+      { name: 'extra.txt', isFile: true, file: (receive: (file: File) => void) => receive(new File(['extra'], 'extra.txt')) },
+    ].map(entry => ({ webkitGetAsEntry: () => entry }));
+    const finished = state().addDroppedFiles({ items } as unknown as DataTransfer);
+    expect(state().readingNames).toEqual(['same.txt', 'extra.txt']);
+    state().cancelDroppedFiles('same.txt');
+    expect(state().readingNames).toEqual(['extra.txt']);
+    await finished;
+    expect(state()).toMatchObject({ readingFiles: false, readingNames: [] });
+    expect(state().attachments[1].name).toBe('extra.txt');
+    if (outcome === 'resolve') delayed.resolve(new File(['new'], 'same.txt'));
+    else delayed.reject(Error('cancelled file failed'));
+    await Promise.resolve();
+    expect(state().attachments[0].file).toBe(existing);
+    expect(state().error).toBeNull();
+  });
+  it('continues a mixed drop without waiting for a canceled directory reader', async () => {
+    const delayed = Promise.withResolvers<unknown[]>();
+    const extra = new File(['extra'], 'extra.txt');
+    const items = [
+      { name: 'folder', isFile: false, createReader: () => ({ readEntries: delayed.promise.then.bind(delayed.promise) }) },
+      { name: extra.name, isFile: true, file: (receive: (file: File) => void) => receive(extra) },
+    ].map(entry => ({ webkitGetAsEntry: () => entry }));
+    const finished = state().addDroppedFiles({ items } as unknown as DataTransfer);
+    state().cancelDroppedFiles('folder/');
+    await finished;
+    expect(state().readingFiles).toBe(false);
+    expect(state().attachments.map(item => item.file)).toEqual([extra]);
+    const read = vi.fn();
+    delayed.resolve([{ name: 'late.txt', isFile: true, file: read }]);
+    await Promise.resolve();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('isolates canceled reads from a new drop into the same draft', async () => {
+    const canceled = drop();
+    state().cancelDroppedFiles();
+    expect(state().readingFiles).toBe(false);
+    const pending = drop();
+    canceled.resolve(new File(['旧文件'], 'old.txt'));
+    await canceled.finished;
+    expect(state()).toMatchObject({ readingFiles: true, attachments: [], error: null });
+    pending.reject(Error('读取文件失败。'));
+    await pending.finished;
+    expect(state()).toMatchObject({ readingFiles: false, attachments: [], error: '读取文件失败。' });
+  });
 });
 it('keeps oversized attachments editable and accepts another send after removal', async () => {
   const state = usePreparation.getState;

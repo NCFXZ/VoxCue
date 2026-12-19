@@ -49,7 +49,7 @@ for (const [command, args] of [
     stdio: 'inherit',
     env: { ...process.env, CLANG_MODULE_CACHE_PATH: path.join(root, '.cache/clang') },
   });
-  if (result.error || result.status)
-    throw result.error ?? Error(`${command} failed (${result.status})`);
+  if (result.error || result.status !== 0)
+    throw result.error ?? Error(`${command} failed (${result.signal ?? result.status})`);
 }
 console.log('Built workspace-local Sparkle installer binding for macOS arm64.');

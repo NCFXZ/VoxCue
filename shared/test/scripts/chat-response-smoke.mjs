@@ -612,11 +612,20 @@ async function checkChatResponse() {
   await page.screenshot({});
   await page.evaluate(() => {
     navigator.clipboard.writeText = async (text) => {
+      if (window.failNextCopy) {
+        window.failNextCopy = false;
+        throw Error('Synthetic clipboard failure');
+      }
       window.testCopiedCode = text;
     };
   });
   await page.getByRole('button', { name: '复制代码', exact: true }).click();
   assert.equal(await page.evaluate(() => window.testCopiedCode), 'print("Hello")');
+  await page.evaluate(() => { window.failNextCopy = true; });
+  const codeAction = page.locator('.markdown-code-block button');
+  await codeAction.click();
+  await page.getByRole('button', { name: '复制失败', exact: true }).waitFor();
+  await page.getByRole('button', { name: '复制代码', exact: true }).waitFor({ timeout: 1400 });
   await page.getByRole('button', { name: '用户菜单', exact: true }).click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
   await page

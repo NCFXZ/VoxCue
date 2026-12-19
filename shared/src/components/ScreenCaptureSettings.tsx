@@ -49,6 +49,7 @@ export function ScreenCaptureSettings({ disabled }: { disabled: boolean }) {
     };
   }, [supported]);
   const granted = permission?.status === 'granted';
+  const applying = pending === 'request';
   const notRequired = permission?.status === 'not-required';
   return (
     <section
@@ -66,7 +67,7 @@ export function ScreenCaptureSettings({ disabled }: { disabled: boolean }) {
             >
               {!supported
                 ? t('待适配')
-                : pending === 'request'
+                : applying
                   ? t('正在申请…')
                   : pending === 'check'
                     ? t('正在检查…')
@@ -91,12 +92,13 @@ export function ScreenCaptureSettings({ disabled }: { disabled: boolean }) {
             <Button
               type="button"
               variant="outline"
+              motionKey={granted ? 'granted' : applying ? 'request' : 'idle'}
               disabled={!supported || disabled || !!pending || granted}
               onClick={() => void run('request')}
             >
               {granted ? (
                 <Check size={16} />
-              ) : pending ? (
+              ) : applying ? (
                 <Loader size={16} />
               ) : (
                 <Monitor size={16} />
@@ -105,7 +107,7 @@ export function ScreenCaptureSettings({ disabled }: { disabled: boolean }) {
                 ? t('待适配')
                 : granted
                   ? t('已允许')
-                  : pending === 'request'
+                  : applying
                     ? t('正在申请…')
                     : t('申请权限')}
             </Button>

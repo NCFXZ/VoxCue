@@ -42,7 +42,7 @@ const render = () =>
       onCollapse={() => {}}
       onNew={() => {}}
       onSettings={() => {}}
-      onLogout={() => {}}
+      onLogout={async () => null}
     />,
   );
 const summary = () => render().match(/<small(?: class="[^"]*")?>(.*?)<\/small>/)?.[1];

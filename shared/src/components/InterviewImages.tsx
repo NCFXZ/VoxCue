@@ -2,6 +2,7 @@ import { InterviewReveal } from './InterviewReveal';
 import { t } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { userError } from '../services/errors';
 import { validImagePreview, type InterviewImage } from '../../electron/contracts/interviewImages';
 import { Modal } from './ui/modal';
 import { Button } from './ui/button';
@@ -102,7 +103,7 @@ export function InterviewImages({
             throw Error(result && !result.ok ? result.error.message : '无法读取原图。');
           if (active) setLoaded({ id: image.id, dataUrl: result.dataUrl });
         } catch (error) {
-          if (active) setError(error instanceof Error ? error.message : '无法读取原图。');
+          if (active) setError(userError(error, '无法读取原图。'));
         }
       })();
     }
@@ -160,6 +161,8 @@ export function InterviewImages({
               )
             }
             onKeyDown={(event) => {
+              if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key))
+                event.stopPropagation();
               if (
                 event.defaultPrevented ||
                 event.altKey ||

@@ -1,3 +1,4 @@
+import { ActionTransition } from './ActionTransition';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { SpeechOptions } from '../../electron/contracts/speech';
 import { localSpeechOptions } from '../../electron/contracts/speechSettings';
@@ -17,7 +18,7 @@ import { useInterviewSettings } from '../stores/interviewSettings';
 import { useComponents } from '../stores/components';
 import { speechApiKeys } from '../services/speechApiKeys';
 import { userError } from '../services/errors';
-import { Button } from './ui/button';
+import { Button, MotionButton } from './ui/button';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import { InterviewReveal } from './InterviewReveal';
 import { ApiKeyDialog } from './ApiKeyDialog';
@@ -43,6 +44,10 @@ const brandIcons: Partial<Record<SpeechApiProvider, string>> = { aliyun: bailian
 
 function localOptions(options: SpeechOptions): SpeechOptions {
   return localSpeechOptions(options, useComponents.getState().state);
+}
+
+function removeActive(remove: () => Promise<void>) {
+  return useInterviewSettings.getState().removeSpeechSource(useComponents.getState().state, remove);
 }
 
 export function SpeechApiUsageValues({ usage }: { usage: SpeechApiUsage | string }) {
@@ -73,7 +78,7 @@ function SpeechApiUsageCard({ provider, region }: { provider: SpeechApiProvider;
   return <section className="api-usage account-quota" aria-label={t('API 用量')} aria-busy={busy}>
     <header>
       <strong>{t('API 用量')}</strong>
-      <Button type="button" variant="ghost" disabled={busy} aria-label={t('刷新用量')}
+      <Button type="button" variant="ghost" motionKey={busy} disabled={busy} aria-label={t('刷新用量')}
         onClick={() => setRefresh(value => value + 1)}>
         <Refresh size={16} />{t(busy ? '刷新中…' : '刷新')}
       </Button>
@@ -94,8 +99,8 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
   onExpand(open: boolean): void;
   onSaved(saved: boolean, region?: SpeechApiRegion): void;
   onRegion?(region: SpeechApiRegion): void;
-  enable(provider: SpeechApiProvider, region?: SpeechApiRegion): void;
-  disable(): void;
+  enable(provider: SpeechApiProvider, region?: SpeechApiRegion): boolean;
+  disable(): boolean;
 }) {
   const [adding, setAdding] = useState<{ region?: SpeechApiRegion; saved: boolean }>();
   const [busy, setBusy] = useState(false);
@@ -105,13 +110,12 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
   const icon = brandIcons[provider];
   const details = 'speech-api-settings-' + provider;
   const configure = () => setAdding({ region, saved });
-  const run = async (operation: () => Promise<void> | void) => {
+  const run = async (operation: () => Promise<boolean | void> | void) => {
     if (locked) return false;
     setBusy(true);
     setError('');
     try {
-      await operation();
-      return true;
+      return (await operation()) !== false;
     } catch (cause) {
       setError(userError(cause, '语音 API 密钥操作失败，请重试。'));
       return false;
@@ -120,7 +124,7 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
     }
   };
   return (
-    <div className="api-service" role="group" aria-label={name}>
+    <div className="api-service" role="group" aria-label={name} data-actions-pending={!known || undefined}>
       <div className="settings-entry ai-service-row">
         <button type="button" className="ai-service-label api-service-disclosure"
           aria-expanded={expanded} aria-controls={details} onClick={() => onExpand(!expanded)}>
@@ -130,30 +134,37 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
             <span className="settings-hint">{t(active ? '当前使用中' : !known ? '暂未验证连接状态' : saved ? '已配置' : '未配置')}</span>
           </span>
         </button>
+        {/* Reading existing keys is not an add/remove operation. Keep the disclosure focused. */}
         <div className="ai-service-actions">
-          <Button variant="outline" disabled={locked || !saved} onClick={() => void run(() => {
-            if (active) disable();
-            else enable(provider, region);
-            onExpand(!active);
+          <Button variant="outline" motionKey={active} disabled={locked || (!saved && !active)} onClick={() => void run(() => {
+            if (active ? disable() : enable(provider, region)) onExpand(!active);
           })}>
             {active ? <Square size={16} /> : <Play size={16} />}
             {t(active ? '禁用' : '启用')}
           </Button>
-          {saved ? (
-            <ConfirmDeleteButton target={name} label="移除密钥" warning="仅移除此设备保存的密钥"
-              iconOnly={false} fixedWidth revision={`${provider}:${region ?? ''}:${saved}`} disabled={locked}
-              onConfirm={() => run(async () => {
-                await speechApiKeys.remove(provider, region);
-                if (active) disable();
-                onSaved(false, region);
-                onExpand(false);
-              })} />
-          ) : (
-            <Button variant="outline" disabled={locked} onClick={configure}>
-              <Plus size={16} />
-              {t('添加密钥')}
-            </Button>
-          )}
+          <ActionTransition phase={saved}>
+            {saved ? (
+              <ConfirmDeleteButton target={name} label="移除密钥" warning="仅移除此设备保存的密钥" failureReported
+                iconOnly={false} fixedWidth revision={`${provider}:${region ?? ''}:${saved}`} disabled={locked}
+                onConfirm={() => run(async () => {
+                  const remove = () => speechApiKeys.remove(provider, region);
+                  if (active) {
+                    if (!(await removeActive(remove))) return false;
+                  } else await remove();
+                  // Recheck in case a selection changed while deletion was pending.
+                  disable();
+                  onSaved(false, region);
+                  onExpand(false);
+                })} />
+            ) : (
+              <Button variant="outline" disabled={locked} onClick={configure}>
+                <span className="action-caption">
+                  <Plus size={16} />
+                  {t('添加密钥')}
+                </span>
+              </Button>
+            )}
+          </ActionTransition>
         </div>
       </div>
       <div id={details}>
@@ -171,10 +182,10 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
                 <span>{t('API 密钥')}</span>
                 <div className="api-key-value">
                   {saved && <span className="api-key-mask" aria-hidden="true">•••• ••••</span>}
-                  <button type="button" className="api-text-action" disabled={locked} onClick={configure}>
+                  <MotionButton type="button" className="api-text-action" motionKey={saved} disabled={locked} onClick={configure}>
                     <Edit size={14} />
                     {t(saved ? '更换密钥' : '输入 API 密钥')}
-                  </button>
+                  </MotionButton>
                 </div>
                 <div className="api-links">
                   <button type="button" className="api-text-action" aria-label={t('获取 API 密钥')}
@@ -205,8 +216,8 @@ export function SpeechApiProviderSettings({ provider, region, regionsKnown = tru
 
 function SpeechApiRows({ active, enable, disable }: {
   active: SpeechApiProvider | null;
-  enable(provider: SpeechApiProvider, region?: SpeechApiRegion): void;
-  disable(): void;
+  enable(provider: SpeechApiProvider, region?: SpeechApiRegion): boolean;
+  disable(): boolean;
 }) {
   const { aliyunRegion, setAliyunRegion, update } = useInterviewSettings();
   const [saved, setSaved] = useState<Partial<Record<SpeechApiRegion, SpeechApiProvider[]>>>({});
@@ -236,7 +247,8 @@ function SpeechApiRows({ active, enable, disable }: {
           active={active === provider} expanded={expanded === provider} enable={enable} disable={() => {
             const current = useInterviewSettings.getState().configuration.options;
             if (current.speechModel === 'api' && current.speechProvider === provider &&
-              resolveSpeechApiRegion(provider, current.speechApiRegion) === region) disable();
+              resolveSpeechApiRegion(provider, current.speechApiRegion) === region) return disable();
+            return false;
           }}
           onRegion={next => {
             if (!saved[next] || next === aliyunRegion) return;
@@ -287,16 +299,17 @@ export function SpeechServicePanel() {
   };
   const useLocal = () => {
     const current = useInterviewSettings.getState().configuration;
-    update({ ...current, options: localOptions(current.options) });
+    return update({ ...current, options: localOptions(current.options) });
   };
   const serverUse: ServerUse = {
     activeId: serverId,
+    removeActive,
     async enable(server) {
       const current = useInterviewSettings.getState().configuration;
-      update({ ...current, options: { ...localOptions(current.options), speechModel: 'server', speechServer: server.id } });
+      return update({ ...current, options: { ...localOptions(current.options), speechModel: 'server', speechServer: server.id } });
     },
     async disable() {
-      useLocal();
+      return useLocal();
     },
     removed(id) {
       const current = useInterviewSettings.getState().configuration.options;
@@ -333,7 +346,7 @@ export function SpeechServicePanel() {
         ) : method === 'api' ? (
           <SpeechApiRows active={apiProvider} disable={useLocal} enable={(provider, region) => {
             const current = useInterviewSettings.getState().configuration;
-            update({
+            return update({
               ...current,
               options: {
                 ...localOptions(current.options),

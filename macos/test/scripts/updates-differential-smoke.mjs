@@ -17,6 +17,7 @@ const require = workspace.platformRequire;
 const { signedMacUpdate, macUpdatePayload } = require(root + '/dist-electron/macos/electron/updates/manifest.js');
 const { verifyDownload } = require(root + '/dist-electron/macos/electron/updates/download.js');
 const { macDeltaName, manifestByteLimit } = require(root + '/dist-electron/shared/electron/backend/updates/releases.js');
+const { transferPolicy } = require(root + '/dist-electron/shared/electron/backend/transferPolicy.js');
 const { regionLookup, downloadUrl, cnbReleaseIndex, releaseRepository } = require(root + '/dist-electron/shared/electron/backend/downloads.js');
 const args = process.argv.slice(2);
 const archivePaths = args.filter(arg => arg.startsWith('--base=')).map(arg => arg.slice('--base='.length));
@@ -92,7 +93,7 @@ async function syntheticInputs() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const publicText = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
   const AdmZip = require('adm-zip');
-  const shared = randomBytes(1024 ** 2);
+  const shared = randomBytes(transferPolicy.minFileBytes);
   const recent = randomBytes(512 * 1024);
   const releases = new Map();
   for (const releaseVersion of [olderVersion, baseVersion, version]) {
@@ -154,7 +155,9 @@ const server = createServer((request, response) => {
   assert.ok(!request.headers.authorization && !request.headers.cookie);
   if (item === 'region') {
     traffic.region++;
-    return response.end('loc=' + (source === 'cnb' ? 'CN' : 'GB') + '\n');
+    // Simulate a VPN toggle after the check using only the loopback server.
+    const mainland = mode === 'route-change' && traffic.region === 2 ? source !== 'cnb' : source === 'cnb';
+    return response.end('loc=' + (mainland ? 'CN' : 'GB') + '\n');
   }
   if (item === 'releases') {
     const releases = [{
@@ -180,9 +183,24 @@ const server = createServer((request, response) => {
     return response.end(mode === 'bad-plan' ? Buffer.alloc(plan.length, 0x21) : plan);
   }
   if (item !== 'archive') return response.writeHead(404).end();
+  if (range === 'bytes=0-' + (transferPolicy.probeBytes - 1) && !traffic.transfers.length) {
+    traffic.probes.push(source);
+    const faster = ['route-change', 'faster-mirror'].includes(mode) ? source !== preferredSource : source === preferredSource;
+    response.writeHead(206, {
+      'Content-Length': transferPolicy.probeBytes,
+      'Content-Range': 'bytes 0-' + (transferPolicy.probeBytes - 1) + '/' + file.size,
+    });
+    if (!faster) return response.write(' ');
+    return createReadStream(target, { start: 0, end: transferPolicy.probeBytes - 1 }).pipe(response);
+  }
   traffic.transfers.push(`${source}/${range ? 'range' : 'full'}`);
   if (!range) {
     traffic.full.push(source);
+    if (mode === 'resume' && source === preferredSource) {
+      traffic.archiveBytes += 32768;
+      response.writeHead(200);
+      return createReadStream(target, { start: 0, end: 32767 }).pipe(response);
+    }
     if (mode === 'mirror-unavailable' || (mode === 'mirror' && source === preferredSource))
       return response.writeHead(503).end();
     traffic.archiveBytes += file.size;
@@ -199,6 +217,18 @@ const server = createServer((request, response) => {
   const [, first, last] = match;
   const start = Number(first), end = Number(last);
   assert.ok(start <= end && end < file.size);
+  if (mode === 'resume') assert.equal(range, 'bytes=32768-' + (file.size - 1));
+  if (mode === 'delta-resume' && !traffic.interrupted && end - start > 1) {
+    traffic.interrupted = { start: start + 1, end };
+    traffic.archiveBytes++;
+    response.writeHead(206, { 'Content-Range': 'bytes ' + start + '-' + end + '/' + file.size });
+    return createReadStream(target, { start, end: start }).pipe(response);
+  }
+  if (traffic.interrupted && !traffic.resumed) {
+    assert.notEqual(source, preferredSource);
+    assert.deepEqual({ start, end }, traffic.interrupted);
+    traffic.resumed = true;
+  }
   if (mode === 'bad-range') return response.writeHead(206, {
     'Content-Length': end - start + 1, 'Content-Range': 'bytes */' + file.size,
   }).end();
@@ -225,6 +255,8 @@ try {
       ].map(([source, mode]) => [source, mode, descriptor.base.version]))
     : [
         ['github', 'delta'], ['cnb', 'delta'], ['cnb', 'range-ignored'], ['github', 'range-http-error'],
+        ['github', 'faster-mirror'], ['github', 'route-change'], ['cnb', 'route-change'], ['github', 'resume'], ['cnb', 'resume'],
+        ['github', 'delta-resume', olderVersion], ['cnb', 'delta-resume', olderVersion],
         ['github', 'bad-range'], ['github', 'bad-plan'], ['github', 'bad-assembled'], ['github', 'missing-plan'],
         ['github', 'bad-signature'], ['github', 'no-baseline'], ['github', 'bad-baseline'], ['github', 'cancel'],
         ['github', 'mirror'], ['cnb', 'mirror-checksum'], ['github', 'mirror-unavailable'],
@@ -236,7 +268,7 @@ try {
   for (const [source, scenario, installedVersion = baseVersion] of modes) {
     preferredSource = source;
     mode = scenario;
-    traffic = { archiveBytes: 0, planBytes: 0, full: [], plans: [], ranges: 0, region: 0, transfers: [] };
+    traffic = { probes: [], archiveBytes: 0, planBytes: 0, full: [], plans: [], ranges: 0, region: 0, transfers: [] };
     const selected = plans.find(({ descriptor }) => descriptor.base.version === installedVersion);
     servedManifest = metadata;
     if (mode === 'bad-signature') {
@@ -252,7 +284,7 @@ try {
       const other = plans.find(plan => plan !== selected);
       assert.ok(other, 'Wrong-baseline scenario requires two real ZIP fixtures');
       await copyFile(other.baseline, baseline, constants.COPYFILE_FICLONE);
-    } else if (mode !== 'no-baseline') {
+    } else if (!['no-baseline', 'resume', 'faster-mirror'].includes(mode)) {
       await copyFile((selected ?? plans[0]).baseline, baseline, constants.COPYFILE_FICLONE);
     }
     const result = await host.evaluate(async ({ app, net }, options) => {
@@ -269,7 +301,8 @@ try {
         const item = urls.get(url) ??
           (url.startsWith(options.githubIndex) ? '/github/releases' : undefined);
         if (!item) throw Error('Unexpected differential request: ' + url);
-        if (options.mode === 'cancel' && new Headers(init?.headers).has('range'))
+        const range = new Headers(init?.headers).get('range');
+        if (options.mode === 'cancel' && range && range !== options.probeRange)
           timer = setTimeout(() => service.cancel(), 250);
         return fetch('http://127.0.0.1:' + options.port + item, init);
       };
@@ -292,7 +325,7 @@ try {
         app.getVersion = getVersion;
       }
     }, {
-      root, publicText, installedVersion, cache, mode, source, port,
+      root, publicText, installedVersion, cache, mode, source, port, probeRange: 'bytes=0-' + (transferPolicy.probeBytes - 1),
       githubIndex: `https://api.github.com/repos/${releaseRepository}/releases?`,
       urls: [
         [regionLookup, '/' + source + '/region'], [cnbReleaseIndex, '/cnb/releases'],
@@ -305,10 +338,12 @@ try {
     });
     const archive = path.join(archives, file.url);
     await assert.rejects(access(archive + '.partial'), { code: 'ENOENT' });
-    assert.equal(traffic.region, 1);
-    const directFull = ['missing-plan', 'bad-signature', 'no-baseline', 'bad-baseline', 'unmatched-baseline'].includes(mode);
-    assert.deepEqual(traffic.plans, directFull ? [] : [`${source}/${selected.descriptor.url}`]);
+    assert.equal(traffic.region, 2);
+    assert.deepEqual(traffic.probes.sort(), ['cnb', 'github']);
+    const directFull = ['faster-mirror', 'resume', 'missing-plan', 'bad-signature', 'no-baseline', 'bad-baseline', 'unmatched-baseline'].includes(mode);
     const mirror = source === 'cnb' ? 'github' : 'cnb';
+    const channel = ['route-change', 'faster-mirror'].includes(mode) ? mirror : source;
+    assert.deepEqual(traffic.plans, directFull ? [] : [`${channel}/${selected.descriptor.url}`]);
     if (mode === 'cancel') {
       assert.deepEqual(result, { state: 'available', events: [
         { type: 'update_delivery', stage: 'download', method: 'delta', result: 'cancelled', targetVersion: version },
@@ -323,17 +358,19 @@ try {
       assert.deepEqual(traffic.full, [source, mirror]);
       await assert.rejects(access(archive), { code: 'ENOENT' });
     } else {
-      const method = mode === 'delta' ? 'delta' : directFull ? 'full' : 'full_fallback';
+      const method = ['delta', 'delta-resume', 'route-change'].includes(mode) ? 'delta' : directFull ? 'full' : 'full_fallback';
       assert.deepEqual(result, { state: 'downloaded', events: [
         { type: 'update_delivery', stage: 'download', method, result: 'success', targetVersion: version },
       ] });
       await verifyDownload(archive, file);
-      if (mode === 'delta') {
+      if (method === 'delta') {
+        if (mode === 'route-change') assert.ok(traffic.transfers.every(t => t.startsWith(mirror + '/')));
+        if (mode === 'delta-resume') assert.equal(traffic.resumed, true);
         assert.deepEqual(traffic.full, []);
         assert.ok(traffic.ranges > 0);
         assert.equal(traffic.archiveBytes, remainingBytes(selected.plan));
       } else {
-        assert.deepEqual(traffic.full, mode.startsWith('mirror') ? [source, mirror] : [source]);
+        assert.deepEqual(traffic.full, mode.startsWith('mirror') ? [source, mirror] : [channel]);
         if (mode.startsWith('mirror')) {
           assert.deepEqual(traffic.transfers, [
             `${source}/${selected.descriptor.url}`, `${source}/range`, `${source}/full`, `${mirror}/full`,
@@ -345,7 +382,13 @@ try {
           assert.equal(traffic.ranges, 1);
           assert.equal(traffic.archiveBytes, file.size);
         }
-        if (directFull) assert.equal(traffic.ranges, 0);
+        if (mode === 'faster-mirror') {
+          assert.deepEqual(traffic.transfers, [mirror + '/full']);
+          assert.equal(traffic.archiveBytes, file.size);
+        } else if (mode === 'resume') {
+          assert.deepEqual(traffic.transfers, [source + '/full', mirror + '/range']);
+          assert.equal(traffic.archiveBytes, file.size);
+        } else if (directFull) assert.equal(traffic.ranges, 0);
       }
     }
     console.log('PASS', `${installedVersion} -> ${version}`, source, mode, { ...traffic, fullZip: file.size });

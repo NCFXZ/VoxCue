@@ -53,7 +53,14 @@ export function VerificationCodeInput({
           value={value[index]?.trim() ?? ''}
           disabled={disabled}
           onFocus={(event) => event.currentTarget.select()}
-          onChange={(event) => replace(index, event.currentTarget.value)}
+          onChange={(event) => {
+            const input = event.nativeEvent as InputEvent;
+            // A click can collapse the selection. In that case the DOM holds the
+            // old digit plus the newly typed one, not a two-digit paste.
+            if (input.inputType === 'insertText' && input.data?.length === 1) {
+              if (/\d/.test(input.data)) replace(index, input.data);
+            } else replace(index, event.currentTarget.value);
+          }}
           onPaste={(event) => {
             event.preventDefault();
             const pasted = event.clipboardData.getData('text');

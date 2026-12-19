@@ -4,7 +4,7 @@ import * as DropdownMenu from './ui/dropdown-menu';
 import { Button } from './ui/button';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import { AnimatedCollection } from './ui/AnimatedCollection';
-import { Folder, Paperclip, Plus } from './icons';
+import { Folder, Paperclip, Plus, X } from './icons';
 import { usePreparation } from '../stores/preparation';
 import { chatFileAccept } from '../services/chatOptions';
 import { ModelReasoningControl } from './ReasoningEffortControl';
@@ -77,6 +77,7 @@ export function ChatTools({ actions }: { actions: ReactNode }) {
       {actions}
       <input
         ref={files}
+        tabIndex={-1}
         className="sr-only"
         type="file"
         multiple
@@ -90,6 +91,7 @@ export function ChatTools({ actions }: { actions: ReactNode }) {
       />
       <input
         ref={folder}
+        tabIndex={-1}
         className="sr-only"
         type="file"
         multiple
@@ -107,30 +109,49 @@ export function ChatTools({ actions }: { actions: ReactNode }) {
 export function ChatAttachments() {
   const state = usePreparation();
   const provider = useModelProvider();
+  // Replacing a file reuses its slot. The committed file remains available
+  // to restore on cancel, without a second actionable card for the same path.
+  const pending = new Set(state.readingNames);
+  const names = new Set([...state.attachments.map(item => item.name), ...pending]);
   return (
     <AnimatedCollection className="chat-attachments" wrapped enabled={state.chatsReady}>
-      {state.attachments.map((item) => (
-        <div className="chat-attachment" key={item.name} data-motion-revision={item.id}>
-          <Paperclip size={14} />
-          <span>
-            {item.name}
-            <small>
-              {Math.ceil(item.size / 1024)}
-              {t(' KB · 本次附件 · 待发送至 ')}
-              {provider.dataRecipient}
-            </small>
-          </span>
-          <ConfirmDeleteButton
-            iconOnly
-            label={t('移除')}
-            target={t('附件：') + item.name}
-            revision={item.id}
-            aria-label={t('移除附件 ') + item.name}
-            warning={t('将移除本次待发送附件，原文件会保留')}
-            onConfirm={() => state.removeAttachment(item.id)}
-          />
-        </div>
-      ))}
+      {[...names].map(name => {
+        const item = state.attachments.find(file => file.name === name);
+        const ready = !pending.has(name) && item;
+        const metadata = Math.ceil((item?.size ?? 0) / 1024) + t(' KB · 本次附件 · 待发送至 ') + provider.dataRecipient;
+        return (
+          <div className="chat-attachment" key={name} data-motion-revision={ready ? ready.id : 'reading'}>
+            {name?.endsWith('/') ? <Folder size={14} /> : <Paperclip size={14} />}
+            <span>
+              {name}
+              {ready ? <small>{metadata}</small> : (
+                <small role="status" data-number-width={metadata}>{t('正在读取文件…')}</small>
+              )}
+            </span>
+            {ready ? (
+              <ConfirmDeleteButton
+                iconOnly
+                label={t('移除')}
+                target={t('附件：') + name}
+                revision={ready.id}
+                aria-label={t('移除附件 ') + name}
+                warning={t('将移除本次待发送附件，原文件会保留')}
+                onConfirm={() => state.removeAttachment(ready.id)}
+              />
+            ) : (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={t('取消读取文件') + (name ? ' ' + name : '')}
+                onClick={() => state.cancelDroppedFiles(name)}
+              >
+                <X size={16} />
+              </Button>
+            )}
+          </div>
+        );
+      })}
     </AnimatedCollection>
   );
 }

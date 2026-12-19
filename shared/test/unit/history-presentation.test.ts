@@ -204,6 +204,21 @@ describe('历史时间线、关联与持久化', () => {
       }
     }
   });
+  it('仅翻译截图占位题目，导出按实际截图数使用英文单复数', () => {
+    const value = record();
+    const answer = value.answers[0];
+    answer.question = '截图中的题目';
+    answer.screenshot = 'only';
+    answer.images = [{ id: '11111111-1111-4111-8111-111111111111' }];
+    expect(exportRecord(value)).toContain('问题：截图中的题目');
+    useGeneralSettings.setState({ language: 'en' });
+    expect(exportRecord(value)).toContain('Question: The question in the screenshot');
+    expect(exportRecord(value)).toContain('1 screenshot saved');
+    answer.images.push({ id: '11111111-1111-4111-8111-111111111112' });
+    answer.screenshot = 'attach';
+    expect(exportRecord(value)).toContain('Question: 截图中的题目');
+    expect(exportRecord(value)).toContain('2 screenshots saved');
+  });
   it('准确关联系统片段，歧义旧记录和麦克风不产生假定位', () => {
     const r = record(),
       a = r.answers[0];

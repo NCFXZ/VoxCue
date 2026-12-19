@@ -1,12 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { translateUI } from '../../electron/contracts/uiLanguage';
 import { useCloudSync, readAccountSyncSaved } from '../../src/stores/cloudSync';
 import { useCloudAccount } from '../../src/stores/cloudAccount';
+import { exportAccountData } from '../../src/services/accountExport';
 import { useKnowledgeIndex } from '../../src/stores/knowledgeIndex';
 import { defaultSyncPreferences } from '../../src/services/cloudSync';
 import { digestCloudBlob, packCloudItem } from '../../src/services/cloudData';
 import { localKnowledge } from '../../src/services/knowledge';
+import { profileStorageKey } from '../../src/services/storedValues';
 import type {
   CloudSyncCall,
   CloudResource,
@@ -96,6 +98,70 @@ it.each(['sequential', 'concurrent'])('快速配置不同同步分类时保留�
   }
 });
 
+it('keeps a failed opt-out across export shutdown and reconnect, isolated to the original account', async () => {
+  const previous = useCloudAccount.getState();
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  const values = new Map<string, string>();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  const bytes = { profile: 0, history: 0, knowledgebase: 0 };
+  const cloudSync = vi.fn(async (call: CloudSyncCall): Promise<CloudSyncResult> => {
+    if (call.action === 'cancel') return { ok: true, value: { cancelled: true } };
+    if (call.action !== 'list') throw Error('Unexpected transfer');
+    return { ok: true, value: { items: [], nextCursor: null, storage: {
+      currentBytes: bytes, reservedBytes: bytes, storedBytes: bytes,
+      capacityBytes: 100000000, knowledgeCapacityBytes: 100000000,
+    } } };
+  });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { desktop: { cloudSync } }));
+  const store = useCloudSync.getState;
+  let disconnect: (() => void) | undefined;
+  const connect = async (user: string) => {
+    disconnect?.();
+    values.set('voxcue-sync-owner', user);
+    disconnect = store().connect(user);
+    await vi.waitFor(() => expect(store().ready).toBe(true));
+  };
+  const put = IDBObjectStore.prototype.put;
+  let full = false;
+  const writer = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+    const result = put.apply(this, args);
+    if (full && this.name === 'accounts') this.transaction.abort();
+    return result;
+  });
+  try {
+    for (const user of [second, first]) {
+      await connect(user);
+      await store().configure('profile', true);
+      await store().refresh();
+    }
+    full = true;
+    await store().configure('profile', false);
+    expect(store().error).toContain('同步设置未保存');
+    expect((await readAccountSyncSaved(first)).preferences.enabled.profile).toBe(true);
+    await expect(exportAccountData()).rejects.toThrow('请在桌面应用中导出资料');
+    await connect(second);
+    expect(store().preferences.enabled.profile).toBe(true);
+    await store().suspend();
+    values.set(profileStorageKey, JSON.stringify({ name: 'Private', jobDescription: '', background: '' }));
+    await connect(first);
+    await vi.waitFor(() => expect(store().error).toContain('同步设置未保存'));
+    expect(store().preferences.enabled.profile).toBe(false);
+    full = false;
+    await store().refresh();
+    expect(store().error).toBeUndefined();
+    expect((await readAccountSyncSaved(first)).preferences.enabled.profile).toBe(false);
+    expect(cloudSync.mock.calls.every(([call]) => ['list', 'cancel'].includes(call.action))).toBe(true);
+  } finally {
+    writer.mockRestore();
+    disconnect?.();
+    useCloudAccount.setState(previous);
+  }
+});
+
 it('suspending before local sync settings load prevents a late worker from starting', async () => {
   const userId = '11111111-1111-4111-8111-111111111111';
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -132,6 +198,53 @@ it('a settings-load failure after suspension cannot replace the current notice o
     expect(window.desktop!.cloudSync).not.toHaveBeenCalled();
   } finally {
     disconnect();
+  }
+});
+
+it.each([
+  { action: 'logout', failure: 'cancel' }, { action: 'logout', failure: 'account' },
+  { action: 'delete', failure: 'cancel' }, { action: 'delete', failure: 'account' },
+  { action: 'export', failure: 'cancel' },
+] as const)('$action rejected at $failure allows a fresh sync worker for the same account', async ({ action, failure }) => {
+  const userId = '11111111-1111-4111-8111-111111111111';
+  const previous = useCloudAccount.getState();
+  const user = { id: userId, email: 'synthetic@example.test', createdAt: 1 };
+  useCloudAccount.setState({ state: { user, configured: true, verified: true } });
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'voxcue-sync-owner' ? userId : null });
+  const generations = new Set<string | undefined>();
+  const cloudSync = vi.fn(async (call: CloudSyncCall): Promise<CloudSyncResult> => {
+    if (call.action === 'cancel') {
+      if (failure === 'cancel') throw Error('synthetic IPC failure');
+      return { ok: true, value: { cancelled: true } };
+    }
+    generations.add(call.syncId);
+    return { ok: false, status: 0, error: 'offline' };
+  });
+  const cloudAccount = vi.fn().mockRejectedValue(Error('synthetic IPC failure'));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { desktop: { cloudSync, cloudAccount } }));
+  let disconnect = useCloudSync.getState().connect(userId);
+  const unsubscribe = useCloudAccount.subscribe((next, prev) => {
+    if (next.revision !== prev.revision && next.state.user?.id === userId) {
+      disconnect();
+      disconnect = useCloudSync.getState().connect(userId);
+    }
+  });
+  try {
+    await vi.waitFor(() => expect(generations.size).toBe(1));
+    const operation = action === 'export' ? exportAccountData()
+      : useCloudAccount.getState().call(action === 'delete' ? { action, password: 'synthetic', confirm: 'DELETE' } : { action });
+    await expect(operation).rejects.toThrow('synthetic IPC failure');
+    expect(cloudAccount).toHaveBeenCalledTimes(failure === 'cancel' ? 0 : 1);
+    expect(useCloudAccount.getState().state.user).toEqual(user);
+    await vi.waitFor(() => expect(generations.size).toBe(2));
+    const count = cloudSync.mock.calls.length;
+    await useCloudSync.getState().refresh();
+    expect(cloudSync.mock.calls.length).toBeGreaterThan(count);
+  } finally {
+    unsubscribe();
+    disconnect();
+    useCloudAccount.setState(previous);
   }
 });
 
@@ -183,8 +296,10 @@ it('logout cancels its active sync generation before clearing the account and do
 
 it.each([
   { fails: false, count: 2 }, { fails: true, count: 2 }, { fails: false, count: 100 },
-])('restores and indexes $count cloud documents, preserving every original on indexing failure=$fails', async ({ fails, count }) => {
-    const userId = '11111111-1111-4111-8111-111111111111';
+  { fails: false, count: 11, reconnect: 'same' }, { fails: false, count: 11, reconnect: 'other' },
+  { fails: false, count: 1, reconnect: 'commit' }, { fails: false, count: 1, reconnect: 'rollback' },
+])('restores and indexes $count cloud documents, failure=$fails, reconnect=$reconnect', async ({ fails, count, reconnect }) => {
+    const userId = crypto.randomUUID();
     const values = new Map([['voxcue-sync-owner', userId]]);
     vi.stubGlobal('indexedDB', new IDBFactory());
     vi.stubGlobal('localStorage', {
@@ -239,7 +354,10 @@ it.each([
     const indexing = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let suspended: Promise<void> | undefined;
     const knowledge = vi.fn(async (call: KnowledgeCall) => {
+      if (reconnect === 'rollback' && call.op === 'invalidate')
+        suspended = useCloudSync.getState().suspend();
       if (call.op === 'import') {
         // Every import must see a committed original, including background restores.
         const saved = (await localKnowledge.listDocuments(call.baseId)).find(
@@ -257,9 +375,16 @@ it.each([
     // crosses an event-loop turn before the next one can enter the queue.
     if (count === 100) release();
     const counts = { profile: 0, history: 0, knowledgebase: 0 };
+    let unblock: (() => void) | undefined;
     const cloudSync = vi.fn(async (call: CloudSyncCall) => {
-      if (call.action === 'cancel') return { ok: true, value: { cancelled: true } };
+      if (call.action === 'cancel') {
+        unblock?.();
+        return { ok: true, value: { cancelled: true } };
+      }
+      if (reconnect === 'rollback' && suspended) return { ok: false, status: 0, error: 'offline' };
       if (call.action === 'list') {
+        if ((reconnect === 'same' || reconnect === 'other') && !unblock && names.every(id => useKnowledgeIndex.getState().requests[id]))
+          await new Promise<void>(resolve => { unblock = resolve; });
         const offset = call.cursor ? remote.findIndex(entry => entry.id === call.cursor) + 1 : 0;
         const page = remote.slice(offset, offset + 50);
         return {
@@ -316,8 +441,62 @@ it.each([
       };
     });
     useKnowledgeIndex.setState({ state: null, tasks: {}, requests: {}, error: null });
-    const disconnect = useCloudSync.getState().connect(userId);
+    const put = IDBObjectStore.prototype.put;
+    const writer = reconnect === 'commit' && vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+      const write = put.apply(this, args);
+      // The first original committed, but the worker has not enqueued it yet.
+      if (this.name === 'documents' && args[0].id === names[0] && !suspended)
+        this.transaction.addEventListener('complete', () => { suspended = useCloudSync.getState().suspend(); });
+      return write;
+    });
+    let disconnect = useCloudSync.getState().connect(userId);
     try {
+      if (reconnect) {
+        if (reconnect === 'rollback') {
+          // A remote replacement invalidates the old index before writing the new original.
+          release();
+          await vi.waitFor(() => {
+            expect(useCloudSync.getState().marks['base:base']?.status).toBe('synced');
+            expect(useCloudSync.getState().busy).toBe(false);
+            expect(useKnowledgeIndex.getState().requests).toEqual({});
+          });
+          knowledge.mockClear();
+          const id = names[0], row = remote.find(item => item.name === 'file:' + id)!;
+          const newer = packCloudItem(row.name, 'updated', {
+            id, baseId: 'base', name: id + '.txt', size: 7, type: 'text/plain', createdAt: 1,
+          });
+          blobs.set(row.name, newer);
+          Object.assign(row, { sha256: await digestCloudBlob(newer), headVersion: crypto.randomUUID(), revision: 2 });
+          await useCloudSync.getState().refresh();
+          expect(suspended).toBeDefined();
+          await suspended;
+          expect(await (await localKnowledge.listDocuments('base'))[0].blob.text()).toBe('content');
+        } else if (reconnect === 'commit') {
+          await vi.waitFor(() => expect(suspended).toBeDefined());
+          await suspended;
+          expect((await localKnowledge.listDocuments('base')).map(doc => doc.id)).toEqual(names);
+        } else {
+          await vi.waitFor(() => expect(unblock).toBeTypeOf('function'));
+          await useCloudSync.getState().suspend();
+        }
+        disconnect();
+        expect(names.some(id => useKnowledgeIndex.getState().requests[id])).toBe(false);
+        const next = reconnect === 'other' ? '22222222-2222-4222-8222-222222222222' : userId;
+        values.set('voxcue-sync-owner', next);
+        disconnect = useCloudSync.getState().connect(next);
+        await vi.waitFor(() => expect(useCloudSync.getState()).toMatchObject({ ready: true, busy: false }));
+        if (reconnect === 'rollback') {
+          await vi.waitFor(() => expect(knowledge.mock.calls.some(([call]) =>
+            call.op === 'import' && call.documentId === names[0])).toBe(true));
+          return;
+        }
+        if (reconnect === 'other') {
+          release();
+          await vi.waitFor(() => expect(useKnowledgeIndex.getState().requests).toEqual({}));
+          expect(knowledge.mock.calls.some(([call]) => call.op === 'import' && call.baseId === 'base')).toBe(false);
+          return;
+        }
+      }
       await vi.waitFor(() => {
         expect(useCloudSync.getState().marks['base:base']?.status).toBe('synced');
         expect(useCloudSync.getState().busy).toBe(false);
@@ -330,9 +509,10 @@ it.each([
       await vi.waitFor(() => expect(useKnowledgeIndex.getState().requests).toEqual({}), { timeout: 5000 });
       expect(knowledge.mock.calls.filter(([call]) => call.op === 'import')).toHaveLength(count + 1);
       const batches = knowledge.mock.calls.map(([call]) => call).filter(call => call.op === 'begin-index-batch');
-      expect(batches).toHaveLength(Math.ceil(count / 20));
+      const batchedNames = count === 1 ? [] : names;
+      expect(batches).toHaveLength(Math.ceil(batchedNames.length / 20));
       expect(batches.every(call => call.baseId === 'base' && call.documentIds.length <= 20)).toBe(true);
-      expect(batches.flatMap(call => call.documentIds).sort()).toEqual(names);
+      expect(batches.flatMap(call => call.documentIds).sort()).toEqual(batchedNames);
       if (!fails) expect(knowledge.mock.calls.map(([call]) => call)
         .filter(call => call.op === 'finish-index-batch' && call.commit)).toHaveLength(batches.length);
       expect((await localKnowledge.listDocuments('base')).length).toBe(count);
@@ -342,9 +522,11 @@ it.each([
         expect(knowledge.mock.calls.filter(([call]) => call.op === 'import')).toHaveLength(3);
       }
       expect(
-        cloudSync.mock.calls.every(([call]) => ['list', 'manifest', 'read'].includes(call.action)),
+        cloudSync.mock.calls.every(([call]) => ['list', 'manifest', 'read'].includes(call.action) ||
+          (!!reconnect && call.action === 'cancel')),
       ).toBe(true);
     } finally {
+      if (writer) writer.mockRestore();
       release();
       await useCloudSync.getState().suspend();
       disconnect();
@@ -406,7 +588,7 @@ for (const action of ['pause', 'remove'] as const)
         const control = () =>
           action === 'pause'
             ? useCloudSync.getState().pause('base:synthetic')
-            : useCloudSync.getState().remove('base:synthetic');
+            : useCloudSync.getState().remove('base:synthetic', 'reviewed');
         let pending: ReturnType<typeof control> | undefined;
         try {
           await settled();

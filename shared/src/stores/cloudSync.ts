@@ -26,9 +26,9 @@ interface SyncStore extends SyncView {
   configure(kind: SyncKind, enabled: boolean): Promise<void>;
   refresh(): Promise<void>;
   refreshStorage(): Promise<void>;
-  remove(key: string): Promise<boolean>;
-  pause(key: string): Promise<void>;
-  resume(key: string): Promise<void>;
+  remove(key: string, version: string): Promise<boolean>;
+  pause(key: string): Promise<void | string>;
+  resume(key: string): Promise<void | string>;
   submitResolutions(owner: string, choices: readonly SyncChoice[]): boolean;
 }
 async function syncDatabase<T>(userId: string, value?: SyncSaved): Promise<T> {
@@ -61,6 +61,11 @@ let generation = 0;
 let activeUserId: string | undefined;
 let activeSyncId: string | undefined;
 let suspendConnection: (() => void) | undefined;
+// A failed or still-pending write may outlive its worker (e.g. after export).
+// Only carry restrictions across reconnects, never enable a category from memory.
+const pendingPermissions = new Map<string, Record<SyncKind, boolean>>();
+const interruptedIndexes = new Map<string, Set<string>>();
+let resumeIndexes: (() => void) | undefined;
 async function stopEngine() {
   const stopped = engine;
   const userId = activeUserId;
@@ -79,8 +84,11 @@ export const useCloudSync = create<SyncStore>((set, get) => {
     try {
       await work();
     } catch (error) {
-      if (epoch === generation)
-        set({ error: error instanceof Error ? error.message : '同步操作失败。' });
+      if (epoch === generation) {
+        const message = userError(error, '同步操作失败。');
+        set({ error: message });
+        return message;
+      }
     }
   }
   return {
@@ -104,9 +112,19 @@ export const useCloudSync = create<SyncStore>((set, get) => {
       let releaseHistoryImages: (() => void) | undefined;
       let viewTimer: ReturnType<typeof setTimeout> | undefined;
       let pendingView: SyncView | undefined;
+      // A commit or rollback may finish after shutdown. Only the current
+      // connection can rescan the surviving originals for its own account.
+      const recoverIndex = (baseId: string) => {
+        const pending = interruptedIndexes.get(userId) ?? new Set<string>();
+        pending.add(baseId);
+        interruptedIndexes.set(userId, pending);
+        resumeIndexes?.();
+      };
       suspendConnection = () => {
         suspended = true;
-        restoredIndexes.flush(true);
+        resumeIndexes = undefined;
+        const baseId = restoredIndexes.flush(true);
+        if (baseId) recoverIndex(baseId);
         releaseHistoryImages?.();
         releaseHistoryImages = undefined;
         clearTimeout(viewTimer);
@@ -156,15 +174,16 @@ export const useCloudSync = create<SyncStore>((set, get) => {
           await retired;
           if (epoch !== generation || suspended) return;
           const normalized = readSyncSaved(saved);
+          const pending = pendingPermissions.get(userId);
+          const retryOptOut = pending && syncKinds.some(kind => normalized.preferences.enabled[kind] && !pending[kind]);
+          if (retryOptOut) {
+            for (const kind of syncKinds) normalized.preferences.enabled[kind] &&= pending[kind];
+          }
           const checkOwner = () => {
             if (localStorage.getItem('voxcue-sync-owner') !== userId)
               throw Error('本机资料绑定的账号与当前账号不同，请切回原账号。');
           };
-          const recoverIndex = (baseId: string) => {
-            if (epoch === generation && !suspended && localStorage.getItem('voxcue-sync-owner') === userId)
-              void useKnowledgeIndex.getState().reconcile(baseId);
-          };
-          engine = new CloudSyncEngine({
+          const connected = new CloudSyncEngine({
             userId,
             saved: normalized,
             moved: movedCloudItems(userId),
@@ -207,10 +226,20 @@ export const useCloudSync = create<SyncStore>((set, get) => {
               if (hash && key.startsWith('record:'))
                 releaseHistoryImages ??= deferHistoryImageCleanup();
               const document = await applyCloudItem(key, blob, hash, userId, check, readMissingImage, root, reviewedImageOwners, recoverIndex);
-              check();
+              try {
+                check();
+              } catch (error) {
+                if (document) recoverIndex(document.baseId);
+                throw error;
+              }
               if (document) restoredIndexes.add(document);
             },
-            persist: (value) => syncDatabase<void>(userId, value),
+            persist: async (value) => {
+              const enabled = value.preferences.enabled;
+              pendingPermissions.set(userId, enabled);
+              await syncDatabase<void>(userId, value);
+              if (pendingPermissions.get(userId) === enabled) pendingPermissions.delete(userId);
+            },
             emit: (view) => {
               if (epoch !== generation || suspended) return;
               if (!view.busy) restoredIndexes.flush();
@@ -235,8 +264,19 @@ export const useCloudSync = create<SyncStore>((set, get) => {
               }
             },
           });
+          engine = connected;
+          resumeIndexes = () => {
+            const pending = interruptedIndexes.get(userId);
+            if (!pending || localStorage.getItem('voxcue-sync-owner') !== userId) return;
+            interruptedIndexes.delete(userId);
+            for (const baseId of pending) void useKnowledgeIndex.getState().reconcile(baseId);
+          };
+          resumeIndexes();
           set({ preferences: normalized.preferences, ready: true });
-          void engine.request();
+          // configure publishes the retry warning on failure and only starts
+          // automatic transfers after the restricted preferences are durable.
+          if (retryOptOut) await perform(() => connected.configure(normalized.preferences));
+          else void connected.request();
         })
         .catch((error) => {
           if (epoch === generation && !suspended) set({ error: userError(error, '同步操作失败。'), ready: false });
@@ -289,11 +329,11 @@ export const useCloudSync = create<SyncStore>((set, get) => {
         await engine.refreshStorage();
       });
     },
-    async remove(key) {
+    async remove(key, version) {
       const epoch = generation;
       try {
         if (!engine) throw Error('同步服务尚未准备好。');
-        await engine.removeCloud(key);
+        await engine.removeCloud(key, version);
         return true;
       } catch (error) {
         if (epoch === generation)
@@ -302,12 +342,13 @@ export const useCloudSync = create<SyncStore>((set, get) => {
       }
     },
     async resume(key) {
-      await perform(async () => {
-        await engine?.resume(key);
+      return perform(async () => {
+        if (!engine) throw Error('同步服务尚未准备好。');
+        await engine.resume(key);
       });
     },
     async pause(key) {
-      await perform(async () => {
+      return perform(async () => {
         if (!engine) throw Error('同步服务尚未准备好。');
         await engine.pause(key);
       });

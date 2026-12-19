@@ -8,7 +8,7 @@ const profileWarning = '资料提案格式无效，个人信息未修改。';
 const message: ChatMessage = { id: 'synthetic-warning', role: 'assistant', content: '已保留的回答正文',
   mode: 'live', provider: 'self-hosted', status: 'completed', profileWarning, changes: {} };
 const render = (value: ChatMessage, onServerSettings?: (id: string) => void) => renderToStaticMarkup(<PreparationMessage message={value}
-  copied={null} onCopied={vi.fn()} onRetry={vi.fn()} timestamp={1} onServerSettings={onServerSettings} />);
+  copied={null} onCopy={vi.fn()} onRetry={vi.fn()} timestamp={1} onServerSettings={onServerSettings} />);
 beforeEach(() => {
   vi.stubGlobal('window', { desktop: { platform: 'windows' } });
   useGeneralSettings.setState({ language: 'zh-CN' });

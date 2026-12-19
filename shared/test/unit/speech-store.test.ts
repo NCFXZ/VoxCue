@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { useInterview } from '../../../shared/src/stores/interview';
+import { useHistory } from '../../src/stores/history';
 import type { SpeechEvent } from '../../../shared/electron/contracts/speech';
 import { copilotProvider, type ChatEvent } from '../../../shared/electron/contracts/chat';
 import { defaultInterviewConfiguration } from '../../../shared/src/services/speech';
@@ -83,6 +84,24 @@ it('只在本场仍要求录音时随采集恢复，手动关闭或写入失败�
   emit({ type: 'recording', active: false, error: 'disk full' });
   await recover();
   expect(calls).toHaveBeenCalledTimes(4);
+  expect(useInterview.getState()).toMatchObject({ recordingNotice: 'disk full', recording: false });
+  await useInterview.getState().setRecording(true);
+  expect(useInterview.getState()).toMatchObject({ recordingNotice: null, recording: true, recordingError: 'disk full' });
+  await useInterview.getState().setRecording(false);
+  expect(useInterview.getState().recordingNotice).toBeNull();
+});
+it('停止录音的回执不能清除收尾时发生的写入失败', async () => {
+  Object.assign(window.desktop!, {
+    setInterviewRecording: async (_id: string, enabled: boolean) => {
+      if (!enabled) emit({ type: 'recording', active: false, error: 'disk full' });
+      return enabled;
+    },
+  });
+  await useInterview.getState().setRecording(true);
+  await useInterview.getState().setRecording(false);
+  expect(useInterview.getState()).toMatchObject({
+    recordingNotice: 'disk full', recordingError: 'disk full', recordingBusy: false, recording: false,
+  });
 });
 it('首次加载Qwen时能改选轻量模型，保留自动录音意图并忽略旧启动的迟到失败', async () => {
   useInterview.getState().reset();
@@ -208,11 +227,15 @@ it('Qwen 标点固定不提交，静音累计1000ms提交；恢复说话取消�
   expect(ask).toHaveBeenCalledWith('第一句。 后三句。 接着说完。', ['fixed', 'tail', 'last'], []);
   ask.mockRestore();
 });
-it('手动发送过的 Qwen 临时稿，裁剪后不会再次自动发送后续修订', async () => {
+it('手动发送过的 Qwen 临时稿，保留裁剪后的完整定稿且只自动发送下一问', async () => {
   const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  const save = vi.spyOn(useHistory.getState(), 'save').mockResolvedValue(true);
+  useInterview.getState().setAutoAnswer(true);
   emit(segment('original', '手动草稿。后续。', false));
   await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('手动草稿。后续。', ['original'], []);
   ask.mockClear();
+  emit({ type: 'segment', segment: { ...segment('original', '手动草稿。', true).segment, reason: 'sentence' } });
   emit({
     type: 'segment',
     segment: {
@@ -220,11 +243,17 @@ it('手动发送过的 Qwen 临时稿，裁剪后不会再次自动发送后续�
       continuationOf: 'original',
     },
   });
-  emit(segment('continuation', '后续修订。', true));
-  useInterview.getState().setAutoAnswer(true);
+  emit(segment('continuation', '后续修订。新增内容。', true));
   await advanceAudio(2000);
   expect(ask).not.toHaveBeenCalled();
-  ask.mockRestore();
+  expect(useInterview.getState().draftQuestion).toBe('');
+  emit(segment('next', '独立的新问题', true));
+  await advanceAudio(1500);
+  expect(ask).toHaveBeenCalledExactlyOnceWith('独立的新问题', ['next'], []);
+  await useInterview.getState().end();
+  expect(save.mock.calls.at(-1)?.[0].transcripts.map(row => [row.text, row.final])).toEqual([
+    ['手动草稿。', true], ['后续修订。新增内容。', true], ['独立的新问题', true],
+  ]);
 });
 it('语音进程没有发送 gap 即退出时重连不会拼回旧临时稿', async () => {
   const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
@@ -370,12 +399,29 @@ it('honours cancellation clicked before the recognizer publishes its switch ID',
   expect(await pending).toBe('cancelled');
   expect(control).toHaveBeenCalledExactlyOnceWith(8, 'cancel');
 });
+it('切换控制暂时失败后，候选模型正常启用会清除旧提示', async () => {
+  const options = { ...useInterview.getState().options, speechModel: 'qwen' as const };
+  let finish!: () => void;
+  Object.assign(window.desktop!, {
+    reconnectInterviewAudio: () => new Promise(resolve => {
+      finish = () => resolve({ state: 'running', model: 'new' });
+    }),
+    controlInterviewSpeechSwitch: async () => { throw Error('合成控制失败'); },
+  });
+  const pending = useInterview.getState().reconnectAudio(options);
+  emit({ type: 'status', status: { state: 'running', model: 'old', switching: 'waiting', switchId: 4 } });
+  await useInterview.getState().controlSpeechSwitch(4, 'now');
+  expect(useInterview.getState().speechSwitchError).toBeTruthy();
+  finish();
+  expect(await pending).toBe(true);
+  expect(useInterview.getState().speechSwitchError).toBeNull();
+});
 it('后台语音切换失败恢复原选项，仍接收语音，避免误报采集中断', async () => {
   emit(segment('saved', '保留的问题', true));
   const options = useInterview.getState().options;
   Object.assign(window.desktop!, {
     reconnectInterviewAudio: vi.fn(async () => {
-      throw Error('新模型加载失败');
+      throw Error("Error invoking remote method 'interview:reconnect-audio': Error: 新模型加载失败");
     }),
   });
   expect(
@@ -792,6 +838,20 @@ it('切换模型期间保留到期问题，后台成功后用新设置提交；�
   expect(useInterview.getState().modelId).toBe('next');
   expect(useInterview.getState().updatingModel).toBe(false);
   ask.mockRestore();
+});
+
+it('面板关闭后保留当前会话回答模型的异步保存错误，成功重试后清除', async () => {
+  const initial = useInterview.getState().modelId;
+  const updateInterviewModel = vi.fn()
+    .mockResolvedValueOnce({ ok: false, error: { message: '合成保存失败' } })
+    .mockResolvedValueOnce({ ok: true, modelId: 'new' });
+  Object.assign(window.desktop!, { updateInterviewModel });
+  expect(await useInterview.getState().updateModel('new', 'auto')).toBe(false);
+  expect(useInterview.getState()).toMatchObject({
+    modelId: initial, updatingModel: false, modelUpdateError: '合成保存失败',
+  });
+  expect(await useInterview.getState().updateModel('new', 'auto')).toBe(true);
+  expect(useInterview.getState()).toMatchObject({ modelId: 'new', modelUpdateError: null });
 });
 
 it('persists a self-hosted interview model selected in the floating window', async () => {

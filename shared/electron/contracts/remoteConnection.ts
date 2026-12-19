@@ -7,6 +7,8 @@ export interface RemoteConnectionState {
   presentationOwner?: 'main' | 'interview';
   /** Identifies the approval shown on the desktop; stable across same-device reconnects. */
   approvalRevision?: number;
+  /** Identifies a single invitation independently of window presentation events. */
+  pairingRevision?: number;
   status: 'off' | 'waiting' | 'connected' | 'reconnecting' | 'error';
   revision: number;
   addresses: string[];
@@ -19,7 +21,9 @@ export interface RemotePairing {
   expiresAt: number;
 }
 export type RemoteConnectionCall =
-  { op: 'status' | 'start' | 'pair' | 'disconnect' } | { op: 'approve' | 'reject'; id: string };
+  | { op: 'status' | 'start' | 'pair' | 'disconnect' }
+  | { op: 'cancelPairing'; revision: number }
+  | { op: 'approve' | 'reject'; id: string };
 export interface RemoteConnectionResult {
   state: RemoteConnectionState;
   pairing?: RemotePairing;
@@ -36,11 +40,13 @@ export interface RemoteInterviewSnapshot {
     time: string;
     final: boolean;
     source?: 'microphone' | 'system';
+    inputMode?: InterviewInputMode;
     textTruncated?: boolean;
   }>;
   answers: Array<{
     id: string;
     question: string;
+    screenshot?: 'only';
     content: string;
     status?: 'streaming' | 'completed' | 'stopped' | 'failed';
     error?: string;

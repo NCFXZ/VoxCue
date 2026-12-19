@@ -82,6 +82,7 @@ export function projectRemoteInterview(
   const answers = state.answers.slice(-40).map((row) => ({
     id: row.id,
     question: row.question.slice(0, 6000),
+    ...(row.screenshot === 'only' ? { screenshot: row.screenshot } : {}),
     content: row.content.slice(-128000),
     ...(row.status ? { status: row.status } : {}),
     ...(row.error ? { error: row.error.slice(0, 2000) } : {}),
@@ -93,6 +94,7 @@ export function projectRemoteInterview(
     time: row.time,
     final: row.final,
     ...(row.source ? { source: row.source } : {}),
+    ...(row.inputMode ? { inputMode: row.inputMode } : {}),
     ...(row.text.length > 6000 ? { textTruncated: true } : {}),
   }));
   // Share the remaining budget between both histories without dropping the

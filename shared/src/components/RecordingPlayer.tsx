@@ -415,6 +415,7 @@ export function RecordingPlayer({
   const button = (
     <Button
       ref={playButton}
+      motionKey={playing}
       size="icon"
       variant="ghost"
       aria-label={playing ? t('暂停播放') : t('播放录音')}
@@ -509,10 +510,10 @@ export function RecordingPlayer({
         }}
       />
       <div className="record-player-seek record-extra" inert={!expanded} onPointerDownCapture={beginScrub}>
-        <time>{clock(position * 1000)}</time>
+        <time data-number-width={clock(clip.durationMs)}>{clock(position * 1000)}</time>
         <RangeSlider name={t('录音进度')} valueText={clock(position * 1000)}
           minimum={0} maximum={duration} step={sliderStep} value={position} onChange={scrub} />
-        <time>−{clock((duration - position) * 1000)}</time>
+        <time data-number-width={`−${clock(clip.durationMs)}`}>−{clock((duration - position) * 1000)}</time>
       </div>
       <div className="record-player-controls">
         <Button variant="ghost" size="icon" className="record-player-locate record-extra"
@@ -538,6 +539,7 @@ export function RecordingPlayer({
         </div>
         <div className="record-player-options" inert={!open}>
           <Button
+            motionKey={expanded}
             variant="ghost"
             size="icon"
             aria-label={expanded ? t('收起播放器') : t('展开播放器')}

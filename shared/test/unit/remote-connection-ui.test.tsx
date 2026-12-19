@@ -14,6 +14,7 @@ vi.mock('../../src/stores/remoteConnection', () => ({
 }));
 import { useRemoteConnection } from '../../src/stores/remoteConnection';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
+import { Check, Loader, X } from '../../src/components/icons';
 import {
   RemoteConnectionDialogs,
   RemoteConnectionIndicator,
@@ -41,6 +42,7 @@ beforeEach(() => {
     state: state(),
     pairing: null,
     loading: false,
+    approvingId: undefined,
     error: null,
     dialogOpen: false,
     interrupted: false,
@@ -76,6 +78,20 @@ it('uses the existing two step confirmation control for disconnecting', () => {
   expect(html).not.toContain('删除');
 });
 
+it.each(['main', 'interview'] as const)('keeps the %s pairing opener stable while the dialog loads', (owner) => {
+  window.location.hash = owner === 'interview' ? '#interview' : '';
+  useRemoteConnection.setState({ state: state({ presentationOwner: owner }) });
+  const render = () => renderToStaticMarkup(<RemoteConnectionSettings />);
+  const caption = (html: string) => html.match(/<span class="action-caption">(.+?)<\/span>/)?.[1];
+  const initial = caption(render());
+  expect(initial).toContain('连接设备');
+  useRemoteConnection.setState({ dialogOpen: true, loading: true });
+  const pending = render();
+  expect(pending).toContain('disabled=""');
+  expect(caption(pending)).toBe(initial);
+  expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).toContain('正在准备连接…');
+});
+
 it('localizes the browser fallback in the disconnect label without translating custom device names', () => {
   useGeneralSettings.setState({ language: 'en' });
   const label = (clientName: string) => {
@@ -86,19 +102,21 @@ it('localizes the browser fallback in the disconnect label without translating c
   expect(label('保存')).toContain('aria-label="Disconnect: 保存"');
 });
 
-it('offers listener shutdown in settings, during pairing and approval, and throughout reconnect', () => {
+it('keeps one pairing action, the approval decision and a separate stop only during reconnect', () => {
   const settings = () => renderToStaticMarkup(<RemoteConnectionSettings />);
   const dialogs = () => renderToStaticMarkup(<RemoteConnectionDialogs />);
   expect(settings()).not.toContain('关闭设备连接');
-  for (const status of ['waiting', 'reconnecting'] as const) {
-    useRemoteConnection.setState({ state: state({ status }), dialogOpen: true });
-    expect(settings()).toContain('关闭设备连接');
-    expect(dialogs()).toContain('关闭设备连接');
-  }
+  useRemoteConnection.setState({ state: state({ status: 'reconnecting' }) });
+  expect(settings()).toContain('停止重连');
+  useRemoteConnection.setState({ state: state({ status: 'waiting' }), dialogOpen: true });
+  expect(settings()).not.toContain('停止重连');
+  expect(settings()).not.toContain('关闭设备连接');
+  expect(dialogs()).not.toContain('关闭设备连接');
+  expect(dialogs()).toContain('刷新二维码');
   useRemoteConnection.setState({
     state: state({ status: 'waiting', pending: { id: 'temporary', name: 'Device', code: '123456' } }),
   });
-  expect(dialogs()).toContain('关闭设备连接');
+  expect(dialogs()).not.toContain('关闭设备连接');
   expect(dialogs()).toContain('拒绝');
   useRemoteConnection.setState({ state: state({ status: 'connected' }) });
   expect(settings()).not.toContain('关闭设备连接');
@@ -131,6 +149,24 @@ it('renders pairing locally with a selectable URL and a guide, without external 
   expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).toBe('');
 });
 
+it.each(['main', 'interview'] as const)('shows the decision icons and swaps only the active approval icon in %s', owner => {
+  window.location.hash = owner === 'interview' ? '#interview' : '';
+  useRemoteConnection.setState({
+    state: state({ presentationOwner: owner, status: 'waiting', pending: { id: 'phone', name: 'Phone', code: '123456' } }),
+  });
+  const actions = () => renderToStaticMarkup(<RemoteConnectionDialogs />)
+    .match(/<button\b[^>]*>[\s\S]*?<\/button>/g)?.filter(button => /拒绝|允许连接/.test(button));
+  for (const approvingId of [undefined, 'phone', undefined]) {
+    useRemoteConnection.setState({ approvingId, loading: !!approvingId });
+    const [deny, allow] = actions() ?? [];
+    expect(deny).toContain('拒绝');
+    expect(deny).toContain(renderToStaticMarkup(<X size={16} />));
+    expect(allow).toContain('允许连接');
+    expect(allow).toContain(renderToStaticMarkup(approvingId ? <Loader size={16} /> : <Check size={16} />));
+    expect(allow.match(/<svg\b/g)).toHaveLength(1);
+  }
+});
+
 it('requires approval without displaying the device name and shows it only in the owning window', () => {
   useRemoteConnection.setState({
     state: state({
@@ -144,6 +180,12 @@ it('requires approval without displaying the device name and shows it only in th
   expect(html).not.toContain('<script>');
   expect(html).toContain('允许连接');
   expect(html).toContain('拒绝');
+  useRemoteConnection.setState({ loading: true });
+  expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).not.toContain('ui-loader');
+  useRemoteConnection.setState({ approvingId: 'previous-device' });
+  expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).not.toContain('ui-loader');
+  useRemoteConnection.setState({ approvingId: 'synthetic-device' });
+  expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).toContain('ui-loader');
   vi.stubGlobal('window', { location: { hash: '#interview' } });
   expect(renderToStaticMarkup(<RemoteConnectionDialogs />)).toBe('');
 });
@@ -175,7 +217,7 @@ it('renders interview device interruption inline without activating a recovery m
   expect(html).toContain('重新连接设备');
   expect(html).toContain('设置');
   expect(html).not.toContain('<dialog');
-  useRemoteConnection.setState({ state: state({ status: 'waiting' }) });
+  useRemoteConnection.setState({ state: state({ status: 'waiting' }), loading: true });
   expect(render()).toContain('重新连接设备');
   useRemoteConnection.setState({ interrupted: false });
   expect(render()).toBe('');

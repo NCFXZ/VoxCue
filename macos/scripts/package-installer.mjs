@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 const root = workspace.platformRoot;
 const run = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8' });
-  if (result.error || result.status) throw result.error ?? Error(`${command}: ${result.stderr}`);
+  if (result.error || result.status !== 0) throw result.error ?? Error(`${command}: ${result.signal ?? result.stderr}`);
   return result.stdout;
 };
 const version = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;

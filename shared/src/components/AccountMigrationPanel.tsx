@@ -15,6 +15,7 @@ import { ArrowRightLeft, ChevronRight, Loader, ShieldCheck, X } from './icons';
 import { AccountMigrationConflicts, AccountMigrationSelection } from './AccountMigrationSelection';
 import { ChoiceMenu } from './ui/choice-menu';
 import { Button } from './ui/button';
+import { ActionTransition } from './ActionTransition';
 import { Modal } from './ui/modal';
 import { PasswordInput } from './ui/password-input';
 
@@ -263,27 +264,38 @@ export function AccountMigrationPanel({
           onClose={dismiss}
           footer={
             <>
-              <Button variant="outline" disabled={busy} onClick={dismiss}>
+              <Button variant="outline" motionKey={finishedRecovery} disabled={busy} onClick={dismiss}>
                 <X size={16} />
                 {t(finishedRecovery ? '关闭' : '取消')}
               </Button>
-              {step === 'source' && (
-                <Button disabled={busy || !choice} aria-busy={loadingNext || undefined} onClick={() => void choose()}>
-                  {loadingNext ? <span className="update-spinner"><Loader size={16} /></span> : <ChevronRight size={16} />}
-                  {t('下一步')}
-                </Button>
-              )}
-              {step === 'password' && (
-                <Button type="submit" form={form} disabled={busy || !password}>
-                  <ShieldCheck size={16} />
-                  {busy ? t('正在验证…') : t('验证密码')}
-                </Button>
-              )}
-              {step === 'items' && !finishedRecovery && (
-                <Button disabled={busy || !selected.size} onClick={() => void migrate(false)}>
-                  <ArrowRightLeft size={16} />
-                  {busy ? t('正在迁移…') : t('确认迁移')}
-                </Button>
+              {!finishedRecovery && (
+                <ActionTransition phase={`${step}:${step === 'source' ? loadingNext : busy}`}>
+                  {step === 'source' && (
+                    <Button key="source" type="button" disabled={busy || !choice}
+                      aria-busy={loadingNext || undefined} onClick={() => void choose()}>
+                      <span className="action-caption">
+                        {loadingNext ? <span className="update-spinner"><Loader size={16} /></span> : <ChevronRight size={16} />}
+                        {t('下一步')}
+                      </span>
+                    </Button>
+                  )}
+                  {step === 'password' && (
+                    <Button key="password" type="submit" form={form} disabled={busy || !password}>
+                      <span className="action-caption">
+                        <ShieldCheck size={16} />
+                        {busy ? t('正在验证…') : t('验证密码')}
+                      </span>
+                    </Button>
+                  )}
+                  {step === 'items' && (
+                    <Button key="items" type="button" disabled={busy || !selected.size} onClick={() => void migrate(false)}>
+                      <span className="action-caption">
+                        <ArrowRightLeft size={16} />
+                        {busy ? t('正在迁移…') : t('确认迁移')}
+                      </span>
+                    </Button>
+                  )}
+                </ActionTransition>
               )}
             </>
           }
@@ -377,7 +389,7 @@ export function AccountMigrationPanel({
                 <X size={16} />
                 {t('取消')}
               </Button>
-              <Button variant="destructive" disabled={busy} onClick={() => void migrate(true)}>
+              <Button variant="destructive" motionKey={busy} disabled={busy} onClick={() => void migrate(true)}>
                 <ArrowRightLeft size={16} />
                 {busy ? t('正在迁移…') : t('替换并迁移')}
               </Button>

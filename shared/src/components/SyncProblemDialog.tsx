@@ -10,6 +10,7 @@ import { Button } from './ui/button';
 import { Modal } from './ui/modal';
 import { useHeightTransition } from './ui/useHeightTransition';
 import { SyncBadge } from './SyncBadge';
+import { InterviewReveal } from './InterviewReveal';
 
 const groups = [
   ['profile', '个人信息'],
@@ -54,6 +55,7 @@ export function SyncProblemDialog({ mode, problems, busy, onClose }: {
   const id = useId();
   const language = useGeneralSettings((state) => state.language);
   const owner = useCloudAccount((state) => state.state.user?.id);
+  const enabled = useCloudSync(state => state.preferences.enabled);
   const keys = problems.map(([key]) => key).join('\n');
   const [names, setNames] = useState<Record<string, string>>({});
   const [chosen, setChosen] = useState<Record<string, SyncChoice>>({});
@@ -71,14 +73,15 @@ export function SyncProblemDialog({ mode, problems, busy, onClose }: {
     return () => { active = false; };
   }, [keys, owner, language]);
 
-  const selected = problems.flatMap(([key, mark]) => {
+  const selectable = problems.filter(([key, mark]) => enabled[syncKindForKey(key)] && mark.conflictVersion);
+  const selected = selectable.flatMap(([key, mark]) => {
     const item = chosen[key];
     return item && item.version === mark.conflictVersion ? [item] : [];
   });
   const ready = !!owner && selected.length > 0;
   function chooseAll(side: SyncChoice['side']) {
-    setChosen(Object.fromEntries(problems.flatMap(([key, mark]) =>
-      mark.conflictVersion ? [[key, { key, side, version: mark.conflictVersion }]] : [])));
+    setChosen(Object.fromEntries(selectable.map(([key, mark]) =>
+      [key, { key, side, version: mark.conflictVersion! }])));
     setFailed(false);
   }
   function submit() {
@@ -98,10 +101,10 @@ export function SyncProblemDialog({ mode, problems, busy, onClose }: {
       className="account-migration-dialog sync-problem-dialog" initialFocus="close" contentRef={content} wide={editing}
       overlayHeader={editing}
       action={editing && problems.length > 0 && <>
-        <Button variant="outline" onClick={() => chooseAll('cloud')}>
+        <Button variant="outline" disabled={!selectable.length} onClick={() => chooseAll('cloud')}>
           <CloudDone size={16} />{t('全选云端')}
         </Button>
-        <Button variant="outline" onClick={() => chooseAll('local')}>
+        <Button variant="outline" disabled={!selectable.length} onClick={() => chooseAll('local')}>
           <Monitor size={16} />{t('全选本地')}
         </Button>
       </>}
@@ -131,21 +134,24 @@ export function SyncProblemDialog({ mode, problems, busy, onClose }: {
                 </button>
               </h3>
               <div id={groupId} className="migration-group-items" data-open={open} inert={!open} aria-hidden={!open}>
-                {kind === 'knowledgebase' && <p className="settings-hint">{t('所选版本会替换整个知识库。')}</p>}
+                <InterviewReveal resizeKey={String(enabled[kind])}>
+                  {!enabled[kind] ? <p className="settings-hint" role="status">{t('请先在「设置 → VoxCue 账号」中开启对应同步。')}</p>
+                    : kind === 'knowledgebase' && <p className="settings-hint">{t('所选版本会替换整个知识库。')}</p>}
+                </InterviewReveal>
                 <ul className="sync-version-list" aria-label={t(heading)}>
                   {items.map(([key, mark]) => {
                     const name = itemName(key, mark);
                     return (
                       <li key={key}>
                         <span className="sync-item-name">{name}</span>
-                        <VersionOptions name={name} mark={mark} chosen={chosen[key]}
+                        {enabled[kind] && <VersionOptions name={name} mark={mark} chosen={chosen[key]}
                           onChange={side => {
                             if (!mark.conflictVersion) return;
                             const choice = { key, side, version: mark.conflictVersion };
                             setChosen(previous => ({ ...previous, [key]: choice }));
                             setFailed(false);
-                          }} />
-                        {mark.error && <p className="settings-hint">{t(mark.error)}</p>}
+                          }} />}
+                        {enabled[kind] && mark.error && <p className="settings-hint">{t(mark.error)}</p>}
                       </li>
                     );
                   })}

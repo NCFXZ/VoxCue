@@ -65,7 +65,7 @@ export async function prepareRuntime() {
         const result = spawnSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist], {
           stdio: 'inherit',
         });
-        if (result.status || result.error)
+        if (result.error || result.status !== 0)
           throw Error('Unable to prepare development audio usage descriptions.');
       }
       await localizeUsageDescriptions(stagedApp);
@@ -81,7 +81,7 @@ export async function prepareRuntime() {
           'com.apple.FinderInfo',
           stagedApp,
         ]);
-        if (metadata.error) throw metadata.error;
+        if (metadata.error || metadata.signal) throw metadata.error ?? Error('xattr interrupted by ' + metadata.signal);
         try {
           await signMacApp(stagedApp, {
             signing,
@@ -117,7 +117,7 @@ export async function prepareRuntime() {
             'com.apple.FinderInfo',
             app,
           ]);
-          if (metadata.error) throw metadata.error;
+          if (metadata.error || metadata.signal) throw metadata.error ?? Error('xattr interrupted by ' + metadata.signal);
           try {
             verifyLocalApp(app, signing, 'com.voxcue.development');
             break;

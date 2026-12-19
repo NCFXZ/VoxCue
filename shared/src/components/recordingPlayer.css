@@ -9,28 +9,48 @@
   padding-bottom: 132px;
 }
 .record-paragraph-time {
-  padding: 0;
+  padding: 0 6px;
+  margin-inline: -6px;
+  white-space: nowrap;
+  border-radius: var(--radius-control);
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
+.record-paragraph-time:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+/* Keep the short hover reveal independent of the longer trip to the centre. */
+@property --player-peek {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+@property --player-expansion {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
 .record-player {
   --key: 32px;
   --gap: 6px;
-  --inset: 4px;
+  --inset: calc(4px + 8px * var(--player-expansion));
   --step: calc(var(--key) + var(--gap));
   --options-width: var(--key);
-  --motion: var(--panel-motion-duration) var(--panel-motion-emphasized-easing);
+  --compact-extra: calc((var(--gap) + var(--options-width)) * var(--player-peek) * (1 - var(--player-expansion)));
+  --detail-opacity: clamp(0, (var(--player-expansion) - 0.65) / 0.35, 1);
+  --motion: var(--panel-motion-player-duration) var(--panel-motion-player-easing);
+  container: recording-player / size;
   position: absolute;
   overflow: hidden;
   bottom: 18px;
-  left: 18px;
+  left: calc(18px + (max(16px, 50% - 300px) - 18px) * var(--player-expansion));
   z-index: 1;
   box-sizing: border-box;
-  width: 42px;
-  height: 42px;
+  width: calc(42px + var(--compact-extra) + (min(600px, 100% - 32px) - 42px) * var(--player-expansion));
+  height: calc(42px + 48px * var(--player-expansion));
   border: 1px solid var(--border);
   /* Half the 42px height: a capsule that can interpolate to the expanded radius. */
   border-radius: 21px;
@@ -38,31 +58,28 @@
   background: var(--surface);
   color: var(--foreground);
   box-shadow: var(--shadow-raised);
-  transition: width var(--motion), height var(--motion), left var(--motion),
+  transition: --player-peek var(--panel-motion-duration) var(--panel-motion-easing),
+    --player-expansion var(--motion),
     border-radius var(--motion), corner-shape var(--motion);
 }
 .record-player[data-multiple='true'] {
   --options-width: calc(var(--step) + var(--key));
 }
 .record-player[data-open='true'] {
-  width: calc(42px + var(--gap) + var(--options-width));
+  --player-peek: 1;
 }
 .record-player[data-expanded='true'] {
-  --inset: 12px;
-  width: min(600px, calc(100% - 32px));
-  left: max(16px, calc((100% - 600px) / 2));
-  height: 90px;
+  --player-expansion: 1;
   border-radius: var(--radius-composer);
   corner-shape: superellipse(2);
 }
 .record-player-controls {
+  /* In split view leave four intervals from Locate to the first option. */
+  --option-left: max(4px + var(--step), 100cqw - var(--inset) - var(--options-width));
+  --skip-step: min(var(--step), (var(--option-left) - var(--inset)) / 4);
   position: absolute;
-  inset: auto 0 4px;
+  inset: auto 0 calc(4px + 5px * var(--player-expansion));
   height: var(--key);
-  transition: bottom var(--motion);
-}
-.record-player[data-expanded='true'] .record-player-controls {
-  bottom: 9px;
 }
 .record-player .record-player-controls .ui-button.button-icon {
   width: var(--key);
@@ -75,7 +92,7 @@
   border-radius: 50%;
   corner-shape: round;
 }
-.record-player .record-player-controls .ui-button.button-icon:hover:not(:disabled) {
+.record-player .record-player-controls .ui-button.button-icon:is(:hover, :focus-visible):not(:disabled) {
   background: var(--web-control-hover, var(--hover));
 }
 .record-player-transport, .record-player-options, .record-player-locate,
@@ -84,26 +101,19 @@
   top: 0;
 }
 .record-player-transport {
-  left: var(--inset);
+  /* Keep playback centred unless the controls on the right need the space. */
+  left: min((100% - var(--compact-extra) - var(--key)) / 2,
+    var(--option-left) - max(var(--step), 2 * var(--skip-step)));
   width: var(--key);
-  transition: left var(--motion);
 }
-.record-player[data-expanded='true'] .record-player-transport {
-  left: calc(50% - var(--key) / 2);
-}
-.record-player-back { right: var(--step); }
-.record-player-forward { left: var(--step); }
+.record-player-back { right: var(--skip-step); }
+.record-player-forward { left: var(--skip-step); }
 .record-player-locate { left: var(--inset); }
 .record-player-options {
   display: flex;
   gap: var(--gap);
-  left: calc(var(--inset) + var(--step));
-  transition: left var(--motion),
-    opacity var(--panel-motion-exit-duration) var(--panel-motion-easing),
-    visibility var(--panel-motion-exit-duration);
-}
-.record-player[data-expanded='true'] .record-player-options {
-  left: calc(100% - var(--inset) - var(--options-width));
+  left: var(--option-left);
+  opacity: max(var(--player-peek), (var(--player-expansion) - 0.5) / 0.35);
 }
 .record-player-seek {
   position: absolute;
@@ -112,19 +122,24 @@
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   font-size: var(--type-caption);
 }
 .record-player-seek .frosted-slider-control { min-width: 0; }
-.record-extra {
-  transition: opacity var(--panel-motion-duration) var(--panel-motion-easing),
-    visibility var(--panel-motion-duration);
+/* Fade with the available space, including when reversing partway through. */
+.record-player-seek { opacity: var(--detail-opacity); }
+.record-player-controls .record-extra > svg {
+  opacity: min(var(--detail-opacity), (var(--skip-step) - var(--key)) / 3px);
 }
-.record-player[data-open='false'] .record-player-options,
-.record-player[data-expanded='false'] .record-extra {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+/* The slider and the second row must not intercept clicks while folded. */
+@container recording-player (height < 71px) {
+  .record-extra { visibility: hidden; }
+}
+.record-clip-menu .dropdown-item,
+.record-export-dialog .selection-option {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .record-clip-menu > .dropdown-scroll {
   max-height: max(0px, calc(
@@ -172,8 +187,7 @@
   color: var(--accent);
 }
 @media (prefers-reduced-motion: reduce) {
-  .record-player, .record-player-controls, .record-player-transport,
-  .record-player-options, .record-extra, .record-export-list {
+  .record-player, .record-export-list {
     transition: none;
   }
 }

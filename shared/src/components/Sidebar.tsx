@@ -14,6 +14,7 @@ import {
   X,
   LogIn,
   LogOut,
+  Loader,
 } from './icons';
 import { Button } from './ui/button';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
@@ -49,7 +50,7 @@ interface Props {
   onCollapse(): void;
   onNew(): void;
   onSettings(): void;
-  onLogout(): void;
+  onLogout(): Promise<string | null>;
 }
 export function Sidebar({
   userName,
@@ -84,7 +85,7 @@ export function Sidebar({
   ) : (
     <AccountUsageSummary usage={connection.usage} mode="sidebar" />
   );
-  const [loggingOut, setLoggingOut] = useState(false);
+  const [logout, setLogout] = useState<{ busy: boolean; error?: string } | null>(null);
   return (
     <aside
       ref={sidebar}
@@ -96,6 +97,7 @@ export function Sidebar({
           <AppLogo size={24} /> <strong>VoxCue</strong>
         </span>
         <Button
+          motionKey={collapsed}
           className="sidebar-toggle-button"
           variant="ghost"
           size="icon"
@@ -179,11 +181,7 @@ export function Sidebar({
                   revision={conversation.id + ':' + conversation.title}
                   active={!collapsed}
                   aria-label={t('删除对话：') + conversation.title}
-                  onConfirm={() => {
-                    const active = preparation.activeConversation === conversation.id;
-                    preparation.deleteConversation(conversation.id);
-                    if (active) onNavigate('preparation');
-                  }}
+                  onConfirm={() => preparation.deleteConversation(conversation.id)}
                 />
               </div>
             );
@@ -224,7 +222,7 @@ export function Sidebar({
                 {t('设置')}
               </DropdownMenu.Item>
               <DropdownMenu.Separator className="dropdown-separator" />
-              <DropdownMenu.Item className="dropdown-item" onSelect={() => setLoggingOut(true)}>
+              <DropdownMenu.Item className="dropdown-item" onSelect={() => setLogout({ busy: false })}>
                 {localMode ? <LogIn size={16} /> : <LogOut size={16} />}
                 {localMode ? t('返回登录') : t('退出登录')}
               </DropdownMenu.Item>
@@ -232,10 +230,10 @@ export function Sidebar({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
       </div>
-      {loggingOut && (
+      {logout && (
         <Modal
           title={localMode ? t('返回登录') : t('退出登录')}
-          onClose={() => setLoggingOut(false)}
+          onClose={() => { if (!logout.busy) setLogout(null); }}
         >
           <p>
             {localMode ? t('返回登录后') : t('退出后')}
@@ -243,19 +241,25 @@ export function Sidebar({
               '，正在生成的回复会停止，未保存的个人信息编辑会丢失。普通聊天、附件草稿和已保存资料会保留。',
             )}
           </p>
+          <InterviewReveal className="logout-error" resizeKey={logout.error ?? ''}>
+            {logout.error ? <p role="alert" className="inline-error">{t(logout.error)}</p> : null}
+          </InterviewReveal>
           <div className="dialog-footer">
-            <Button variant="outline" data-autofocus onClick={() => setLoggingOut(false)}>
+            <Button variant="outline" data-autofocus disabled={logout.busy} onClick={() => setLogout(null)}>
               <X size={16} />
               {t('取消')}
             </Button>
             <Button
+              motionKey={logout.busy}
+              disabled={logout.busy}
               variant="dangerGhost"
-              onClick={() => {
-                setLoggingOut(false);
-                onLogout();
+              onClick={async () => {
+                setLogout({ busy: true });
+                const error = await onLogout();
+                setLogout(error ? { busy: false, error } : null);
               }}
             >
-              {localMode ? <LogIn size={16} /> : <LogOut size={16} />}
+              {logout.busy ? <Loader size={16} /> : localMode ? <LogIn size={16} /> : <LogOut size={16} />}
               {localMode ? t('返回登录') : t('退出登录')}
             </Button>
           </div>

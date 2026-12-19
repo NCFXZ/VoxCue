@@ -10,6 +10,7 @@ import {
   CHAT_TEXT_LIMIT,
   CHAT_TURN_LIMIT,
   CHAT_FILE_LIMIT,
+  CHAT_FILE_NAME_LIMIT,
   CHAT_FILE_BYTES_LIMIT,
   CHAT_FILES_BYTES_LIMIT,
 } from '../../electron/contracts/chat';
@@ -33,7 +34,7 @@ export function validateChatContext(request: PendingChatRequest) {
       const size = 'file' in attachment ? attachment.file.size : attachment.size;
       if (
         !attachment.name ||
-        attachment.name.length > 300 ||
+        attachment.name.length > CHAT_FILE_NAME_LIMIT ||
         !Number.isSafeInteger(size) || size <= 0 || size > CHAT_FILE_BYTES_LIMIT
       )
         throw Error('附件请求无效或超过 20 MB。');

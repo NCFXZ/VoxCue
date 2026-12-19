@@ -89,6 +89,8 @@ try {
     assert.equal(await trigger.getAttribute('aria-busy'), 'true');
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
     const icon = trigger.locator('svg[data-ui-icon]');
+    // The outgoing conflict glyph stays mounted during the crossfade.
+    await icon.nth(1).waitFor({ state: 'detached' });
     await assertUiIcon(trigger, 'CloudSync24Regular', 16);
     for (const reducedMotion of ['no-preference', 'reduce']) {
       await page.emulateMedia({ reducedMotion });

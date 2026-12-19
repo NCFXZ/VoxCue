@@ -27,9 +27,12 @@ execFileSync('/usr/bin/xcrun', [
 ]);
 execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', probe], { stdio: 'pipe' });
 
-export async function nativeShortcut(app, chord) {
+export async function nativeShortcut(app, chord, beginCapture) {
   requireUnlockedDesktop();
   await focusUiWindow(app, await app.firstWindow());
+  // Raising an AppKit window can transiently blur it, which cancels capture.
+  // Finish acquiring focus before asking the UI to begin recording a chord.
+  await beginCapture?.();
   await app.evaluate(
     async ({ app }, { probe, chord, root }) => {
       if (!app.getPath('userData').startsWith(root + '/'))

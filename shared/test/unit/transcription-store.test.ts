@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useInterview } from '../../src/stores/interview';
+import { latestInterviewQuestion, useInterview } from '../../src/stores/interview';
 import { defaultInterviewConfiguration } from '../../src/services/speech';
 import type {
   AudioSource,
@@ -215,6 +215,39 @@ it('麦克风临时稿与终稿立即进入草稿，保留物理来源，不接�
   expect(useInterview.getState().transcripts).toMatchObject([{ id: 'mic', source: 'microphone' }]);
   expect(useInterview.getState().speechWarnings).toEqual({});
 });
+it.each(['microphone', 'mode'] as const)('等待原生确认 %s 切换时，上一条回答结束不能补发旧问题', async action => {
+  const previous = Promise.withResolvers<void>();
+  const ack = Promise.withResolvers<SpeechStatus>();
+  vi.mocked(window.desktop!.setInterviewInput).mockReturnValueOnce(ack.promise);
+  const answer = vi.fn(async () => {
+    await previous.promise;
+    return { ok: true, answerText: '合成回答', sources: [], usage: null };
+  });
+  Object.assign(window.desktop!, {
+    onChatEvent: () => () => {},
+    interviewCancel: async () => {},
+    interviewAnswer: answer,
+  });
+  useInterview.setState({ aiEnabled: true, modelId: 'synthetic' });
+  const first = useInterview.getState().ask('上一道问题');
+  say('queued', '已经静音并排队的问题');
+  await progress(1000);
+  expect(answer).toHaveBeenCalledTimes(1);
+  const switching = action === 'mode'
+    ? useInterview.getState().setInputMode('remote')
+    : useInterview.getState().toggleMicrophone();
+  previous.resolve();
+  await first;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answer).toHaveBeenCalledTimes(1);
+  ack.resolve({ ...running, inputState: {
+    inputMode: action === 'mode' ? 'remote' : 'transcription', microphoneMuted: action === 'microphone',
+  } });
+  expect(await switching).toBe(true);
+  await progress(8000);
+  expect(answer).toHaveBeenCalledTimes(1);
+  expect(useInterview.getState().transcripts[0]?.text).toBe('已经静音并排队的问题');
+});
 it('沿用1000ms音频截止、恢复讲话取消截止及多个终稿合并，不额外按墙钟发送', async () => {
   const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
   say('a', '第一部分');
@@ -400,6 +433,51 @@ it('运行中切换问题来源保留转写和回答，旧临时稿与静音截�
   expect(ask).toHaveBeenLastCalledWith('仅转录新句', ['new-mic'], []);
   expect(window.desktop!.reconnectInterviewAudio).not.toHaveBeenCalled();
 });
+it('切换到现场面试后，发送按钮不回填远程面试者的回答或更早模式的问题', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  say('earlier', '更早一轮的现场问题');
+  expect(await useInterview.getState().setInputMode('remote')).toBe(true);
+  say('candidate', '面试者自己的回答');
+  expect(await useInterview.getState().setInputMode('transcription')).toBe(true);
+  const current = useInterview.getState();
+  expect(latestInterviewQuestion(current)).toBe('');
+  expect(current.submitInput({ expectedRevision: current.inputDraftRevision, fallbackQuestion: '面试者自己的回答' })).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  say('onsite', '刚收到的现场问题');
+  expect(latestInterviewQuestion(useInterview.getState())).toBe('刚收到的现场问题');
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('刚收到的现场问题', ['onsite'], []);
+  expect(latestInterviewQuestion(useInterview.getState())).toBe('刚收到的现场问题');
+});
+it.each(['roundtrip', 'reconnect', 'gap'] as const)('%s 没有新转写时，空回车不能复用过去的输入', async action => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  say('old', '旧问题', { final: false });
+  if (action === 'roundtrip') {
+    expect(await useInterview.getState().setInputMode('remote')).toBe(true);
+    expect(await useInterview.getState().setInputMode('transcription')).toBe(true);
+  } else if (action === 'reconnect') {
+    emit({ type: 'status', status: { ...running, state: 'error', error: '模拟断线' } });
+    expect(await useInterview.getState().reconnectAudio()).toBe(true);
+  } else emit({ type: 'gap', source: 'microphone', message: '模拟间断' });
+  say('old', '迟到的旧定稿');
+  const current = useInterview.getState();
+  expect(current.transcripts[0]?.text).toBe('迟到的旧定稿');
+  expect(latestInterviewQuestion(current)).toBe('');
+  expect(current.submitInput({ expectedRevision: current.inputDraftRevision, fallbackQuestion: latestInterviewQuestion(current) })).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  say('new', '新问题');
+  await useInterview.getState().submitTranscript();
+  expect(ask).toHaveBeenCalledExactlyOnceWith('新问题', ['new'], []);
+  expect(latestInterviewQuestion(useInterview.getState())).toBe('新问题');
+});
+it('输入模式切换未确认时只显示可翻译的原因', async () => {
+  const message = '音频输入切换未能确认，请重新开始。';
+  vi.mocked(window.desktop!.setInterviewInput).mockRejectedValueOnce(
+    Error(`Error invoking remote method 'interview:input': Error: ${message}`),
+  );
+  expect(await useInterview.getState().setInputMode('remote')).toBe(false);
+  expect(useInterview.getState().error).toBe(message);
+});
 it('切换失败保留原模式、草稿和记录，原生未确认不能乐观启用系统音频', async () => {
   say('saved', '已有问题');
   vi.mocked(window.desktop!.setInterviewInput).mockRejectedValueOnce(
@@ -420,6 +498,41 @@ it('切换失败保留原模式、草稿和记录，原生未确认不能乐观�
   });
   expect(await useInterview.getState().setInputMode('remote')).toBe(false);
   expect(useInterview.getState().inputMode).toBe('transcription');
+});
+it('切换失败后按原问题的音频截止点发送，不拼入下一问或手动草稿', async () => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  const ack = Promise.withResolvers<SpeechStatus>();
+  vi.mocked(window.desktop!.setInterviewInput).mockReturnValueOnce(ack.promise);
+  say('first', '第一题');
+  await progress(800);
+  const switching = useInterview.getState().setInputMode('remote');
+  useInterview.getState().setInputDraft('手动准备的问题');
+  await progress(900);
+  ack.reject(Error('synthetic system unavailable'));
+  expect(await switching).toBe(false);
+  await progress(999);
+  await progress(1000, 'microphone', true);
+  expect(ask).not.toHaveBeenCalled();
+  await progress(1000);
+  expect(ask).toHaveBeenCalledExactlyOnceWith('第一题', ['first'], []);
+  say('next', '第二题', { startMs: 1100, endMs: 2000, silenceStartMs: 1500 });
+  await progress(2500);
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(ask).toHaveBeenLastCalledWith('第二题', ['next'], []);
+  expect(useInterview.getState().inputDraft).toBe('手动准备的问题');
+});
+it.each(['speech-start', 'segment'] as const)('切换期间原音源收到 %s 后回滚不会恢复旧截止点', async type => {
+  const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();
+  const ack = Promise.withResolvers<SpeechStatus>();
+  vi.mocked(window.desktop!.setInterviewInput).mockReturnValueOnce(ack.promise);
+  say('waiting', '未讲完的问题');
+  const switching = useInterview.getState().setInputMode('remote');
+  if (type === 'speech-start') emit({ type, source: 'microphone' });
+  else say('interim', '继续讲话', { final: false });
+  ack.reject(Error('synthetic system unavailable'));
+  expect(await switching).toBe(false);
+  await progress(3000);
+  expect(ask).not.toHaveBeenCalled();
 });
 it('切换方式期间屏蔽旧问题的自动发送；暂停后迟到结果不更改已暂停的设置', async () => {
   const ask = vi.spyOn(useInterview.getState(), 'ask').mockResolvedValue();

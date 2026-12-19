@@ -1,5 +1,18 @@
 @import 'tailwindcss';
 @import './lib/scrollbarGutters.css';
+/* The macOS Chinese sans-serif fallback keeps proportional digits even with
+   tabular-nums. Keep the existing UI face for every character except 0–9. */
+@font-face {
+  font-family: 'VoxCue Digits';
+  src: local('Helvetica Neue'), local('Arial');
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: 'VoxCue Digits';
+  src: local('HelveticaNeue-Medium'), local('Arial-BoldMT');
+  font-weight: 500 600;
+  unicode-range: U+0030-0039;
+}
 .cloud-account-panel {
   --account-panel-gap: 12px;
   display: grid;
@@ -54,7 +67,9 @@
 }
 @custom-variant dark (&:is(.dark *));
 :root {
-  font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --ui-fonts: 'Segoe UI Variable', 'Segoe UI';
+  --numeric-font: var(--ui-fonts), 'VoxCue Digits', 'Microsoft YaHei', sans-serif;
+  font-family: var(--ui-fonts), 'Microsoft YaHei', sans-serif;
   color: #25292b;
   background: transparent;
   font-synthesis: none;
@@ -73,6 +88,8 @@
   /* Exits leave sooner than entries. Larger morphs settle on a decelerating curve. */
   --panel-motion-exit-duration: 180ms;
   --panel-motion-emphasized-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --panel-motion-player-duration: 300ms;
+  --panel-motion-player-easing: cubic-bezier(0.36, 0, 0.24, 1);
   /* Outgoing content clears within this share of a motion; incoming content waits this share. */
   --fade-out-share: 0.4;
   --fade-in-delay-share: 0.15;
@@ -82,6 +99,7 @@
   --button-morph-fade-in-delay: calc(var(--button-morph-duration) * var(--fade-in-delay-share));
   --button-morph-fade-in: calc(var(--button-morph-duration) - var(--button-morph-fade-in-delay));
   --button-morph-shift: 3px;
+  --button-feedback: var(--panel-motion-exit-duration) var(--panel-motion-easing);
   font-size: var(--type-body);
   font-weight: 400;
   line-height: var(--line-body);
@@ -314,13 +332,33 @@ textarea {
 button:disabled {
   opacity: 0.42;
 }
-button {
+/* Size changing readings against their largest value without adding readable text.
+   One row, including across 9 → 10 and 99 → 100. */
+[data-number-width] {
+  display: inline-block;
+  white-space: nowrap;
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
+}
+[data-number-width]::before,
+.confirm-delete-confirm [data-width-label]::before {
+  content: attr(data-number-width);
+  display: block;
+  height: 0;
+  visibility: hidden;
+  overflow: hidden;
+}
+.confirm-delete-confirm [data-width-label]::before {
+  content: attr(data-width-label);
+}
+button,
+:where(.ui-button, [role='button']) {
   transition:
-    background 0.18s,
-    color 0.18s,
-    opacity 0.18s,
-    border-color 0.18s,
-    box-shadow 0.18s;
+    background-color var(--button-feedback),
+    color var(--button-feedback),
+    opacity var(--button-feedback),
+    border-color var(--button-feedback),
+    box-shadow var(--button-feedback);
 }
 button svg {
   flex-shrink: 0;
@@ -365,10 +403,10 @@ p {
   display: grid;
   place-items: center;
 }
-.window-controls button:hover {
+.window-controls button:is(:hover, :focus-visible) {
   background: var(--hover);
 }
-.window-controls button:last-child:hover {
+.window-controls button:last-child:is(:hover, :focus-visible) {
   background: var(--danger-fill);
   color: var(--on-fill);
 }
@@ -505,11 +543,11 @@ p {
 .settings-sidebar nav button {
   --nav-appearance-transition:
     font-weight var(--panel-motion-duration) var(--panel-motion-easing),
-    color var(--panel-motion-duration) var(--panel-motion-easing),
-    background-color var(--panel-motion-duration) var(--panel-motion-easing),
-    opacity 0.18s,
-    border-color 0.18s,
-    box-shadow 0.18s;
+    color var(--button-feedback),
+    background-color var(--button-feedback),
+    opacity var(--button-feedback),
+    border-color var(--button-feedback),
+    box-shadow var(--button-feedback);
   transition: var(--nav-appearance-transition);
 }
 .selection-label {
@@ -571,8 +609,7 @@ p {
   background: var(--selected);
   font-weight: 600;
 }
-.nav-item:hover,
-.nav-item.active:hover {
+.nav-item:is(:hover, :focus-visible) {
   background: var(--hover);
 }
 .nav-item kbd,
@@ -682,7 +719,8 @@ p {
 .conversation-row.active {
   background: var(--selected);
 }
-.conversation-row:hover {
+.conversation-row:hover,
+.conversation-row:has(> .conversation:focus-visible) {
   background: var(--hover);
 }
 .conversation-row .conversation {
@@ -778,20 +816,11 @@ p {
   transition: padding-inline-start var(--sidebar-motion);
 }
 .sidebar-update.ui-button {
-  color: var(--accent);
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
-  padding: 0;
-}
-.sidebar-update.download-button {
-  border-color: transparent;
-  background: transparent;
-}
-.sidebar-update.ui-button {
-  position: relative;
+  color: var(--accent);
+  padding: 0 12px;
   border-radius: 999px;
   corner-shape: round;
   overflow: hidden;
@@ -802,35 +831,20 @@ p {
     background-color var(--button-morph-duration) var(--button-morph-easing),
     color var(--button-morph-duration) var(--button-morph-easing);
 }
-.sidebar-update-expandable.ui-button,
-.sidebar-update.download-button.ui-button {
-  padding-inline: 12px;
+.sidebar-update.download-button {
+  border-color: transparent;
+  background: transparent;
 }
 .sidebar:not(.collapsed)
-  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible):not(:disabled),
+  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible),
 .sidebar:not(.collapsed) .sidebar-update.download-button.is-cancellable:is(:hover, :focus-visible) {
   width: max-content;
 }
-.sidebar-update-idle {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  margin-left: -8.5px;
-  margin-top: -8.5px;
-}
-:root
-  .sidebar
-  .sidebar-update.ui-button
-  :is(
-    .sidebar-update-idle,
-    .sidebar-update-expanded,
-    .download-button-progress,
-    .download-button-cancel
-  ) {
+:root .sidebar .sidebar-update.ui-button :is(.sidebar-update-idle, .sidebar-update-expanded) {
+  grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
   width: max-content;
   justify-self: center;
   gap: 7px;
@@ -840,14 +854,14 @@ p {
     transform var(--button-morph-duration) var(--button-morph-easing),
     visibility 0s linear var(--button-morph-duration);
 }
-:root .sidebar .sidebar-update.ui-button :is(.sidebar-update-idle, .download-button-progress) {
+:root .sidebar .sidebar-update.ui-button .sidebar-update-idle {
   opacity: 1;
   transform: translateY(0);
   visibility: visible;
   transition-duration: var(--button-morph-fade-in), var(--button-morph-duration), 0s;
   transition-delay: var(--button-morph-fade-in-delay), 0s, 0s;
 }
-:root .sidebar .sidebar-update.ui-button :is(.sidebar-update-expanded, .download-button-cancel) {
+:root .sidebar .sidebar-update.ui-button .sidebar-update-expanded {
   opacity: 0;
   transform: translateY(var(--button-morph-shift));
   visibility: hidden;
@@ -855,12 +869,12 @@ p {
 }
 :root
   .sidebar:not(.collapsed)
-  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible):not(:disabled)
+  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible)
   .sidebar-update-idle,
 :root
   .sidebar
   .sidebar-update.download-button.is-cancellable:is(:hover, :focus-visible)
-  .download-button-progress {
+  .sidebar-update-idle {
   opacity: 0;
   transform: translateY(calc(-1 * var(--button-morph-shift)));
   visibility: hidden;
@@ -869,19 +883,19 @@ p {
 }
 :root
   .sidebar:not(.collapsed)
-  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible):not(:disabled)
+  .sidebar-update-expandable.ui-button:is(:hover, :focus-visible)
   .sidebar-update-expanded,
 :root
   .sidebar
   .sidebar-update.download-button.is-cancellable:is(:hover, :focus-visible)
-  .download-button-cancel {
+  .sidebar-update-expanded {
   opacity: 1;
   transform: translateY(0);
   visibility: visible;
   transition-duration: var(--button-morph-fade-in), var(--button-morph-duration), 0s;
   transition-delay: var(--button-morph-fade-in-delay), 0s, 0s;
 }
-.collapsed .sidebar-update .download-button-cancel-label {
+.collapsed .sidebar-update .sidebar-update-label {
   display: none;
 }
 .collapsed .sidebar-status-row {
@@ -890,23 +904,9 @@ p {
 .collapsed .local-note {
   margin-inline: 0;
 }
-.sidebar-update.download-button {
-  grid-template-columns: minmax(0, 1fr);
-}
-.sidebar-update :is(.download-button-progress, .download-button-cancel) {
-  min-width: 0;
-}
 @media (prefers-reduced-motion: reduce) {
   .sidebar-update.ui-button,
-  :root
-    .sidebar
-    .sidebar-update.ui-button
-    :is(
-      .sidebar-update-idle,
-      .sidebar-update-expanded,
-      .download-button-progress,
-      .download-button-cancel
-    ) {
+  :root .sidebar .sidebar-update.ui-button :is(.sidebar-update-idle, .sidebar-update-expanded) {
     transition: none;
   }
 }
@@ -1176,15 +1176,33 @@ p {
   align-items: center;
   gap: 8px;
 }
-.welcome {
+.chat-intro {
+  display: contents;
+}
+/* Keep the guide in the same scroll flow as the notices. The composer
+   and toolbar stay pinned even when the personal panel narrows the column. */
+.chat-intro:has(.welcome) {
   flex: 1;
-  min-height: 300px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-block: 52px calc(var(--chat-composer-height, 112px) + 17px);
+  padding-top: 20px;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+.chat-intro:has(.welcome) .chat-settings-notices {
+  position: static;
+  width: min(740px, calc(100% + 2 * var(--scrollbar-inline-inset, 0px) - 2 * var(--page-gutter)));
+}
+.welcome {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
   text-align: center;
-  padding: 12px 20px 30px;
+  padding: 12px max(0px, calc(20px - var(--scrollbar-inline-inset, 0px))) 30px;
 }
 .welcome h1 {
   font-size: var(--type-title);
@@ -1258,7 +1276,7 @@ p {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.preparation-guide-link:hover {
+.preparation-guide-link:is(:hover, :focus-visible) {
   color: var(--foreground);
 }
 .composer-area {
@@ -1354,6 +1372,7 @@ p {
   font-size: var(--type-secondary);
   line-height: var(--line-secondary);
   color: var(--muted);
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .transcript-item p {
@@ -1522,6 +1541,18 @@ p {
 .history-row:hover {
   background: var(--hover);
 }
+.history-date,
+.history-summary p,
+.history-filters > span,
+.record-panel-toggle > span,
+.record-session-heading p,
+.record-facts,
+.record-transcript-heading span,
+.record-answer-meta time,
+.record-answer-link {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
+}
 .history-date {
   width: 120px;
   flex-shrink: 0;
@@ -1605,6 +1636,9 @@ p {
   margin-bottom: 18px;
   line-height: var(--line-secondary);
 }
+.logout-error .inline-error {
+  margin-block: 25px 0;
+}
 .knowledge-inline-error {
   border-radius: var(--radius-card);
   display: flex;
@@ -1635,7 +1669,7 @@ p {
   padding: 22px 20px 15px;
   min-height: 180px;
 }
-.knowledge-card:hover {
+.knowledge-card:is(:hover, :focus-visible) {
   background: var(--hover);
   border-color: var(--border-hover);
   box-shadow: var(--shadow-raised);
@@ -1662,6 +1696,13 @@ p {
   line-height: var(--line-secondary);
   color: var(--muted);
   margin-top: 8px;
+}
+.knowledge-card > p,
+.knowledge-card .card-footer,
+.dialog-section-title span,
+.document-status-prefix {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .card-footer {
   display: flex;
@@ -2414,6 +2455,8 @@ p {
   white-space: nowrap;
 }
 .interview-answer-status.is-retrying {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
   color: var(--accent);
   border-color: var(--border-hover);
   background: var(--selected);
@@ -2528,65 +2571,41 @@ p {
   gap: 8px;
 }
 .floating-screenshot-button.ui-button {
-  --screenshot-label-width: 2em;
-  width: calc(48px + var(--screenshot-label-width) + var(--screenshot-shortcut-width));
   height: var(--icon-button-size);
   min-height: var(--icon-button-size);
-  padding: 0;
-  gap: 0;
+  padding: 0 9px;
+  gap: 6px;
   overflow: hidden;
   flex-shrink: 0;
-  transition: width var(--button-morph-duration) var(--button-morph-easing);
   border-radius: 999px;
   corner-shape: round;
 }
-:root:lang(en) .floating-screenshot-button {
-  --screenshot-label-width: 5.5em;
+.floating-screenshot-button.ui-button:is(:enabled, [aria-busy='true']) {
+  color: var(--foreground);
+  opacity: 1;
 }
-.floating-screenshot-button.ui-button[data-expanded='true'] {
-  width: calc(72px + var(--screenshot-label-width));
-}
-.floating-screenshot-text {
-  flex-shrink: 0;
-  margin-left: 6px;
-  white-space: nowrap;
+.floating-screenshot-status {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: clip;
 }
 .floating-screenshot-shortcut {
-  width: auto;
-  flex-shrink: 0;
-  margin-left: 6px;
   font: inherit;
-  font-size: var(--type-secondary);
-  line-height: var(--line-control);
-  white-space: nowrap;
   opacity: 0.72;
 }
-.floating-screenshot-button.ui-button:not(:disabled) {
-  color: var(--foreground);
-}
-.floating-screenshot-button > svg {
-  flex-shrink: 0;
-}
 .floating-screenshot-count {
-  width: 0;
-  opacity: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  min-width: 24px;
+  text-align: center;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
-  transition:
-    width var(--button-morph-duration) var(--button-morph-easing),
-    margin var(--button-morph-duration) var(--button-morph-easing),
-    opacity var(--button-morph-duration) var(--button-morph-easing);
 }
 .floating-screenshot-button[data-shortcut-platform='macos'] .floating-screenshot-shortcut,
 .shortcut-settings[data-shortcut-platform='macos'] kbd,
 .floating-shortcut-help[data-shortcut-platform='macos'] kbd {
   font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-}
-.floating-screenshot-button[data-expanded='true'] .floating-screenshot-count {
-  width: 20px;
-  margin-left: 6px;
-  opacity: 1;
 }
 .floating-screenshot-previews {
   display: flex;
@@ -2620,12 +2639,6 @@ p {
   border-radius: 50%;
   corner-shape: round;
   background: var(--surface);
-}
-@media (prefers-reduced-motion: reduce) {
-  .floating-screenshot-button.ui-button,
-  .floating-screenshot-count {
-    transition: none;
-  }
 }
 .floating-screenshot-label {
   display: flex;
@@ -2739,6 +2752,7 @@ p {
   box-shadow: var(--shadow-raised);
   font-size: var(--type-secondary);
   line-height: var(--line-control);
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -2784,6 +2798,9 @@ p {
 .record-image-question > p {
   margin: 16px 0 6px;
   font-size: var(--type-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .floating-composer-toolbar .ui-button {
   font-size: var(--type-secondary);
@@ -2882,10 +2899,15 @@ p {
   flex-wrap: wrap;
   align-content: flex-start;
   gap: var(--attachment-gap);
+  max-height: min(224px, 24vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  margin-inline-end: calc(-1 * var(--scrollbar-inline-end, 0px));
 }
-.chat-attachments[data-collection-resizing] {
-  overflow: clip;
-  overflow-clip-margin: var(--attachment-gap);
+.chat-attachments[data-collection-resizing][data-collection-fits] {
+  overflow: hidden;
 }
 .chat-attachment {
   --confirm-idle-width: var(--icon-button-size);
@@ -2907,10 +2929,17 @@ p {
   max-width: 240px;
 }
 .chat-attachment small {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
   display: block;
   color: var(--muted);
   font-size: var(--type-secondary);
   line-height: var(--line-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-attachment > .button-icon {
+  flex-shrink: 0;
 }
 .composer-tools {
   flex-wrap: wrap;
@@ -3275,6 +3304,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
 .account-quota-remaining {
   margin-left: auto;
   white-space: nowrap;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .account-quota-progress {
@@ -3311,11 +3341,14 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
   margin: 0;
   color: var(--foreground);
   overflow-wrap: anywhere;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .account-quota .account-quota-reset {
   margin: 0;
   font: inherit;
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
   color: inherit;
 }
 .quota-skeleton-line {
@@ -3793,7 +3826,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
   font-size: var(--type-body);
   font-weight: 400;
 }
-.settings-sidebar nav button:hover,
+.settings-sidebar nav button:is(:hover, :focus-visible),
 .settings-sidebar nav button[aria-current='page'] {
   background: var(--hover);
 }
@@ -3916,9 +3949,8 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
   transform: translateX(16px);
 }
 .settings-switch:focus-visible,
-.frosted-slider-control input:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
+.frosted-slider-control:has(input:focus-visible) .frosted-slider-track {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 30%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .settings-switch,
@@ -4022,7 +4054,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
 .settings-choice > svg:last-child {
   margin-left: auto;
 }
-.settings-choice:hover:not(:disabled),
+.settings-choice:is(:hover, :focus-visible):not(:disabled),
 .settings-choice[data-state='open']:not(:disabled) {
   background: var(--hover);
 }
@@ -4493,6 +4525,8 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
   font-size: var(--type-body);
 }
 .remote-pairing-expiry {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
   margin: 8px 0 0;
   color: var(--muted);
   font-size: var(--type-secondary);
@@ -4561,6 +4595,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
   text-align: center;
   font-size: var(--type-display);
   letter-spacing: 0.2em;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   margin-block: 20px;
 }
@@ -4759,6 +4794,7 @@ article.account-quota > .interview-reveal :is(.account-quota-state, p) {
 .response-duration {
   color: var(--muted);
   font-size: inherit;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   padding-bottom: 0;
   margin-bottom: 8px;
@@ -4793,7 +4829,6 @@ details[open] > summary > .disclosure-chevron {
   padding-top: 0;
   padding-left: 0;
   padding-right: 0;
-  font: inherit;
   color: var(--muted);
 }
 .duration-chevron {
@@ -4998,6 +5033,37 @@ details[open] > summary > .disclosure-chevron {
 .floating-brand > :first-child {
   /* Balance the chevron's inset artwork against the wordmark's visible edge. */
   margin-inline-start: -4px;
+}
+/* In the folded canvas, trade the wordmark for confirmation text while
+   keeping the expand button and the drag handle accessible. */
+.is-collapsed .floating-brand {
+  width: max-content;
+  interpolate-size: allow-keywords;
+  overflow: clip;
+}
+.is-collapsed .floating-toolbar:has(.is-confirming) .floating-brand {
+  width: 32px;
+  padding-inline: 12px 0;
+}
+.is-collapsed .floating-toolbar:has(.is-confirming) .floating-brand > :not(.floating-collapse-chevron) {
+  opacity: 0;
+}
+.is-collapsed .floating-confirm-action.ui-button.is-confirming {
+  padding-inline: 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .is-collapsed .floating-brand {
+    transition:
+      width var(--button-morph-duration) var(--button-morph-easing),
+      background-color var(--button-feedback);
+  }
+  .is-collapsed .floating-brand > :not(.floating-collapse-chevron) {
+    transition: opacity var(--button-morph-fade-in) var(--button-morph-easing) var(--button-morph-fade-in-delay);
+  }
+  .is-collapsed .floating-toolbar:has(.is-confirming) .floating-brand > :not(.floating-collapse-chevron) {
+    transition-delay: 0s;
+    transition-duration: var(--button-morph-fade-out);
+  }
 }
 .floating-controls {
   gap: 5px;
@@ -5269,13 +5335,23 @@ details[open] > summary > .disclosure-chevron {
   display: inline-grid;
   place-items: center;
 }
-[aria-pressed='true'] .toggle-dot::after {
+.toggle-dot::after {
   content: '';
+  opacity: 0;
+  transition: opacity var(--button-feedback);
   width: 6px;
   height: 6px;
   background: currentColor;
   border-radius: 50%;
   corner-shape: round;
+}
+[aria-pressed='true'] .toggle-dot::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .toggle-dot::after {
+    transition: none;
+  }
 }
 .floating-resize {
   position: absolute;
@@ -5364,9 +5440,14 @@ details[open] > summary > .disclosure-chevron {
   font-size: var(--type-secondary);
   line-height: var(--line-secondary);
 }
+.interview-api-balance,
+.account-usage-values,
+.floating-usage-notice {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
+}
 .account-usage-values {
   min-width: 0;
-  font-variant-numeric: tabular-nums;
 }
 .account-usage-values,
 .floating-usage-notice {
@@ -5569,6 +5650,8 @@ details[open] > summary > .disclosure-chevron {
 .history-detail {
   --record-content-top-gap: 32px;
   min-height: 0;
+  /* The closed answer rail extends past the right edge. Only the reading panes scroll. */
+  overflow: clip;
 }
 .record-detail-toolbar {
   position: relative;
@@ -5614,7 +5697,9 @@ details[open] > summary > .disclosure-chevron {
   display: flex;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  /* A persistent warning separates this pane from the toolbar. Keep it
+     non-scrollable even when the header overlap rule below does not apply. */
+  overflow: clip;
 }
 .record-transcript-scroll {
   flex: 1;
@@ -5623,7 +5708,8 @@ details[open] > summary > .disclosure-chevron {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.record-reading-column {
+.record-reading-column,
+.record-history-error {
   --record-reading-max: 780px;
   width: calc(100% + 2 * var(--scrollbar-inline-inset, 0px));
   max-width: var(--record-reading-max);
@@ -5646,9 +5732,14 @@ details[open] > summary > .disclosure-chevron {
 }
 .record-session-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 20px;
+  gap: 8px 20px;
+}
+.record-session-heading > div {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 .record-session-heading h1 {
   font-size: var(--type-section);
@@ -5662,8 +5753,9 @@ details[open] > summary > .disclosure-chevron {
   margin-top: 4px;
 }
 .record-session-heading .neutral-badge {
-  flex-shrink: 0;
-  margin-top: 5px;
+  max-width: 100%;
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
 }
 .record-facts {
   font-size: var(--type-body);
@@ -5721,6 +5813,7 @@ details[open] > summary > .disclosure-chevron {
 .record-transcript-row > time {
   color: var(--muted);
   font-size: var(--type-body);
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   text-align: right;
   padding-top: 2px;
@@ -5888,7 +5981,7 @@ details[open] > summary > .disclosure-chevron {
   padding: 0 var(--page-gutter) 12px;
 }
 .record-history-error {
-  margin: 0 0 12px;
+  padding-block: 0 12px;
 }
 .startup-screen {
   display: flex;
@@ -5954,6 +6047,9 @@ details[open] > summary > .disclosure-chevron {
   }
   .record-reading-column {
     padding: 26px 24px 56px;
+  }
+  .record-history-error {
+    padding-inline: 24px;
   }
   .record-detail-toolbar {
     padding: 0 20px;
@@ -6051,7 +6147,7 @@ details[open] > summary > .disclosure-chevron {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.choice-trigger:hover:not(:disabled),
+.choice-trigger:is(:hover, :focus-visible):not(:disabled),
 .choice-trigger[data-state='open']:not(:disabled) {
   background: var(--hover);
 }
@@ -6143,12 +6239,13 @@ details[open] > summary > .disclosure-chevron {
   margin-left: auto;
   color: var(--muted);
 }
-.nav-item:hover:not(.active) {
-  background: var(--hover);
-}
 .nav-item.active,
 .conversation-row.active {
   background: var(--hover);
+}
+:is(.nav-item.active, .settings-sidebar nav button[aria-current='page']):focus-visible,
+.conversation-row.active:has(> .conversation:focus-visible) {
+  background: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
 .status-retry {
   display: inline-flex;
@@ -6388,13 +6485,6 @@ details[open] > summary > .disclosure-chevron {
   gap: 8px;
   margin-bottom: 10px;
 }
-.floating-answer-copy-feedback {
-  display: block;
-  color: var(--muted);
-  font-size: var(--type-secondary);
-  line-height: var(--line-secondary);
-  margin-top: 6px;
-}
 @media (max-width: 1150px) {
   .preparation-layout {
     --personal-panel-width: min(380px, calc(100% - 24px));
@@ -6415,14 +6505,17 @@ details[open] > summary > .disclosure-chevron {
 }
 @media (max-width: 1100px) {
   .record-detail-body {
-    --panel-resize-reserve: 24px;
     --record-answer-default-width: 420px;
+  }
+  /* Keep recordings in split view so the answer pane cannot cover playback controls. */
+  .record-detail-body:not(:has(.record-player)) {
+    --panel-resize-reserve: 24px;
     position: relative;
   }
-  .record-detail-body.with-answers .record-title-status {
+  .record-detail-body.with-answers:not(:has(.record-player)) .record-title-status {
     max-width: max(0px, calc(100% - var(--record-answer-width) - 12px));
   }
-  .record-answer-panel {
+  :where(.record-detail-body:not(:has(.record-player))) > .record-answer-panel {
     position: absolute;
     inset: 0 0 0 auto;
     max-width: 100%;
@@ -6854,6 +6947,7 @@ details[open] > summary > .disclosure-chevron {
 .interview-display-label output {
   flex-shrink: 0;
   color: var(--muted);
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
   font-weight: 400;
 }
@@ -6893,7 +6987,10 @@ details[open] > summary > .disclosure-chevron {
   background: currentColor;
 }
 .profile-section {
-  padding: 20px 0;
+  /* Include the full summary hit area in the section's scrollable bounds. */
+  --profile-heading-inset: 6px;
+  margin-inline: calc(-1 * var(--profile-heading-inset));
+  padding: 20px var(--profile-heading-inset);
   border-bottom: 1px solid var(--border);
 }
 .profile-section:last-child {
@@ -6903,6 +7000,12 @@ details[open] > summary > .disclosure-chevron {
   font-size: var(--type-body);
   font-weight: 600;
   margin: 0 0 12px;
+}
+.personal-panel > header small,
+.profile-section-heading > span,
+.proposal-skills .proposal-excerpt {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .profile-section-heading {
   display: flex;
@@ -6949,12 +7052,28 @@ details[open] > summary > .disclosure-chevron {
   margin-bottom: 12px;
 }
 .profile-section-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px;
   align-items: center;
   margin-top: 8px;
-  justify-content: flex-end;
+}
+.profile-section-actions > .action-icon-button {
+  grid-column: 2;
+}
+.profile-section-actions .confirm-delete-control {
+  display: contents;
+}
+.profile-section-actions .confirm-delete-control > .interview-reveal {
+  grid-column: 1;
+  grid-row: 1;
+}
+.confirm-delete-message {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: var(--type-secondary);
+  line-height: var(--line-secondary);
 }
 .profile-editor-input {
   width: 100%;
@@ -6968,6 +7087,16 @@ details[open] > summary > .disclosure-chevron {
 }
 .profile-disclosure > summary {
   min-height: var(--control-height);
+}
+:is(.profile-disclosure, .profile-entry) > summary {
+  /* Keep text and chevrons aligned with the content while extending the hover fill. */
+  margin-inline: calc(-1 * var(--profile-heading-inset));
+  padding-inline: var(--profile-heading-inset);
+  border-radius: var(--radius-control);
+  transition: background-color var(--button-feedback);
+}
+:is(.profile-disclosure, .profile-entry) > summary:is(:hover, :focus-visible) {
+  background: var(--hover);
 }
 .profile-disclosure,
 .profile-entry {
@@ -6989,6 +7118,7 @@ details[open] > summary > .disclosure-chevron {
   opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
+  :is(.profile-disclosure, .profile-entry) > summary,
   .profile-disclosure::details-content,
   .profile-entry::details-content {
     transition: none;
@@ -7011,6 +7141,9 @@ details[open] > summary > .disclosure-chevron {
 }
 .profile-knowledge-controls :is(.profile-knowledge-help, .danger-text) {
   margin: 12px 0 0;
+}
+.profile-knowledge-controls [role='alert'] {
+  scroll-margin-block: 12px;
 }
 .profile-knowledge-help {
   display: flex;
@@ -7633,7 +7766,7 @@ small {
 .confirm-delete.is-inline.is-confirming .confirm-delete-confirm {
   transform: translateY(-50%);
 }
-.confirm-delete.is-inline:hover:not(:disabled) .confirm-delete-inline-label > span > span {
+.confirm-delete.is-inline:is(:hover, :focus-visible):not(:disabled) .confirm-delete-inline-label > span > span {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -7686,6 +7819,25 @@ small {
   transform: translate(-50%, -50%);
   transition-duration: var(--button-morph-fade-in), var(--button-morph-duration);
   transition-delay: var(--button-morph-fade-in-delay), 0s;
+}
+/* Reserve idle, confirmation and pending labels before the outer transition measures the button. */
+.confirm-delete.ui-button[data-fixed-width] {
+  display: inline-grid;
+  grid-template-columns: max-content;
+}
+.confirm-delete[data-fixed-width] > .confirm-delete-idle {
+  grid-area: 1 / 1;
+  padding-inline: 20px;
+}
+.confirm-delete[data-fixed-width] > .confirm-delete-confirm {
+  grid-area: 1 / 1;
+  position: static;
+  margin: 0;
+  padding-inline: 12px;
+  transform: translateY(var(--button-morph-shift));
+}
+.confirm-delete[data-fixed-width].is-confirming > .confirm-delete-confirm {
+  transform: translateY(0);
 }
 .floating-confirm-action.is-confirming .button-morph-expanded {
   opacity: 1;
@@ -7751,13 +7903,45 @@ small {
     transform: rotate(360deg);
   }
 }
+:where([data-action-motion]) {
+  position: relative;
+  overflow: clip;
+}
 .action-transition {
+  position: relative;
   display: inline-flex;
   flex-shrink: 0;
 }
-.action-transition > * {
+.action-transition > button {
   white-space: nowrap;
   overflow: hidden;
+}
+.action-caption,
+.action-exit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.action-caption {
+  flex: none;
+  gap: inherit;
+}
+.action-exit {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  white-space: nowrap;
+}
+.action-exit:empty {
+  display: none;
+}
+.action-transition > .action-exit {
+  clip-path: inset(0 round 999px);
+  font-size: var(--type-body);
+  line-height: var(--line-control);
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .download-button {
   display: inline-grid;
@@ -7766,11 +7950,7 @@ small {
   color: var(--accent);
 }
 .download-button.is-icon-only {
-  width: var(--icon-button-size);
-  height: var(--icon-button-size);
   min-width: var(--icon-button-size);
-  min-height: var(--icon-button-size);
-  padding: 0;
 }
 .download-button-progress,
 .download-button-cancel {
@@ -7781,6 +7961,7 @@ small {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .download-button-cancel {
@@ -7827,7 +8008,7 @@ small {
   opacity: 1;
   transform: translateY(0);
   transition-duration: var(--button-morph-fade-in), var(--button-morph-duration), 0s;
-  transition-delay: var(--button-morph-fade-in-delay), 0s, var(--button-morph-duration);
+  transition-delay: var(--button-morph-fade-in-delay), 0s, 0s;
 }
 .download-button:not(.is-icon-only) .download-button-cancel {
   opacity: 0;
@@ -7916,6 +8097,20 @@ small {
 .component-group + .component-group {
   border-top: 1px solid var(--border);
 }
+.component-failure {
+  display: grid;
+  gap: 18px;
+  padding-block-end: 18px;
+}
+.component-failure > .inline-error {
+  margin: 0;
+}
+.component-failure > button {
+  justify-self: start;
+}
+.components-panel > .interview-reveal:first-child .component-failure {
+  padding-block-start: 18px;
+}
 .component-group > h3 {
   margin: 0;
   padding-block: 18px 12px;
@@ -7933,6 +8128,11 @@ small {
   min-width: 0;
   flex: 1;
   overflow-wrap: anywhere;
+}
+.component-copy > [role='status'],
+.settings-about-updates .settings-hint > [role='status'] {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .component-copy .component-model-name {
   font-size: var(--type-body);
@@ -8367,6 +8567,7 @@ svg[data-ui-icon] {
 }
 .proposal-heading > span {
   flex-shrink: 0;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .proposal-rows {
@@ -8459,11 +8660,11 @@ svg[data-ui-icon] {
   border-radius: 999px;
   corner-shape: round;
 }
-.proposal-view > span {
+.proposal-view .proposal-chevron {
   display: inline-flex;
   transition: transform var(--panel-motion-duration) var(--panel-motion-easing);
 }
-.proposal-view > span.is-expanded {
+.proposal-view .proposal-chevron.is-expanded {
   transform: rotate(180deg);
 }
 .proposal-skill-rows {
@@ -8489,7 +8690,7 @@ svg[data-ui-icon] {
 }
 @media (prefers-reduced-motion: reduce) {
   .collapse-content,
-  .proposal-view > span {
+  .proposal-view .proposal-chevron {
     transition: none;
   }
 }
@@ -8590,7 +8791,7 @@ svg[data-ui-icon] {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .proposal-view > span {
+  .proposal-view .proposal-chevron {
     transition: none;
   }
 }
@@ -8668,7 +8869,7 @@ svg[data-ui-icon] {
   }
 }
 @media (max-width: 1100px) {
-  .record-answer-panel {
+  :where(.record-detail-body:not(:has(.record-player))) > .record-answer-panel {
     inset: 12px 12px;
     margin: 0 0 0 auto;
     max-width: calc(100% - 24px);
@@ -8855,6 +9056,9 @@ svg[data-ui-icon] {
 }
 .sync-popover-actions > .ui-button {
   min-width: max-content;
+}
+.sync-popover-actions .confirm-delete[data-fixed-width] {
+  flex: 1;
 }
 .sync-popover-actions[data-conflict] {
   display: grid;
@@ -9148,6 +9352,10 @@ svg[data-ui-icon] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
+.ai-services-panel > .settings-entry:has(> .interview-input-segmented) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
 .ai-services-panel .settings-entry > .interview-input-segmented {
   min-width: min(100%, var(--settings-control-width));
 }
@@ -9237,7 +9445,7 @@ svg[data-ui-icon] {
   color: var(--accent);
   font: inherit;
 }
-.api-text-action:hover:not(:disabled) {
+.api-text-action:is(:hover, :focus-visible):not(:disabled) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -9295,6 +9503,7 @@ svg[data-ui-icon] {
   font-weight: 600;
   line-height: var(--line-title);
   overflow-wrap: anywhere;
+  font-family: var(--numeric-font);
   font-variant-numeric: tabular-nums;
 }
 .api-balance-value {
@@ -9397,15 +9606,23 @@ svg[data-ui-icon] {
 }
 .cloud-sync-actions {
   display: flex;
+  margin-inline-start: auto;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
-/* A closed status line takes no grid gap; an open one sits 8px under the heading. */
 .cloud-sync-messages {
   min-width: 0;
-  margin-top: -12px;
   overflow-wrap: anywhere;
+}
+.cloud-sync-messages .interview-reveal[data-open='false'] {
+  --panel-motion-easing: cubic-bezier(0.42, 0, 0.58, 1);
+  --fade-out-share: 0.67;
+}
+/* Let a single fading line use the gap above the bar without cutting through glyphs. */
+.cloud-sync-messages .interview-reveal-clip:has([role='status']:only-child) {
+  overflow: clip;
+  overflow-clip-margin: 12px;
 }
 .cloud-sync-messages p {
   margin: 0;
@@ -9477,6 +9694,9 @@ svg[data-ui-icon] {
 .sync-version-group .migration-group-items {
   padding-inline: 6px;
 }
+.sync-version-group .migration-group-items > .interview-reveal {
+  padding-inline-start: 0;
+}
 .sync-version-group .settings-hint {
   margin: 4px 0;
 }
@@ -9529,7 +9749,12 @@ svg[data-ui-icon] {
   gap: 8px;
   flex-wrap: wrap;
 }
-.ai-service-actions > button {
+/* Reserve the row while reading configuration without flashing the wrong action. */
+[data-actions-pending] :is(.ai-service-actions, .api-key-value) {
+  visibility: hidden;
+}
+.ai-service-actions > button,
+.ai-service-actions > .action-transition > button {
   min-width: 76px;
 }
 .ai-service-actions > .settings-hint {
@@ -9545,8 +9770,18 @@ svg.ui-loader {
 }
 .cloud-storage-summary {
   display: grid;
-  gap: 12px;
   padding: 20px 0;
+}
+.cloud-storage-bar,
+.cloud-storage-details {
+  margin-top: 12px;
+}
+.cloud-storage-heading,
+.cloud-storage-details,
+.sync-problem-entry .settings-hint,
+.settings-notice-body > div > p {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
 }
 .cloud-storage-heading,
 .cloud-storage-details {

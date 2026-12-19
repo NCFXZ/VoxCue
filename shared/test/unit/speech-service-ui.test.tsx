@@ -233,6 +233,37 @@ it('does not replace a newer speech server choice when an older removal finishes
   }
 });
 
+it('refuses a destructive speech removal until a fallback can be saved and restores a rejected choice', async () => {
+  const original = useInterviewSettings.getState();
+  const configuration = { ...original.configuration, options: { sources: ['system' as const], speechModel: 'server' as const,
+    speechServer: '11111111-1111-4111-8111-111111111111' } };
+  const setItem = vi.fn().mockImplementationOnce(() => { throw Error('Synthetic storage full'); });
+  vi.stubGlobal('localStorage', { setItem });
+  try {
+    useInterviewSettings.setState({ configuration, error: null });
+    renderToStaticMarkup(<SpeechServicePanel />);
+    const remove = vi.fn(async () => { throw Error('Synthetic server busy'); });
+    const pending = serverPanels.at(-1)!;
+    expect(await pending.removeActive!(remove)).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(useInterviewSettings.getState().configuration).toBe(configuration);
+    expect(useInterviewSettings.getState().error).toContain('面试设置保存失败');
+    await expect(pending.removeActive!(remove)).rejects.toThrow('Synthetic server busy');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(JSON.parse(setItem.mock.calls[1][1]).speechModel).toBe('paraformer');
+    expect(JSON.parse(setItem.mock.calls[2][1]).speechServer).toBe(configuration.options.speechServer);
+    expect(useInterviewSettings.getState().configuration).toBe(configuration);
+    const operation = Promise.withResolvers<void>();
+    const result = pending.removeActive!(() => operation.promise);
+    const next = { ...configuration, options: { ...configuration.options, speechServer: '22222222-2222-4222-8222-222222222222' } };
+    useInterviewSettings.getState().update(next);
+    operation.resolve();
+    expect(await result).toBe(true);
+    expect(useInterviewSettings.getState().configuration).toBe(next);
+    expect(JSON.parse(setItem.mock.lastCall![1]).speechServer).toBe(next.options.speechServer);
+  } finally { useInterviewSettings.setState(original); }
+});
+
 it('shows a failed speech selection save in the service panel while retaining the previous selection', async () => {
   const original = useInterviewSettings.getState();
   const setItem = vi.fn(() => { throw Error('Synthetic storage full'); });

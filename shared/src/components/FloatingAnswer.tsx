@@ -4,7 +4,9 @@ import type { Answer } from '../services/contracts';
 import type { ChatActivity as Activity } from '../../electron/contracts/chat';
 import { useGeneralSettings } from '../stores/generalSettings';
 import { t } from '../i18n';
-import { Check, Copy, Refresh, Screenshot } from './icons';
+import { interviewQuestionLabel } from '../../electron/contracts/uiLanguage';
+import { copyIcon, copyState } from './useCopyFeedback';
+import { Refresh, Screenshot } from './icons';
 import { InterviewAnswerFailure, InterviewAnswerStatus } from './InterviewAnswerStatus';
 import { InterviewImages } from './InterviewImages';
 import { MarkdownContent } from './MarkdownContent';
@@ -29,18 +31,19 @@ function interviewStatus(activity?: Activity) {
 }
 
 export const FloatingAnswer = memo(function FloatingAnswer({
-  answer: a, copied, copyError, pending, retryDisabled, latestFailure, onCopy, onRetry,
+  answer: a, copyResult, pending, retryDisabled, latestFailure, onCopy, onRetry,
 }: {
   answer: Answer;
-  copied: boolean;
-  copyError: boolean;
+  copyResult: { content: string; ok: boolean } | null;
   pending: boolean;
   retryDisabled: boolean;
   latestFailure: boolean;
   onCopy(answer: Answer): Promise<void>;
   onRetry(id: string): Promise<void>;
 }) {
-  useGeneralSettings((state) => state.language);
+  const language = useGeneralSettings((state) => state.language);
+  const copied = copyState(copyResult, a.content);
+  const Icon = copyIcon(copied);
   const showCaret = pending && a.status === 'streaming';
   const activity = a.provider === 'mock' ? undefined : a.activity;
   const summary = a.reasoningSummary?.trim() || (activity?.kind === 'reasoning' ? activity.detail?.trim() : undefined);
@@ -50,7 +53,7 @@ export const FloatingAnswer = memo(function FloatingAnswer({
   return (
     <article
       className="floating-answer-item"
-      aria-label={t(`回答：${a.question}`)}
+      aria-label={t('回答：{0}', [interviewQuestionLabel(a, language)])}
     >
       <div
         className={`floating-question${a.images?.length ? ' has-images' : ''}`}
@@ -75,12 +78,13 @@ export const FloatingAnswer = memo(function FloatingAnswer({
         </div>
         {a.content && (
           <Button
+            motionKey={copied ?? 'idle'}
             variant="ghost"
             size="icon"
             aria-label={t('复制面试回答')}
             onClick={() => void onCopy(a)}
           >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
+            <Icon size={14} />
           </Button>
         )}
       </div>
@@ -138,12 +142,9 @@ export const FloatingAnswer = memo(function FloatingAnswer({
           </Button>
         </div>
       )}
-      <span className="sr-only" role="status">{copied && !copyError ? t('已复制回答') : ''}</span>
-      <InterviewReveal>{copyError ? (
-        <small className="floating-answer-copy-feedback" role="status">
-          {t('复制失败，请选择文字后复制。')}
-        </small>
-      ) : null}</InterviewReveal>
+      <span className="sr-only" role="status">
+        {copied === false ? t('复制失败') : copied ? t('已复制回答') : ''}
+      </span>
     </article>
   );
 });

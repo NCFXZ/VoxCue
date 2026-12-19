@@ -84,7 +84,7 @@ export function SyncSettingsPanel() {
           ['knowledgebase', t('知识库')],
         ] as const
       ).map(([kind, label]) => (
-        <div className="settings-entry" key={kind}>
+        <div className="settings-entry" key={kind} data-settings-target={`sync-${kind}`}>
           <div>
             <strong>{t(label)}</strong>
           </div>

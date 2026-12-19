@@ -2,7 +2,7 @@ import { validLocalImportRevision } from '../../electron/contracts/cloudAccount'
 import { profileFields, profileValue } from '../../electron/contracts/profile';
 import { historyStorageKey, historyRepository, subscribeHistoryChanges } from './history';
 import { documentRevision, hasDocumentsDatabase, syncKnowledgeSnapshot } from './knowledge';
-import { hasSavedProfile, profileStorageKey, readStoredProfile } from './storedValues';
+import { hasSavedProfile, loadStoredProfile, profileStorageKey } from './storedValues';
 
 const markerKey = 'voxcue-local-import-marker-v1';
 const categories = ['profile', 'history', 'knowledgebase'] as const;
@@ -11,8 +11,7 @@ type Category = (typeof categories)[number];
 async function readCategory(category: Category): Promise<unknown[]> {
   if (category === 'history') return (await historyRepository.summaries()).map(({ id, revision }) => [id, revision]);
   if (category === 'profile') {
-    const raw = localStorage.getItem(profileStorageKey);
-    const info = raw ? readStoredProfile(raw) : undefined;
+    const info = loadStoredProfile();
     return info && hasSavedProfile(info)
       ? [info.role ?? '', ...profileFields.map((field) => profileValue(info, field))]
       : [];

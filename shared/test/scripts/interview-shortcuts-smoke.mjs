@@ -36,6 +36,7 @@ test.physicalKey=key=>({'Control+Shift+H':'Control+Alt+Shift+F8',
 const register=globalShortcut.register.bind(globalShortcut);
 const unregister=globalShortcut.unregister.bind(globalShortcut);
 globalShortcut.register=(key,callback)=>{
+  if (test.blockScreenshot && key === 'Control+Shift+S') return false;
   const physical=test.physicalKey(key);
   const success=register(physical,callback);
   if(success&&test.keys.includes(key))test.shortcuts.set(key,callback);
@@ -1365,6 +1366,10 @@ try {
     async () => (await window.desktop.interviewState()).configuration.inputMode === 'remote',
   );
   await activeSettings.getByRole('button', { name: '选择播放设备', exact: true }).waitFor();
+  const earlierMic = microphone.locator('.transcript-item').filter({ hasText: 'Synthetic microphone question' });
+  assert.equal(await earlierMic.locator('.transcript-meta strong').textContent(), '麦克风');
+  assert.ok(await earlierMic.evaluate(row => row.classList.contains('interviewer')),
+    'Switching to remote mode must not change an earlier shared microphone segment');
   assert.equal(
     await activeSettings.getByRole('button', { name: '选择播放设备', exact: true }).isDisabled(),
     false,
@@ -1446,10 +1451,13 @@ try {
   assert.deepEqual(await app.evaluate(() => globalThis.shortcutUi.uncaught), []);
   assert.deepEqual(errors, []);
   const beforeFailed = new Set(app.windows());
+  await app.evaluate(() => { globalThis.shortcutUi.blockScreenshot = true; });
   await main.evaluate((value) => window.desktop.openInterview(value), configuration);
   const failed = await waitNewInterview(beforeFailed, 'failed-load cleanup');
   failed.on('pageerror', error => errors.push(error.message));
   await failed.locator('.floating-toolbar').waitFor();
+  await failed.locator('.floating-screenshot-button:not([aria-keyshortcuts])').waitFor({ state: 'attached' });
+  assert.equal(await failed.locator('.floating-screenshot-button kbd').count(), 0);
   assert.equal(await failed.getByText('Synthetic retired owner event', { exact: true }).count(), 0);
   const failedClosed = failed.waitForEvent('close');
   await app.evaluate(({ BrowserWindow }) => {

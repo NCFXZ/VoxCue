@@ -17,7 +17,7 @@ import {
 } from './knowledge';
 import { assertLibrariesWritable, deactivateOriginal, holdOriginalReplacements } from './knowledgeIndex';
 import type { KnowledgeBase, LocalDocument } from './knowledgeTypes';
-import { profileStorageKey, readStoredProfile } from './storedValues';
+import { loadStoredProfile, profileStorageKey } from './storedValues';
 import type { ImportDocumentInfo } from '../../electron/contracts/accountData';
 
 type DeferredOriginal = { type: 'original'; key: string; document: ImportDocumentInfo; digest(): Promise<string>; read(): Promise<Blob> };
@@ -54,8 +54,7 @@ const invalid = () => Error('迁移资料无效。');
 const stale = () => Error('迁移期间本地资料已更改，请重试。');
 
 function currentProfile(): PersonalInfo {
-  const raw = localStorage.getItem(profileStorageKey);
-  return raw ? readStoredProfile(raw) : { name: '', background: '', jobDescription: '' };
+  return loadStoredProfile() ?? { name: '', background: '', jobDescription: '' };
 }
 
 function fieldValue(profile: PersonalInfo, field: Field) {

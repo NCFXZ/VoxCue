@@ -182,20 +182,20 @@ export function SpeechControls({
                           : undefined,
                     !microphone && transcription,
                   )}
-                  <InterviewReveal className="speech-device-feedback">{microphone && enabled && (error || (devicesLoaded && !microphoneAvailable)) && (
+                  <InterviewReveal className="speech-device-feedback">{microphone && enabled && !error && devicesLoaded && !microphoneAvailable && (
                     <small className="speech-device-error" role="alert">
-                      {t(
-                        error ||
-                          (transcription
-                            ? '请连接麦克风，或重新选择麦克风设备。'
-                            : '请连接麦克风，或选择“不使用麦克风”。'),
-                      )}
+                      {t(transcription
+                        ? '请连接麦克风，或重新选择麦克风设备。'
+                        : '请连接麦克风，或选择“不使用麦克风”。')}
                     </small>
                   )}</InterviewReveal>
                 </div>
               );
             })}
           </div>
+          <InterviewReveal className="speech-controls-error">{error && (
+            <small role="alert" className="danger-text">{t(error)}</small>
+          )}</InterviewReveal>
           <div className="settings-entry recording-preference">
             <div>
               <strong id="auto-record-label">{t('面试时自动录音')}</strong>
@@ -248,9 +248,6 @@ export function SpeechControls({
             <small role="alert" className="danger-text">{t('所选模型当前不可用，请重新选择模型。')}</small>
           )}</InterviewReveal>
         </SpeechModelSettings>
-        <InterviewReveal className="speech-controls-error">{error && (
-          <small role="alert" className="danger-text">{t(error)}</small>
-        )}</InterviewReveal>
       </section>
       <section className="speech-settings-section speech-access-settings" aria-label={t('权限与连接')}>
         <div className="speech-section-heading">

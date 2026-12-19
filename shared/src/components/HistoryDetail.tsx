@@ -1,5 +1,6 @@
 import { InterviewReveal } from './InterviewReveal';
 import { t, uiLocale } from '../i18n';
+import { interviewQuestionLabel } from '../../electron/contracts/uiLanguage';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { InterviewRecord } from '../services/history';
 import {
@@ -139,8 +140,9 @@ export function HistoryDetail({
   const language = useGeneralSettings(state => state.language);
   const [location, setLocation] = useState<{ panel: 'answers' | 'transcript' | 'playback'; id: string } | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState(record.recordingError ?? '');
+  const [exportError, setExportError] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const [savingTitle, setSavingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(record.title);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -320,9 +322,9 @@ export function HistoryDetail({
   }, [location, scrubScroll]);
   const locate = useCallback((id: string) => {
     if (position.current !== null) pauseFollowing();
-    if (matchMedia('(max-width: 1100px)').matches) setShowAnswers(false);
+    if (!clips.length && matchMedia('(max-width: 1100px)').matches) setShowAnswers(false);
     setLocation({ panel: 'transcript', id });
-  }, [pauseFollowing]);
+  }, [clips.length, pauseFollowing]);
   const openAnswer = (id: string) => {
     setShowAnswers(true);
     setLocation({ panel: 'answers', id });
@@ -331,6 +333,7 @@ export function HistoryDetail({
     if (!answersMounted) return null;
     return answers.map((answer) => {
       const ids = associations.byAnswer.get(answer.id) ?? [];
+      const question = interviewQuestionLabel(answer, language);
       return (
         <article
           className="record-answer"
@@ -339,14 +342,14 @@ export function HistoryDetail({
             if (node) answerRows.current.set(answer.id, node);
             else answerRows.current.delete(answer.id);
           }}
-          aria-label={t(`回答：${answer.question}`)}
+          aria-label={t('回答：{0}', [question])}
           tabIndex={-1}
         >
           <div className="record-answer-meta">
             <span>{ids.length ? t('转录提问') : t('手动提问')}</span>
             <time>{shortTime(answer.createdAt, language)}</time>
           </div>
-          <p className="record-answer-question">{answer.question}</p>
+          <p className="record-answer-question">{question}</p>
           <InterviewImages images={answer.images} lazyPreviews />
           {ids.length > 0 && (
             <button className="record-answer-link" onClick={() => locate(ids[0])}>
@@ -407,8 +410,8 @@ export function HistoryDetail({
           {clips.length > 0 && <RecordingExport clips={segments} recordId={record.id} title={record.title}
             origin={record.startedAt} onError={setExportError} />}
           <Button
+            motionKey={exporting}
             variant="outline"
-
             disabled={exporting}
             onClick={async () => {
               setExporting(true);
@@ -460,16 +463,25 @@ export function HistoryDetail({
           />
         </div>
       </header>
-      <InterviewReveal resizeKey={exportError ?? ''}>
-        {exportError ? (
+      <InterviewReveal resizeKey={record.recordingError ?? ''}>
+        {record.recordingError ? (
+          <p className="record-export-error danger-text" role="alert">
+            {t(record.recordingError)}
+          </p>
+        ) : null}
+      </InterviewReveal>
+      <InterviewReveal resizeKey={exportError}>
+        {exportError && exportError !== record.recordingError ? (
           <p className="record-export-error danger-text" role="alert">
             {t(exportError)}
           </p>
         ) : null}
       </InterviewReveal>
       <InterviewReveal resizeKey={history.error ?? ''}>
-        {history.error && history.error !== deleteError && !(renaming && renameError === history.error) ? (
-          <p role="alert" className="record-export-error danger-text">{t(history.error)}</p>
+        {history.error && !(renaming && renameError === history.error) ? (
+          <p role="alert" className={history.error === deleteError ? 'record-history-error danger-text' : 'record-export-error danger-text'}>
+            {t(history.error)}
+          </p>
         ) : null}
       </InterviewReveal>
       <div ref={detailLayout} className={`record-detail-body ${showAnswers ? 'with-answers' : ''}`}>
@@ -477,6 +489,7 @@ export function HistoryDetail({
         <div className="record-transcript-scroll" ref={transcriptScroll}
           onWheel={pauseFollowing} onTouchMove={pauseFollowing}
           onPointerDown={event => {
+            if (event.target instanceof Element && event.target.closest('dialog') !== event.currentTarget.closest('dialog')) return;
             if (event.button === 1 || event.clientX >= event.currentTarget.getBoundingClientRect().left + event.currentTarget.clientWidth)
               pauseFollowing();
           }}
@@ -485,11 +498,6 @@ export function HistoryDetail({
               (event.key === ' ' && !(event.target instanceof Element && event.target.closest('button')))) pauseFollowing();
           }}>
           <div className="record-reading-column">
-            <InterviewReveal resizeKey={deleteError ?? ''}>
-              {deleteError && deleteError === history.error ? (
-                <p role="alert" className="record-history-error danger-text">{t(deleteError)}</p>
-              ) : null}
-            </InterviewReveal>
             <div className="record-session-heading">
               <div>
                 <div className="record-heading-title">
@@ -555,7 +563,7 @@ export function HistoryDetail({
                   .filter((answer) => answer.images?.length)
                   .map((answer) => (
                     <div className="record-image-question" key={answer.id}>
-                      <p>{answer.question}</p>
+                      <p>{interviewQuestionLabel(answer, language)}</p>
                       <InterviewImages images={answer.images} lazyPreviews />
                     </div>
                   ))}
@@ -605,7 +613,7 @@ export function HistoryDetail({
                       <button
                         key={answer.id}
                         className="record-answer-link"
-                        aria-label={t(`查看回答：${answer.question}`)}
+                        aria-label={t('查看回答：{0}', [interviewQuestionLabel(answer, language)])}
                         onClick={() => {
                           openAnswer(answer.id);
                         }}
@@ -659,18 +667,26 @@ export function HistoryDetail({
         </aside>
       </div>
       {renaming && (
-        <Modal title={t('重命名标题')} onClose={() => setRenaming(false)}>
+        <Modal title={t('重命名标题')} onClose={() => { if (!savingTitle) setRenaming(false); }}>
           <form
+            aria-busy={savingTitle}
             onSubmit={async (event) => {
               event.preventDefault();
-              if (await history.rename(record.id, titleDraft)) setRenaming(false);
-              else setRenameError(useHistory.getState().error);
+              if (savingTitle || !titleDraft.trim() || titleDraft.trim() === record.title) return;
+              setSavingTitle(true);
+              try {
+                if (await history.rename(record.id, titleDraft)) setRenaming(false);
+                else setRenameError(useHistory.getState().error);
+              } finally {
+                setSavingTitle(false);
+              }
             }}
           >
             <label className="field-label">
               {t('记录标题')}
               <input
                 value={titleDraft}
+                readOnly={savingTitle}
                 maxLength={80}
                 data-autofocus
                 onFocus={(event) => event.currentTarget.select()}
@@ -688,16 +704,17 @@ export function HistoryDetail({
               ) : null}
             </InterviewReveal>
             <div className="interview-start-actions">
-              <Button type="button" variant="outline" onClick={() => setRenaming(false)}>
+              <Button type="button" variant="outline" disabled={savingTitle} onClick={() => setRenaming(false)}>
                 <X size={16} />
                 {t('取消')}
               </Button>
               <Button
                 type="submit"
-                disabled={!titleDraft.trim() || titleDraft.trim() === record.title}
+                motionKey={savingTitle}
+                disabled={savingTitle || !titleDraft.trim() || titleDraft.trim() === record.title}
               >
-                <Save size={16} />
-                {t('保存标题')}
+                {savingTitle ? <Loader size={16} /> : <Save size={16} />}
+                {savingTitle ? t('保存中') : t('保存标题')}
               </Button>
             </div>
           </form>

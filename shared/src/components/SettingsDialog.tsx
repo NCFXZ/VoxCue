@@ -35,7 +35,7 @@ import { InterviewInputModeControl } from './InterviewInputModeControl';
 import { InterviewFontSettings } from './InterviewFontSettings';
 import { InterviewReveal } from './InterviewReveal';
 import { useInterviewSettings } from '../stores/interviewSettings';
-import { useGeneralSettings } from '../stores/generalSettings';
+import { type Theme, useGeneralSettings } from '../stores/generalSettings';
 import { useChatConnection } from '../stores/chatConnection';
 import { pendingPresentation } from '../../electron/contracts/presentation';
 import { ShortcutSettings } from './ShortcutSettings';
@@ -43,7 +43,6 @@ import { useSettingsTarget, type SettingsTarget } from './ui/useSettingsTarget';
 import { useComponents } from '../stores/components';
 import { componentSettingsTargets, type ComponentSettingsRequest } from '../services/componentSettingsTargets';
 
-export type Theme = 'light' | 'dark' | 'system';
 // Personal settings, interview use, service connections, then product details.
 const categories = [
   { id: 'account', label: 'VoxCue 账号', Icon: Person },
@@ -210,6 +209,9 @@ export function SettingsDialog({
                     </DropdownMenu.Content>
                   </DropdownMenu.Root>
                 </div>
+                <InterviewReveal>{general.themeError && (
+                  <p role="alert" className="danger-text">{t(general.themeError)}</p>
+                )}</InterviewReveal>
                 {!presentation.nativeTheme && (
                   <p className="settings-hint">{t('原生外观待适配，界面主题正常生效。')}</p>
                 )}

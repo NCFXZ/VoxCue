@@ -11,10 +11,12 @@ import {
 import type { ComponentPackage, ComponentArchive } from './catalog';
 import { unpackComponentFile } from './archive';
 import { abandonedStage, beginStage, type ComponentStage } from './stage';
-import { alternateReleaseChannel, downloadUrl, type DownloadSource } from '../downloads';
+import type { DownloadSource } from '../downloads';
+import { DownloadTransfer, selectDownloadSource, TransferError } from '../transfer';
+import { transferPolicy } from '../transferPolicy';
 import type { CaptureOperations } from '../../contracts/telemetryOperations';
 
-class ComponentDownloadError extends Error {}
+class ComponentChecksumError extends Error {}
 
 export function componentLocation(root: string, pkg: ComponentPackage) {
   return path.join(root, `${pkg.id}-${pkg.version}-${pkg.sha256}`);
@@ -91,8 +93,8 @@ export class ComponentService {
         `${componentPresentation[id].label}尚未就绪，请先下载并完成校验。`,
       );
   }
-  private publish(phase: ComponentState['phase'], error: string | null = null) {
-    this.value = { ...this.value, revision: this.value.revision + 1, phase, error };
+  private publish(phase: ComponentState['phase'], error: string | null = null, retryCheck = false) {
+    this.value = { ...this.value, revision: this.value.revision + 1, phase, error, retryCheck };
     if (!this.disposed) this.options.emit(this.state());
   }
   status() {
@@ -106,6 +108,7 @@ export class ComponentService {
     const controller = new AbortController();
     this.checkingController = controller;
     try {
+      if (this.value.retryCheck) this.publish('checking');
       await this.directory(this.options.root);
       await this.cleanAbandoned(controller.signal);
       for (const pkg of this.options.packages) {
@@ -120,10 +123,9 @@ export class ComponentService {
       }
       this.publish(this.requiredReady() ? 'ready' : 'needed');
     } catch {
-      if (controller.signal.aborted) {
-        for (const item of this.value.items) if (item.phase === 'checking') item.phase = 'pending';
-        this.publish('cancelled');
-      } else this.publish('error', '无法检查本地组件缓存，请确认应用数据目录可写后重试。');
+      for (const item of this.value.items) if (item.phase === 'checking') item.phase = 'pending';
+      if (controller.signal.aborted) this.publish('cancelled');
+      else this.publish('error', '无法检查本地组件缓存，请确认应用数据目录可写后重试。', true);
       this.checking = undefined;
     } finally {
       if (this.checkingController === controller) this.checkingController = undefined;
@@ -132,17 +134,23 @@ export class ComponentService {
   }
   download(id?: ComponentId) {
     if (this.removing) return Promise.reject(Error('正在删除本地组件，请稍后重试。'));
-    if (this.downloading) return this.downloading;
+    const target = id ?? 'batch';
+    if (this.downloading) return this.value.downloadId === target
+      ? this.downloading
+      : Promise.reject(Error('正在下载其他本地组件，请稍后重试。'));
+    if (!this.options.managed && !this.options.managedIds?.length) return Promise.resolve(this.state());
     this.controller = new AbortController();
+    this.value.downloadId = target;
     this.downloading = this.run(id, this.controller.signal).finally(() => {
       this.downloading = undefined;
       this.controller = undefined;
     });
+    this.publish(this.value.phase);
     return this.downloading;
   }
   async remove(id: ComponentId) {
     if (!this.managed(id)) throw Error('此组件随应用提供，无法从设置中删除。');
-    if (this.disposed || this.removing || this.downloading || this.value.phase === 'checking')
+    if (this.disposed || this.removing || this.downloading || this.checkingController || this.value.phase === 'checking')
       throw Error('请等待当前组件操作完成后再删除。');
     const pkg = this.options.packages.find((item) => item.id === id);
     const item = this.value.items.find((item) => item.id === id);
@@ -195,7 +203,8 @@ export class ComponentService {
     }
     return this.state();
   }
-  cancel() {
+  cancel(id?: ComponentState['downloadId']) {
+    if (id && id !== this.value.downloadId) return Promise.resolve(this.state());
     this.controller?.abort();
     this.checkingController?.abort();
     return this.downloading ?? Promise.resolve(this.state());
@@ -209,32 +218,39 @@ export class ComponentService {
     const scope = this.options.captureOperations?.();
     let current: ComponentId | undefined;
     try {
-      if (!this.options.managed && !this.options.managedIds?.length) return this.state();
       if (id) {
         // A selected download revalidates only its own cache. An already-running
         // startup scan finishes first; status observers never start another scan
         // during this operation. Other component readiness stays unchanged.
-        await this.checking;
+        const initial = await this.checking;
         signal.throwIfAborted();
-        await this.check(id);
+        if (!initial?.retryCheck) await this.check(id);
       } else await this.status();
       signal.throwIfAborted();
+      if (this.value.retryCheck) {
+        delete this.value.downloadId;
+        this.publish('error', this.value.error, true);
+        return this.state();
+      }
+      const pending = this.options.packages.filter((pkg) =>
+        this.managed(pkg.id) && (id ? pkg.id === id : !pkg.optional) && !this.ready(pkg.id));
+      const sample = pending.flatMap((pkg) => pkg.parts ?? [pkg])
+        .find((part) => part.bytes >= transferPolicy.minFileBytes);
       let source: DownloadSource | undefined;
-      for (const pkg of this.options.packages) {
-        if (
-          !this.managed(pkg.id) ||
-          (!id && pkg.optional) ||
-          (id && pkg.id !== id) ||
-          this.ready(pkg.id)
-        )
-          continue;
+      for (const pkg of pending) {
         signal.throwIfAborted();
         current = pkg.id;
-        source ??= await this.options.source?.(signal) ?? 'github';
+        if (!source) {
+          source = await this.options.source?.(signal) ?? 'github';
+          if (sample) source = await selectDownloadSource(source,
+            { tag: sample.tag, name: sample.asset, size: sample.bytes }, this.options.fetch, signal);
+          signal.throwIfAborted();
+        }
         source = await this.install(pkg, signal, source);
         scope?.record({ type: 'component_operation', component: current, action: 'download', outcome: 'success' });
         current = undefined;
       }
+      delete this.value.downloadId;
       this.publish(this.requiredReady() ? 'ready' : 'needed');
     } catch {
       if (current) scope?.record({ type: 'component_operation', component: current, action: 'download',
@@ -244,6 +260,7 @@ export class ComponentService {
           item.phase = 'pending';
           item.received = 0;
         }
+      delete this.value.downloadId;
       this.publish(
         signal.aborted ? 'cancelled' : 'error',
         signal.aborted
@@ -415,19 +432,7 @@ export class ComponentService {
           item.received = completed + received;
           this.publish('downloading');
         };
-        try {
-          await this.downloadArchive(part, archive, source, signal, progress, check);
-        } catch (error) {
-          signal.throwIfAborted();
-          if (!(error instanceof ComponentDownloadError)) throw error;
-          // Keep authenticated parts. Restart only the failed archive on the other source.
-          await check();
-          await rm(archive, { force: true });
-          signal.throwIfAborted();
-          source = alternateReleaseChannel(source);
-          progress(0);
-          await this.downloadArchive(part, archive, source, signal, progress, check);
-        }
+        source = await this.downloadArchive(part, archive, source, signal, progress, check);
         item.phase = 'verifying';
         this.publish('verifying');
         await check();
@@ -525,85 +530,60 @@ export class ComponentService {
     progress: (bytes: number) => void,
     check: () => Promise<void>,
   ) {
-    signal.throwIfAborted();
-    const timeout = new AbortController();
-    const combined = AbortSignal.any([
-      signal,
-      timeout.signal,
-      AbortSignal.timeout(120 * 60 * 1000),
-    ]);
-    let idle = setTimeout(() => timeout.abort(), 45000);
-    const refresh = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => timeout.abort(), 45000);
-    };
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    const abort = () => {
-      void reader?.cancel().catch(() => {});
-    };
-    const checkTransfer = () => {
-      signal.throwIfAborted();
-      if (combined.aborted)
-        throw new ComponentDownloadError('Component download timed out', { cause: combined.reason });
-    };
-    const transferError = (cause: unknown): never => {
-      throw new ComponentDownloadError('Component transfer failed', { cause });
-    };
-    combined.addEventListener('abort', abort, { once: true });
-    try {
-      const url = downloadUrl(source, pkg.tag, pkg.asset);
-      const response = await this.options
-        .fetch(url.href, { signal: combined, credentials: 'omit', redirect: 'follow' })
-        .catch(transferError);
-      if (!response.ok || !response.body) {
-        void response.body?.cancel().catch(() => {});
-        throw new ComponentDownloadError('Download unavailable');
-      }
-      const length = response.headers.get('content-length');
-      if (length !== null && Number(length) !== pkg.bytes) {
-        void response.body.cancel().catch(() => {});
-        throw new ComponentDownloadError('Invalid download size');
-      }
-      reader = response.body.getReader();
-      checkTransfer();
-      await check();
-      handle = await open(file, 'wx', 0o600);
+    const binary = { name: pkg.asset, size: pkg.bytes };
+    for (let failover = true; ; failover = false) {
+      const transfer = new DownloadTransfer({ tag: pkg.tag, binary, source }, this.options.fetch,
+        signal, { connectMs: 45_000, idleMs: 45_000 });
       const hash = createHash('sha256');
-      let bytes = 0,
-        lastProgress = 0;
-      for (;;) {
-        checkTransfer();
-        const chunk = await reader.read().catch(transferError);
-        if (chunk.done) break;
-        refresh();
-        bytes += chunk.value.length;
-        if (bytes > pkg.bytes) throw new ComponentDownloadError('Oversized download');
-        hash.update(chunk.value);
-        let offset = 0;
-        while (offset < chunk.value.length) {
-          const result = await handle.write(chunk.value, offset);
-          if (!result.bytesWritten) throw Error('Short write');
-          offset += result.bytesWritten;
-        }
-        if (Date.now() - lastProgress >= 150) {
-          progress(bytes);
-          lastProgress = Date.now();
-        }
+      let handle: Awaited<ReturnType<typeof open>> | undefined;
+      let bytes = 0, lastProgress = 0;
+      try {
+        await transfer.read(0, pkg.bytes, async (chunk) => {
+          // Finish the same write before a transport timeout can resume from its end.
+          let offset = 0;
+          while (offset < chunk.length) {
+            signal.throwIfAborted();
+            const { bytesWritten } = await handle!.write(chunk, offset);
+            if (!bytesWritten) throw Error('Short write');
+            offset += bytesWritten;
+          }
+          signal.throwIfAborted();
+          hash.update(chunk);
+          bytes += chunk.length;
+          if (Date.now() - lastProgress >= 150) {
+            progress(bytes);
+            lastProgress = Date.now();
+          }
+        }, {
+          failover,
+          beforeRetry: check,
+          beforeRead: async () => {
+            await check();
+            signal.throwIfAborted();
+            handle = await open(file, 'wx', 0o600);
+          },
+        });
+        signal.throwIfAborted();
+        if (bytes !== pkg.bytes || hash.digest('hex') !== pkg.sha256)
+          throw new ComponentChecksumError('Download checksum mismatch');
+        await handle!.sync();
+        signal.throwIfAborted();
+        progress(bytes);
+        return transfer.source;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!failover) throw error;
+        if (error instanceof TransferError && error.restartFull) source = transfer.source;
+        else if (error instanceof ComponentChecksumError && transfer.checksumRetry) source = transfer.checksumRetry;
+        else throw error;
+      } finally {
+        await handle?.close();
       }
-      checkTransfer();
-      if (bytes !== pkg.bytes || hash.digest('hex') !== pkg.sha256)
-        throw new ComponentDownloadError('Download checksum mismatch');
-      await handle.sync();
+      // Only this archive needs a clean retry. Preserve earlier verified parts.
+      await check();
+      await unlink(file);
       signal.throwIfAborted();
-      progress(bytes);
-    } finally {
-      clearTimeout(idle);
-      combined.removeEventListener('abort', abort);
-      // A stuck transport cancellation must not retain the file or stage lease.
-      void reader?.cancel().catch(() => {});
-      reader?.releaseLock();
-      await handle?.close();
+      progress(0);
     }
   }
   private async recoverReplacement({ stage, check }: ComponentStage, pkg: ComponentPackage | undefined, signal: AbortSignal) {

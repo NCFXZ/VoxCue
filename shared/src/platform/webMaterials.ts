@@ -9,7 +9,8 @@ export function installWebMaterials() {
   const measured = new Set<Element>();
   const scrollbarWidths = new WeakMap<Element, number>();
   const gutterScopes = '.management-scroll, .personal-panel-scroll, .record-answer-scroll, .settings-content-body, ' +
-    '.settings-sidebar, .chat-scroll, .floating-scroll, .floating-notices, .record-transcript-scroll, ' +
+    '.settings-sidebar, .chat-scroll, .chat-intro:has(.welcome), .chat-attachments, ' +
+    '.floating-scroll, .floating-notices, .record-transcript-scroll, ' +
     '.dropdown-content:not(.reasoning-effort-popup) > .dropdown-scroll, .field-label textarea, ' +
     '.interview-answer-failure-reason, .audio-recovery > .interview-notice-body, ' +
     '.audio-recovery p, .record-export-segments';

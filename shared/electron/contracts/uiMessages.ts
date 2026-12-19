@@ -312,7 +312,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   向上滚动设备内容: 'Scroll device content up',
   向下滚动设备内容: 'Scroll device content down',
   远程连接: 'Remote connection',
-  关闭设备连接: 'Turn off device connection',
+  停止重连: 'Stop reconnecting',
   '另一台设备查看实时转录和问答，并控制麦克风与自动回答。':
     'View live transcripts and Q&A on another device, and control the microphone and automatic answers.',
   连接设备: 'Connect device',
@@ -814,6 +814,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '检查更新失败，请检查网络连接或稍后重试。':
     'Could not check for updates. Check your connection or try again later.',
   '更新下载或校验失败，请重试下载。': 'Update download or verification failed. Download it again.',
+  '安装前检查更新失败，请重新检查更新。': 'The pre-installation check failed. Check for updates again.',
   '更新尚未安装，窗口已保留。请确认聊天已保存后重试。':
     'The update was not installed. The window is still open. Make sure chats are saved and try again.',
   '面试进行中，请结束面试后重启并更新。':
@@ -1081,6 +1082,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '聊天请求无效，请重新开始对话。': 'Invalid chat request. Start a new conversation.',
   '对话内容无效。': 'Invalid conversation content.',
   '附件请求无效。': 'Invalid attachment request.',
+  '附件路径过长，请缩短文件名或减少文件夹层级。':
+    'The attachment path is too long. Shorten the file name or move it to a folder closer to the top level.',
   '附件请求无效或超过 20 MB。': 'Invalid attachment request or attachment exceeds 20 MB.',
   '对话内容过多，请减少附件或开始新对话（上下文最多 20 个文件、合计 32 MB）。':
     'The conversation is too large. Remove attachments or start a new chat (up to 20 files and 32 MB in context).',
@@ -1146,6 +1149,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '无法检查本地组件缓存，请确认应用数据目录可写后重试。':
     'Could not check the component cache. Make sure the app data directory is writable and try again.',
   '正在删除本地组件，请稍后重试。': 'A local component is being deleted. Please try again later.',
+  '正在下载其他本地组件，请稍后重试。': 'Another local component is downloading. Please try again later.',
   '此组件随应用提供，无法从设置中删除。':
     'This component comes with the app and cannot be deleted in Settings.',
   '请等待当前组件操作完成后再删除。': 'Wait for the current component operation before deleting.',
@@ -1353,6 +1357,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
     'Could not update close protection. Keep a copy of unsaved content and try again.',
   '无法同步应用外观，请退出后重新打开软件。':
     'Could not sync the app appearance. Please quit and reopen VoxCue.',
+  '主题已应用，但未能保存。请重新选择主题。':
+    'The theme was applied but could not be saved. Please select it again.',
   '无法同步界面语言，请重试。': 'Could not sync the interface language. Please try again.',
   '语言设置保存失败，请重试。': 'Could not save your language preference. Please try again.',
   本地用户: 'Local user',
@@ -1391,7 +1397,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   替换冲突资料: 'Replace conflicting data',
   替换并迁移: 'Replace and migrate',
   '所选资料中有 {0} 项冲突。替换后，当前账号中这些条目的现有资料将丢失。':
-    'Conflicts affect {0} selected items. Replacing them will discard their existing data in this account.',
+    'Your selection conflicts with {0} items in this account. Continuing will overwrite the existing data.',
   '合并后的个人信息超出容量限制，请减少选择后重试。':
     'The merged profile would exceed the size limit. Select fewer fields and try again.',
   '请确认覆盖所有选中的冲突项。': 'Confirm replacement of all selected items that have conflicts.',
@@ -1523,6 +1529,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '邮箱格式不正确。': 'Invalid email address.',
   '密码不正确。': 'Incorrect password.',
   '验证码不正确。': 'Incorrect verification code.',
+  '验证码已过期，请重新获取。': 'The verification code has expired. Request a new one.',
   '验证码第{0}位': 'Verification code digit {0}',
   '模型服务回答已启用。': 'AI answers are enabled.',
   '在 Qt 实时数据监控项目中，你是如何保证界面流畅的？':
@@ -1659,7 +1666,6 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '正在生成回答…': 'Generating an answer…',
   '未收到回答。': 'No answer received.',
   重试面试回答: 'Retry interview answer',
-  '复制失败，请选择文字后复制。': 'Could not copy. Select the text and copy it manually.',
   已复制回答: 'Answer copied',
   '有新回答 · 返回最新': 'New answer · Jump to latest',
   返回最新回答: 'Jump to latest answer',
@@ -1957,7 +1963,6 @@ export const uiMessages: Readonly<Record<string, string>> = {
   尚未添加技能: 'No skills yet',
   基本信息已有更新: 'Basic information updated',
   基本信息有未保存修改: 'Unsaved changes to basic information',
-  'AI 更新需在提案中确认': 'Confirm AI updates in the proposal',
   载入最新资料: 'Load latest profile',
   未授权: 'Not authorized',
   设备不可用: 'Device unavailable',
@@ -2011,6 +2016,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '读取文件期间已切换对话，请在当前对话重新拖入文件。':
     'The conversation changed while loading files. Drop them into the current chat again.',
   '读取文件失败。': 'Could not read the files.',
+  '正在读取文件…': 'Reading files…',
+  取消读取文件: 'Cancel reading files',
   添加到当前对话: 'Add to this chat',
   '将文件或文件夹拖到这里，松开即可添加': 'Drop files or folders here to add them',
   '最多 20 个文件': 'Up to 20 files',
@@ -2308,7 +2315,9 @@ export const uiMessages: Readonly<Record<string, string>> = {
     'You can check for and download updates during an interview. End the interview before installing.',
   'Copilot 学生/教育计划': 'Copilot student/education plan',
   暂不可用: 'Unavailable',
-  次: 'requests',
+  '{0} 次': '{0} requests',
+  '{0} token': '{0} tokens',
+  '{0} AI Credits': '{0} AI Credits',
   重置时间待更新: 'Reset time pending',
   '{0}天{1}小时后重置': 'Resets in {0}d {1}h',
   '{0}分钟后重置': 'Resets in {0}m',
@@ -2319,7 +2328,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   服务返回的参考余额: 'Reference balance reported by the service',
   已用: 'Used',
   剩余: 'Remaining',
-  预计: 'Estimated',
+  '预计{0}': '{0} (estimated)',
   不限量: 'Unlimited',
   '剩余 {0}%': '{0}% remaining',
   '{0} 用量': '{0} usage',
@@ -2360,6 +2369,12 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '无法核对云端资料，请恢复网络后导出。':
     'Could not verify cloud data. Restore your connection before exporting.',
   '云端资料列表无效。': 'Invalid cloud data list.',
+  '同步设置未保存，重启后可能恢复原设置。请检查本机空间后点击「立即同步」重试。':
+    'Sync settings were not saved and may revert after restart. Check local storage, then click “Sync now” to retry.',
+  '云端资料已变化，请核对后重新删除。': 'Cloud data has changed. Review it before deleting again.',
+  '已重新读取个人信息，请核对后再保存。': 'Your profile has been reloaded. Review it before saving again.',
+  '文件替换失败，旧版本已从待发送附件中移除。请重新选择文件。':
+    'Replacement failed. The previous version was removed from the draft. Select the file again.',
   '云端有尚未恢复的资料，请先启用三项同步、完成下载并处理冲突，再导出资料。':
     'Some cloud data is not restored. Enable all three sync categories, finish downloading and resolve conflicts before exporting.',
   '云端分页无效。': 'Invalid cloud pagination.',
@@ -2371,7 +2386,6 @@ export const uiMessages: Readonly<Record<string, string>> = {
   问答: 'Questions and answers',
   'AI 服务用量暂不可用': 'AI service usage unavailable',
   用量暂不可用: 'Usage unavailable',
-  '剩余 {0} {1}': '{0} {1} remaining',
   '无法读取音频设备。': 'Could not load audio devices.',
   '请在桌面应用中登录模型服务。': 'Sign in to the AI service in the desktop app.',
   '参数：{0}': 'Parameters: {0}',
@@ -2470,6 +2484,8 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '（音频间断，可能不完整）': ' (audio interrupted, may be incomplete)',
   '（未完成）': ' (incomplete)',
   '问题：{0}': 'Question: {0}',
+  '已保存截图：1张（原图在应用面试记录中查看）':
+    '1 screenshot saved (view the original in the app’s interview history)',
   '已保存截图：{0}张（原图在应用面试记录中查看）':
     '{0} screenshots saved (view originals in the app’s interview history)',
   '公开推理摘要：': 'Public reasoning summary: ',
@@ -2616,8 +2632,7 @@ export const uiMessages: Readonly<Record<string, string>> = {
   '请帮我整理这些附件。': 'Please help me organize these attachments.',
   '回复失败，请重试。': 'Response failed. Please try again.',
   '聊天保存失败，请重试。': 'Could not save the chat. Please try again.',
-  '无法读取更新状态，请重新打开设置后重试。':
-    'Could not load update status. Reopen Settings and try again.',
+  '无法读取更新状态，请重试。': 'Could not load update status. Please try again.',
   '更新操作失败，请稍后重试。': 'Update failed. Please try again later.',
   轻量语音识别: 'Lightweight speech recognition',
   '支持中英文，资源占用低。': 'Supports Chinese and English with low resource usage.',

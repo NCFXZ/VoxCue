@@ -2,7 +2,7 @@ import { componentPresentation } from '../../electron/contracts/components';
 import { create } from 'zustand';
 import { t } from '../i18n';
 import { localChanged } from '../services/localChanges';
-import { profileStorageKey, readStoredProfile } from '../services/storedValues';
+import { loadStoredProfile, profileStorageKey } from '../services/storedValues';
 import { acknowledgeConfirmations, confirmedMessage, recoverConfirmations, saveConfirmedProfile } from '../services/profileConfirmations';
 import { recordFeature } from '../services/telemetry';
 import { componentReady } from './components';
@@ -15,6 +15,8 @@ import {
 } from '../services/preparation';
 import { localKnowledge, type LocalDocument } from '../services/knowledge';
 import {
+  attachmentName,
+  readDroppedFiles,
   resolveReasoningEffort,
   stageAttachments,
   type ChatAttachment,
@@ -36,9 +38,64 @@ import {
   mergeSelectedSkills,
 } from '../../electron/contracts/profile';
 const emptyInfo: PersonalInfo = { name: '', jobDescription: '', background: '' };
+const profileReadError = '本地资料读取失败，请重试。现有数据已保留。';
+const readProfile = () => loadStoredProfile() ?? emptyInfo;
 const keepAfterWithdrawal = (activity: ChatActivity) =>
   activity.kind !== 'reasoning' && activity.kind !== 'commentary';
 const requests = new Map<string, AbortController>();
+// Stopping a stream releases its conversation immediately, but its terminal
+// provider reply may still withdraw the preview. Track the specific reply.
+interface ChatReview {
+  owner: string; done: Promise<void>; finish(): void; stopped?: ChatMessage;
+}
+const reviews = new Map<string, ChatReview>();
+function ownsStoppedReply(review?: ChatReview) {
+  const stopped = review?.stopped;
+  return !!stopped && usePreparation.getState().conversations
+    .some(row => row.id === review.owner && row.messages.includes(stopped));
+}
+async function settleStoppedReplies() {
+  const pending = [...reviews.values()].filter(ownsStoppedReply);
+  if (!pending.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.all(pending.map(review => review.done)),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// Insertion order tracks the user's selections, independently of disk read order.
+const pendingDrops = new Map<AbortController, {
+  names: Set<string>; superseded: Set<string>; cancel(name: string): void;
+}>();
+function readingState() {
+  const readingNames = [...new Set([...pendingDrops.values()].flatMap(drop => [...drop.names]))];
+  return { readingFiles: pendingDrops.size > 0, readingNames };
+}
+function clearDrops() {
+  if (!pendingDrops.size) return null;
+  for (const drop of pendingDrops.keys()) drop.abort();
+  pendingDrops.clear();
+  return '读取文件期间已切换对话，请在当前对话重新拖入文件。';
+}
+function supersedeDrops(names: string[], source?: AbortController) {
+  for (const [drop, pending] of pendingDrops) {
+    if (drop === source) break;
+    for (const name of names) {
+      pending.superseded.add(name);
+      pending.names.delete(name);
+      // A directory has one visible slot, but its active child has its own path.
+      pending.cancel(name);
+    }
+    if (!pending.names.size) {
+      drop.abort();
+      pendingDrops.delete(drop);
+    }
+  }
+}
 // A pending attachment/auth check belongs to the original editor, even if the user navigates back.
 let inputRevision = 0;
 let sessionRevision = 0;
@@ -61,6 +118,7 @@ interface PreparationState {
   selectConversation(id: string): void;
   deleteConversation(id: string): void;
   info: PersonalInfo;
+  profileReadFailed: boolean;
   selectedKnowledgeBaseId: string | null;
   selectKnowledgeBase(id: string | null): Promise<boolean>;
   skillsNeedUpdate: boolean;
@@ -74,9 +132,13 @@ interface PreparationState {
   anyStreaming: boolean;
   error: string | null;
   attachments: ChatAttachment[];
+  readingFiles: boolean;
+  readingNames: string[];
   modelId: string;
   effort: ReasoningEffort | 'auto';
   setEffort(effort: ReasoningEffort | 'auto'): void;
+  addDroppedFiles(transfer: DataTransfer): Promise<void>;
+  cancelDroppedFiles(name?: string): void;
   addAttachments(files: File[]): void;
   removeAttachment(id: string): void;
   setModel(id: string): void;
@@ -102,7 +164,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       try {
         const saved = await localChats.read(() => {
           if (!get().chatsReady || (!pendingChats && !savingChats && !get().chatStorageError)) return;
-          const snapshot = chatSnapshot(get());
+          const snapshot = durableSnapshot(chatSnapshot(get()));
           clearTimeout(chatSaveTimer);
           pendingChats = undefined;
           return { snapshot, previous: savedConversations, writing: !!savingChats };
@@ -149,6 +211,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
   },
   async flushChats(closing = false) {
     if (restoringChats) await restoringChats;
+    if (closing) await settleStoppedReplies();
     const state = get();
     if (!state.chatsReady) {
       // A failed initial read leaves the composer disabled. Never write an empty replacement.
@@ -192,7 +255,9 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       messages: conversation.messages,
       draft: conversation.draft ?? '',
       attachments: conversation.attachments ?? [],
-      error: null,
+      readingFiles: false,
+      readingNames: [],
+      error: clearDrops(),
       conversations: [
         ...state.conversations.map((item) =>
           state.viewing && item.id === id ? { ...item, unread: false } : item,
@@ -220,6 +285,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     if (get().chatsReady) saveQueuedChats();
   },
   info: emptyInfo,
+  profileReadFailed: false,
   selectedKnowledgeBaseId: null,
   skillsNeedUpdate: false,
   dismissSkillUpdate() {
@@ -260,6 +326,8 @@ export const usePreparation = create<PreparationState>((set, get) => ({
   anyStreaming: false,
   error: null,
   attachments: [],
+  readingFiles: false,
+  readingNames: [],
   modelId: '',
   effort: 'auto',
   setEffort(effort) {
@@ -271,17 +339,55 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     set(selection);
     if (get().chatsReady) queueChats(get(), true);
   },
-  addAttachments(files) {
+  async addDroppedFiles(transfer) {
+    if (!get().chatsReady) return;
+    // Invalidate a send still checking the draft, but stopping a reply must not
+    // cancel a drop intended for the next turn.
+    inputRevision++;
+    const drop = new AbortController();
+    const superseded = new Set<string>();
+    const selectedFiles = new Set<string>();
+    const currentPath = (name: string) =>
+      !superseded.has(name) && !superseded.has(name.slice(0, name.indexOf('/') + 1));
     try {
-      set({ attachments: stageAttachments(get().attachments, files), error: null });
-      if (get().chatsReady) saveQueuedChats();
-      if (files.length) recordFeature('file_import');
+      const files = await readDroppedFiles(transfer, drop.signal, (names, cancel) => {
+        // Folder names alone do not identify the files being replaced.
+        const paths = names.filter(name => name && !name.endsWith('/'));
+        paths.forEach(path => selectedFiles.add(path));
+        supersedeDrops(paths);
+        pendingDrops.set(drop, { names: new Set(names), superseded, cancel });
+        set(readingState());
+        return superseded;
+      }, path => {
+        selectedFiles.add(path);
+        if (path.includes('/')) supersedeDrops([path], drop);
+      });
+      if (drop.signal.aborted || !get().chatsReady) return;
+      const current = files.filter(file => currentPath(attachmentName(file)));
+      if (current.length || (!files.length && !superseded.size)) addDraftFiles(current, drop);
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : '添加文件失败。' });
+      if (!drop.signal.aborted && get().chatsReady) {
+        const paths = [...selectedFiles].filter(currentPath);
+        supersedeDrops(paths, drop);
+        failedSelection(paths, error instanceof Error ? error.message : '读取文件失败。');
+      }
+    } finally {
+      if (pendingDrops.delete(drop)) set(readingState());
     }
   },
+  cancelDroppedFiles(name) {
+    if (name) supersedeDrops([name]);
+    else clearDrops();
+    set(readingState());
+  },
+  addAttachments(files) {
+    inputRevision++;
+    addDraftFiles(files);
+  },
   removeAttachment(id) {
-    set((state) => ({ attachments: state.attachments.filter((item) => item.id !== id) }));
+    const removed = get().attachments.find(item => item.id === id);
+    if (removed) supersedeDrops([removed.name]);
+    set((state) => ({ attachments: state.attachments.filter((item) => item.id !== id), ...readingState() }));
     if (get().error === '聊天附件无法读取，原数据已保留。') checkSelectedFiles();
     if (get().chatsReady) saveQueuedChats();
   },
@@ -299,8 +405,12 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     knowledgeSelectionRevision++;
     const chats = get().restoreChats();
     try {
-      const raw = localStorage.getItem(profileStorageKey);
-      set({ info: raw == null ? emptyInfo : readStoredProfile(raw) });
+      set({ info: readProfile(), profileReadFailed: false,
+        ...(get().error === profileReadError ? { error: null } : {}) });
+    } catch {
+      set({ profileReadFailed: true, error: profileReadError });
+    }
+    try {
       const selection = localStorage.getItem('copilot-interview-knowledge-base-v1');
       const id = selection ? JSON.parse(selection) : null;
       if (id !== null && (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id))) throw Error();
@@ -308,7 +418,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       const docs = await localKnowledge.listDocuments('personal-resume');
       set({ resume: docs[0] ?? null });
     } catch {
-      set({ error: '本地资料读取失败，请重试。现有数据已保留。' });
+      set({ error: profileReadError });
     }
     await chats;
   },
@@ -362,6 +472,15 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     let savedFields: ProfileField[] | undefined;
     let savedSkillIds: string[] | undefined;
     try {
+      // An edit based on the empty fallback cannot safely replace a stored profile.
+      if (get().profileReadFailed) {
+        try {
+          set({ info: readProfile(), profileReadFailed: false });
+        } catch {
+          throw Error(profileReadError);
+        }
+        throw Error('已重新读取个人信息，请核对后再保存。');
+      }
       if (messageId) {
         const proposal = get().messages.find((message) => message.id === messageId);
         if (
@@ -471,6 +590,8 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     await get().send('', id);
   },
   async send(prompt, retryId, task) {
+    if (get().readingFiles && !retryId && !task) return;
+    const submitted = get();
     const revision = inputRevision;
     const session = sessionRevision;
     const destination = useChatConnection.getState().destination;
@@ -507,8 +628,9 @@ export const usePreparation = create<PreparationState>((set, get) => ({
     if (useAuth.getState().waiting) return;
     const before = get();
     const inputIsCurrent = () => revision === inputRevision && sameInput(before, get());
-    const filesReady = localChats.checkFiles(before.messages.filter(sendableTurn),
-      skillTask ? [] : (retryUser?.options?.attachments ?? before.attachments));
+    // Legacy turns can lack options. A retry never borrows the next draft's files.
+    const attachments = skillTask ? [] : retryUser ? (retryUser.options?.attachments ?? []) : before.attachments;
+    const filesReady = localChats.checkFiles(before.messages.filter(sendableTurn), attachments);
     if (filesReady) {
       try { await filesReady; } catch (error) {
         if (inputIsCurrent()) set({ error: error instanceof Error ? error.message : '聊天附件无法读取，原数据已保留。' });
@@ -521,7 +643,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       if (!inputIsCurrent()) return;
     }
     const connection = useChatConnection.getState();
-    const modelId = get().modelId;
+    const { modelId, effort: requestedEffort } = submitted.modelId ? submitted : get();
     const selected = connection.models.find((model) => model.id === modelId);
     if (!selected) {
       set({
@@ -536,9 +658,9 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       });
       return;
     }
-    const effort = resolveReasoningEffort(selected, get().effort);
-    if (get().modelId !== selected.id || get().effort !== effort)
-      set({ modelId: selected.id, effort });
+    const effort = resolveReasoningEffort(selected, requestedEffort);
+    if (get().modelId === selected.id && get().effort === requestedEffort && requestedEffort !== effort)
+      set({ effort });
     const options = {
       modelId: selected.id,
       modelLabel: selected.label,
@@ -546,7 +668,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       effort: effort === 'auto' ? undefined : effort,
       webSearch: true,
       ...(skillTask ? { profileTask: 'skills' as const } : {}),
-      attachments: skillTask ? [] : [...(retryUser?.options?.attachments ?? get().attachments)],
+      attachments: [...attachments],
     };
     const text = prompt.trim() || '请帮我整理这些附件。';
     const profileBase = structuredClone(get().info);
@@ -702,6 +824,9 @@ export const usePreparation = create<PreparationState>((set, get) => ({
         if (get().selectedKnowledgeBaseId !== before.selectedKnowledgeBaseId) request.knowledgeBaseId = null;
         if (get().info !== before.info && JSON.stringify(get().info) !== JSON.stringify(before.info))
           throw Error('输入已变化，请确认内容后重新发送。');
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        reviews.set(id, { owner, done, finish });
         const result = await streamChat(
           request,
           (event) => {
@@ -834,6 +959,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       }
     } catch (error) {
       const stopped = current.signal.aborted;
+      if (stopped && !ownsStoppedReply(reviews.get(id))) return;
       const requestError = error instanceof ChatRequestError && (!stopped || error.failure.discardPartial) ? error : undefined;
       const discardPartial = requestError?.failure.discardPartial === true;
       const partial = discardPartial ? undefined : requestError?.partial;
@@ -884,6 +1010,14 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       }), discardPartial);
       if (discardPartial && stopped && get().chatsReady) saveQueuedChats();
     } finally {
+      const review = reviews.get(id);
+      if (review) {
+        reviews.delete(id);
+        review.finish();
+        // A regular cancellation can now persist the partial text. A retry,
+        // withdrawal or switched account no longer owns this exact row.
+        if (get().chatsReady && ownsStoppedReply(review)) queueChats(get(), true);
+      }
       if (requests.get(owner) === current) {
         requests.delete(owner);
         set({ anyStreaming: requests.size > 0, ...(get().activeConversation === owner ? { streaming: false } : {}) });
@@ -899,6 +1033,7 @@ export const usePreparation = create<PreparationState>((set, get) => ({
   stopAll() {
     sessionRevision++;
     inputRevision++;
+    get().cancelDroppedFiles();
     stopRequests([...requests.keys()]);
   },
   reset(preserveReply = false) {
@@ -926,11 +1061,38 @@ export const usePreparation = create<PreparationState>((set, get) => ({
       messages: [],
       draft: '',
       attachments: [],
-      error: null,
+      readingFiles: false,
+      readingNames: [],
+      error: clearDrops(),
     }));
     if (get().chatsReady) saveQueuedChats();
   },
 }));
+function failedSelection(paths: string[], error: string) {
+  const state = usePreparation.getState();
+  const attachments = state.attachments.filter(item => !paths.includes(item.name));
+  if (attachments.length === state.attachments.length) {
+    usePreparation.setState({ ...readingState(), error });
+    return;
+  }
+  // Keep history and unrelated drafts intact. An explicit cancellation never comes here.
+  usePreparation.setState({ attachments, ...readingState(),
+    error: '文件替换失败，旧版本已从待发送附件中移除。请重新选择文件。' });
+  if (state.chatsReady) saveQueuedChats();
+}
+function addDraftFiles(files: File[], source?: AbortController) {
+  const paths = files.map(attachmentName);
+  supersedeDrops(paths, source);
+  try {
+    const attachments = stageAttachments(usePreparation.getState().attachments, files);
+    usePreparation.setState({ attachments, ...readingState(),
+      ...(source && pendingDrops.get(source)?.superseded.size ? {} : { error: null }) });
+    if (usePreparation.getState().chatsReady) saveQueuedChats();
+    recordFeature('file_import');
+  } catch (error) {
+    failedSelection(paths, error instanceof Error ? error.message : '添加文件失败。');
+  }
+}
 function stopRequests(ids: string[]) {
   const stopped = new Map<string, AbortController>();
   for (const id of ids) {
@@ -946,12 +1108,16 @@ function stopRequests(ids: string[]) {
     const conversations = state.conversations.map((conversation) => {
       if (!stopped.has(conversation.id)) return conversation;
       const active = conversation.id === state.activeConversation;
-      const next = (active ? state.messages : conversation.messages).map((message) =>
-        message.status === 'streaming' ? {
+      const next = (active ? state.messages : conversation.messages).map((message) => {
+        if (message.status !== 'streaming') return message;
+        const row = {
           ...message, status: 'stopped' as const, profileWarning: undefined,
           ...(message.startedAt !== undefined ? { durationMs: Math.max(0, now - message.startedAt) } : {}),
-        } : message,
-      );
+        };
+        const review = reviews.get(message.id);
+        if (review?.owner === conversation.id) review.stopped = row;
+        return row;
+      });
       if (active) messages = next;
       return { ...conversation, messages: next };
     });
@@ -1079,6 +1245,25 @@ function chatSnapshot(state: PreparationState): ChatSnapshot {
     skillsNeedUpdate: state.skillsNeedUpdate,
   };
 }
+// Both the queued write and the synchronous pagehide checkpoint must exclude
+// unreviewed text, activity and profile previews without changing the live UI.
+function durableSnapshot(snapshot: ChatSnapshot): ChatSnapshot {
+  if (!reviews.size) return snapshot;
+  const owners = new Set([...reviews.values()].map(review => review.owner));
+  return {
+    ...snapshot,
+    conversations: snapshot.conversations.map(row => !owners.has(row.id) ? row : {
+      ...row,
+      messages: row.messages.map(message => {
+        const review = reviews.get(message.id);
+        if (review?.owner !== row.id || (message.status !== 'streaming' && message !== review.stopped))
+          return message;
+        const { id, role, status, mode, provider, startedAt, durationMs } = message;
+        return { id, role, status, mode, provider, startedAt, durationMs, content: '' };
+      }),
+    }),
+  };
+}
 function queueChats(state: PreparationState, immediate = false) {
   pendingChats = chatSnapshot(state);
   if (immediate) saveQueuedChats();
@@ -1092,7 +1277,7 @@ function saveQueuedChats() {
     flushAfterWrite = true;
     return;
   }
-  const snapshot = pendingChats;
+  const snapshot = durableSnapshot(pendingChats);
   const storage = globalThis.localStorage;
   pendingChats = undefined;
   savingChats = localChats.write(snapshot, savedConversations).then(() => {

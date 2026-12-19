@@ -34,7 +34,7 @@ afterEach(async () => {
 afterAll(() => {
   (process as any).getSystemVersion = system;
 });
-function setup(bytes = Buffer.from('archive fixture'), version = '0.2.2', pair = generateKeyPairSync('ed25519')) {
+function setup(bytes = Buffer.from('archive fixture'), version = '0.2.2', pair = generateKeyPairSync('ed25519'), minimumSystemVersion = '14.2') {
   const publicKey = Buffer.from(pair.publicKey.export({ format: 'jwk' }).x!, 'base64url').toString(
     'base64',
   );
@@ -44,7 +44,7 @@ function setup(bytes = Buffer.from('archive fixture'), version = '0.2.2', pair =
     size: bytes.length,
     sha512: createHash('sha512').update(bytes).digest('base64'),
     edSignature: sign(null, bytes, pair.privateKey).toString('base64'),
-    minimumSystemVersion: '14.2',
+    minimumSystemVersion,
   };
   const metadata = {
     version: update.version,
@@ -283,7 +283,7 @@ it('preserves the complete authenticated offer through cache reload and download
   await restart.driver.checkForUpdates();
   expect(mocks.fetch).not.toHaveBeenCalled();
   await restart.driver.downloadUpdate();
-  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github')]);
   const cached = JSON.parse(await readFile(f.stateFile, 'utf8'));
   expect(cached.completed).toEqual({
     ...fresh, archiveIdentity: archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true })),
@@ -329,6 +329,368 @@ it('restores a complete newer archive after the TTL with auto-download disabled 
   );
   expect(mocks.fetch).toHaveBeenNthCalledWith(3, cnbReleaseIndex, expect.objectContaining({ credentials: 'omit' }));
 });
+it.each(['0.2.0', '0.2.1', '0.2.2', '0.2.3', '0.2.4'])(
+  'rechecks a freshly downloaded 0.2.3 before save and persists a changed offer (%s)', async version => {
+    const f = setup(Buffer.from('original'), '0.2.3');
+    const prepareInstall = vi.fn(async () => true);
+    const service = new UpdateService({
+      currentVersion: mocks.version, autoDownload: false, driver: f.driver,
+      isInterviewActive: () => false, prepareInstall, emit() {},
+    });
+    await service.start();
+    await service.download();
+    const next = setup(Buffer.from('replaced'), version, f.pair);
+    mocks.fetch.mockClear();
+    const available = version > mocks.version;
+    expect(await service.install()).toMatchObject({
+      phase: available ? 'available' : 'idle', availableVersion: available ? version : null,
+    });
+    expect(prepareInstall).not.toHaveBeenCalled();
+    expect(f.native.begin).not.toHaveBeenCalled();
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+      regionLookup, expect.stringContaining(githubIndex), next.asset('github', 'latest-mac.yml'),
+    ]);
+    await service.dispose();
+    mocks.fetch.mockRejectedValue(Error('net::ERR_INTERNET_DISCONNECTED'));
+    const restart = f.create();
+    const restored = new UpdateService({
+      currentVersion: mocks.version, autoDownload: false, driver: restart.driver,
+      isInterviewActive: () => false, prepareInstall, emit() {},
+    });
+    await restored.start();
+    expect((await restored.install()).phase).toBe(available ? 'available' : 'idle');
+    expect(restart.native.begin).not.toHaveBeenCalled();
+    expect(prepareInstall).not.toHaveBeenCalled();
+    await restored.dispose();
+  });
+const failedPreflight = {
+  phase: 'error', availableVersion: null, progress: null, error: '安装前检查更新失败，请重新检查更新。',
+};
+it.each([
+  'signature', 'manifest hash', 'online file hash', 'offline file hash',
+  'replaced', 'changed during save', 'same', 'offline intact',
+])(
+  'requires authentic install metadata and revalidates the local ZIP (%s)', async kind => {
+    const f = setup();
+    const prepareInstall = vi.fn(async () => {
+      if (kind === 'changed during save') await writeFile(f.archive, Buffer.alloc(f.bytes.length));
+      return true;
+    });
+    const service = new UpdateService({
+      currentVersion: mocks.version, autoDownload: true, driver: f.driver,
+      isInterviewActive: () => false, prepareInstall, emit() {},
+    });
+    await service.start();
+    if (kind === 'signature') f.metadata.files[0].voxcueSignature = Buffer.alloc(64).toString('base64');
+    if (kind === 'manifest hash') f.metadata.files[0].sha512 = Buffer.alloc(64).toString('base64');
+    if (kind === 'offline file hash' || kind === 'offline intact')
+      mocks.fetch.mockRejectedValue(Error('net::ERR_INTERNET_DISCONNECTED'));
+    if (kind === 'offline file hash' || kind === 'online file hash')
+      await writeFile(f.archive, Buffer.alloc(f.bytes.length));
+    if (kind === 'replaced') {
+      await rename(f.archive, f.archive + '.original');
+      await writeFile(f.archive, f.bytes, { mode: 0o600 });
+    }
+    mocks.fetch.mockClear();
+    const state = await service.install();
+    expect(mocks.fetch.mock.calls.filter(([url]) => url === regionLookup)).toHaveLength(1);
+    const valid = kind === 'same' || kind === 'offline intact';
+    expect(f.native.begin).toHaveBeenCalledTimes(valid ? 1 : 0);
+    if (valid) {
+      expect(state.phase).toBe('installing');
+      expect(prepareInstall).toHaveBeenCalledOnce();
+    } else if (kind !== 'signature' && kind !== 'manifest hash') {
+      expect(state).toMatchObject({ phase: 'available', availableVersion: f.update.version, progress: null });
+      expect(prepareInstall).toHaveBeenCalledTimes(kind === 'changed during save' ? 1 : 0);
+    } else {
+      expect(state).toMatchObject(failedPreflight);
+      expect(state.installCheck).toBeUndefined();
+      expect(prepareInstall).not.toHaveBeenCalled();
+      expect(await readFile(f.archive)).toEqual(f.bytes);
+      await service.dispose();
+      mocks.fetch.mockRejectedValue(Error('net::ERR_INTERNET_DISCONNECTED'));
+      const restart = f.create();
+      const offline = new UpdateService({
+        currentVersion: mocks.version, autoDownload: true, driver: restart.driver,
+        isInterviewActive: () => false, prepareInstall, emit() {},
+      });
+      await offline.start();
+      expect(await offline.install()).toMatchObject({ phase: 'error', availableVersion: null });
+      expect(prepareInstall).not.toHaveBeenCalled();
+      expect(restart.native.begin).not.toHaveBeenCalled();
+      expect(await readFile(f.archive)).toEqual(f.bytes);
+      await offline.dispose();
+    }
+    await service.dispose();
+  });
+
+async function failedInstallFixture(autoDownload = false) {
+  const f = setup();
+  const prepareInstall = vi.fn(async () => true);
+  const service = new UpdateService({
+    currentVersion: mocks.version, autoDownload, driver: f.driver,
+    isInterviewActive: () => false, prepareInstall, emit() {},
+  });
+  await service.start();
+  if (!autoDownload) await service.download();
+  expect(service.state().phase).toBe('downloaded');
+  mocks.fetch.mockImplementation(async (url: string) =>
+    url === regionLookup ? f.fetcher(url) : new Response(null, { status: 503 }));
+  expect(await service.install()).toMatchObject(failedPreflight);
+  expect(prepareInstall).not.toHaveBeenCalled();
+  expect(f.native.begin).not.toHaveBeenCalled();
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+  mocks.fetch.mockClear();
+  return { f, service, prepareInstall };
+}
+
+it.each(['intact', 'replaced', 'missing receipt'])(
+  'reuses only an owned relocated ZIP after the newer offer is withdrawn (%s)', async mode => {
+    const f = setup();
+    await f.driver.checkForUpdates();
+    await writeFile(f.archive, 'preserve original');
+    await f.driver.downloadUpdate();
+    const { completed } = JSON.parse(await readFile(f.stateFile, 'utf8'));
+    const relocated = path.join(path.dirname(f.archive), completed.archiveSlot + '-' + f.update.url);
+    const newer = setup(Buffer.from('newer'), '0.2.3', f.pair);
+    await f.driver.checkForUpdates(true);
+    await f.driver.downloadUpdate();
+    await f.driver.dispose();
+    const restart = f.create();
+    const prepareInstall = vi.fn(async () => true);
+    const service = new UpdateService({
+      currentVersion: mocks.version, autoDownload: false, driver: restart.driver,
+      isInterviewActive: () => false, prepareInstall, emit() {},
+    });
+    try {
+      await service.start();
+      expect(service.state()).toMatchObject({ phase: 'downloaded', availableVersion: newer.update.version });
+      if (mode === 'replaced') {
+        await rename(relocated, relocated + '.saved');
+        await writeFile(relocated, f.bytes, { mode: 0o600 });
+      }
+      if (mode === 'missing receipt') await unlink(path.join(f.cache, 'archive-ownership-v1.json'));
+      mocks.fetch.mockClear().mockImplementation(f.fetcher);
+      expect(await service.install()).toMatchObject({
+        phase: mode === 'intact' ? 'downloaded' : 'available', availableVersion: f.update.version,
+      });
+      expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith('.zip'))).toBe(false);
+      expect(prepareInstall).not.toHaveBeenCalled();
+      expect(restart.native.begin).not.toHaveBeenCalled();
+      expect(await readFile(f.archive, 'utf8')).toBe('preserve original');
+      expect(await readFile(relocated)).toEqual(f.bytes);
+    } finally {
+      await service.dispose();
+    }
+    if (mode !== 'intact') return;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + updateInterval + 1);
+    mocks.fetch.mockClear().mockRejectedValue(Error('net::ERR_INTERNET_DISCONNECTED'));
+    const offline = f.create();
+    await offline.driver.checkForUpdates();
+    expect(await offline.driver.restoreDownloadedUpdate()).toBe(true);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+it.each(['27.0', '26.0.0.1'])('keeps an incompatible retry (requires macOS %s) pending across restart', async minimum => {
+  const { f, service, prepareInstall } = await failedInstallFixture();
+  setup(Buffer.from('requires new macOS'), '0.2.3', f.pair, minimum);
+  expect(await service.check()).toMatchObject({ phase: 'error', availableVersion: null });
+  await service.dispose();
+  const restart = f.create();
+  const restored = new UpdateService({
+    currentVersion: mocks.version, autoDownload: false, driver: restart.driver,
+    isInterviewActive: () => false, prepareInstall, emit() {},
+  });
+  try {
+    await restored.start();
+    expect(restored.state()).toMatchObject({ phase: 'error', availableVersion: null });
+    mocks.fetch.mockClear().mockImplementation(f.fetcher);
+    expect(await restored.check()).toMatchObject({ phase: 'downloaded', availableVersion: f.update.version });
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+      regionLookup, expect.stringContaining(githubIndex), f.asset('github', 'latest-mac.yml'),
+    ]);
+    expect(prepareInstall).not.toHaveBeenCalled();
+    expect(restart.native.begin).not.toHaveBeenCalled();
+  } finally {
+    await restored.dispose();
+  }
+});
+
+it('retries immediately through a slow mirror, revalidates the intact ZIP and requires a new click', async () => {
+  const { f, service, prepareInstall } = await failedInstallFixture(true);
+  try {
+    const unavailable = { phase: 'error', availableVersion: null, progress: null };
+    expect(await service.check()).toMatchObject(unavailable);
+    mocks.fetch.mockImplementation(async (url: string) =>
+      url.endsWith('.yml') ? new Response('invalid') : f.fetcher(url));
+    expect(await service.check()).toMatchObject(unavailable);
+    expect(mocks.fetch.mock.calls.filter(([url]) => url === regionLookup)).toHaveLength(2);
+    expect(await readFile(f.archive)).toEqual(f.bytes);
+    const verify = vi.spyOn(archiveDownload, 'verifyDownload');
+    mocks.fetch.mockClear().mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.startsWith(githubIndex + '?')) return new Response(null, { status: 503 });
+      if (url === f.asset('cnb', 'latest-mac.yml')) {
+        // This ordinary user-initiated check must outlive the 3s install budget.
+        await new Promise(resolve => setTimeout(resolve, 3100));
+        init.signal?.throwIfAborted();
+      }
+      return f.fetcher(url);
+    });
+    const checking = service.check();
+    await service.check();
+    await service.install();
+    expect(await checking).toMatchObject({ phase: 'downloaded', availableVersion: f.update.version, error: null });
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+      regionLookup, expect.stringContaining(githubIndex), cnbReleaseIndex, f.asset('cnb', 'latest-mac.yml'),
+    ]);
+    expect(verify).toHaveBeenCalledOnce();
+    expect(prepareInstall).not.toHaveBeenCalled();
+    expect(f.native.begin).not.toHaveBeenCalled();
+    mocks.fetch.mockImplementation(f.fetcher);
+    expect((await service.install()).phase).toBe('installing');
+    expect(prepareInstall).toHaveBeenCalledOnce();
+    expect(f.native.begin).toHaveBeenCalledOnce();
+  } finally {
+    await service.dispose();
+  }
+}, 15000);
+
+it.each(['corrupt', 'automatic', 'replaced', 'newer', 'withdrawn'])(
+  'only offers the trusted result of a check after a rejected restart (%s)', async outcome => {
+    const automatic = outcome === 'automatic';
+    const { f, service, prepareInstall } = await failedInstallFixture(automatic);
+    try {
+      const withdrawn = outcome === 'withdrawn';
+      const damaged = outcome === 'corrupt' || automatic;
+      const version = withdrawn ? mocks.version : outcome === 'newer' ? '0.2.3' : f.update.version;
+      if (damaged) {
+        await writeFile(f.archive, Buffer.alloc(f.bytes.length));
+        mocks.fetch.mockImplementation(f.fetcher);
+      } else setup(Buffer.alloc(f.bytes.length, 7), version, f.pair);
+      const checked = await service.check();
+      expect(checked.availableVersion).toBe(withdrawn ? null : version);
+      if (automatic) {
+        expect(checked.phase).toBe('downloading');
+        await vi.waitFor(() => expect(service.state().phase).toBe('downloaded'));
+        expect(await readFile(f.archive)).toEqual(f.bytes);
+      } else {
+        expect(checked.phase).toBe(withdrawn ? 'idle' : 'available');
+        expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith('.zip'))).toBe(false);
+      }
+      expect(prepareInstall).not.toHaveBeenCalled();
+      expect(f.native.begin).not.toHaveBeenCalled();
+    } finally {
+      await service.dispose();
+    }
+  });
+
+it.each(['verifying', 'extracting', 'committed'])('honours a withdrawal up to Sparkle commit (%s)', async stage => {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const f = setup();
+  await f.driver.checkForUpdates();
+  await f.driver.downloadUpdate();
+  await f.driver.dispose();
+  now += updateInterval;
+  const restart = f.create();
+  const refresh = Promise.withResolvers<string>();
+  vi.spyOn(restart.driver, 'refreshDownloadedUpdate').mockReturnValue(refresh.promise);
+  const verifying = Promise.withResolvers<void>();
+  const quit = restart.driver.quitAndInstall.bind(restart.driver);
+  const install = vi.spyOn(restart.driver, 'quitAndInstall').mockImplementation((...args) => {
+    verifying.resolve();
+    return quit(...args);
+  });
+  const service = new UpdateService({
+    currentVersion: mocks.version, autoDownload: false, driver: restart.driver,
+    isInterviewActive: () => false, prepareInstall: async () => true, emit() {},
+  });
+  try {
+    await service.start();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const pending = service.install();
+    await Promise.race([verifying.promise, pending]);
+    expect(install).toHaveBeenCalledOnce();
+    if (stage !== 'verifying') {
+      await pending;
+      expect(restart.native.begin).toHaveBeenCalledOnce();
+      if (stage === 'committed') restart.event('ready');
+    }
+    refresh.resolve(mocks.version);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await pending;
+    if (stage !== 'verifying') restart.event('ready');
+    expect(restart.native.begin).toHaveBeenCalledTimes(stage === 'verifying' ? 0 : 1);
+    expect(restart.native.cancel).toHaveBeenCalledTimes(stage === 'extracting' ? 1 : 0);
+    expect(restart.native.commit).toHaveBeenCalledTimes(stage === 'committed' ? 1 : 0);
+    expect(service.state().phase).toBe(stage === 'committed' ? 'installing' : 'idle');
+  } finally {
+    refresh.resolve(mocks.version);
+    await service.dispose();
+  }
+});
+it.each(['0.2.1', '0.2.2', '0.2.3', 'offline', 'incompatible'])('silently refreshes an expired restored ZIP (%s)', async version => {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const f = setup();
+  await f.driver.checkForUpdates();
+  await f.driver.downloadUpdate();
+  await f.driver.dispose();
+  now += updateInterval;
+  if (version === 'offline') mocks.fetch.mockRejectedValue(Error('net::ERR_INTERNET_DISCONNECTED'));
+  else if (version === 'incompatible') setup(Buffer.from('requires new OS'), '0.2.3', f.pair, '27.0');
+  else if (version !== f.update.version) setup(Buffer.from('other release'), version, f.pair);
+  mocks.fetch.mockClear();
+  const restart = f.create();
+  const refresh = vi.spyOn(restart.driver, 'refreshDownloadedUpdate');
+  const emitted: string[] = [];
+  const service = new UpdateService({
+    currentVersion: mocks.version, autoDownload: false, driver: restart.driver,
+    isInterviewActive: () => false, prepareInstall: async () => true,
+    emit: state => emitted.push(state.phase),
+  });
+  await service.start();
+  expect(service.state()).toMatchObject({ phase: 'downloaded', availableVersion: f.update.version });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(refresh).toHaveBeenCalledOnce();
+  const result = refresh.mock.results[0].value;
+  if (version === 'offline') await expect(result).rejects.toThrow('net::ERR_INTERNET_DISCONNECTED');
+  else if (version === 'incompatible') await expect(result).rejects.toThrow('requires a newer macOS');
+  else await result;
+  const failed = version === 'offline' || version === 'incompatible';
+  const keep = failed || version === f.update.version;
+  await vi.waitFor(() => expect(service.state()).toMatchObject({
+    phase: keep ? 'downloaded' : version === mocks.version ? 'idle' : 'available',
+    availableVersion: keep ? f.update.version : version === mocks.version ? null : version,
+    lastCheckedAt: failed ? now - updateInterval : now, error: null,
+  }));
+  expect(emitted.slice(emitted.indexOf('downloaded'))).not.toContain('checking');
+  expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  if (version === 'incompatible') {
+    expect(await service.install()).toMatchObject(failedPreflight);
+    expect(restart.native.begin).not.toHaveBeenCalled();
+    mocks.fetch.mockImplementation(f.fetcher);
+    expect((await service.check()).phase).toBe('downloaded');
+    expect(restart.native.begin).not.toHaveBeenCalled();
+    await service.install();
+    expect(restart.native.begin).toHaveBeenCalledOnce();
+  } else if (keep) {
+    await service.install();
+    expect(restart.native.begin).toHaveBeenCalledOnce();
+  } else {
+    await service.install();
+    expect(restart.native.begin).not.toHaveBeenCalled();
+  }
+  await service.dispose();
+  mocks.fetch.mockClear();
+  const next = f.create().driver;
+  await next.checkForUpdates();
+  expect(await next.restoreDownloadedUpdate()).toBe(keep);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await readFile(f.archive)).toEqual(f.bytes);
+});
+
 it('rechecks a cached archive replaced between startup verification and restore', async () => {
   const f = setup();
   await f.driver.checkForUpdates();
@@ -389,7 +751,7 @@ it.each(['size', 'digest'])('downloads the same version after %s damage to the o
   expect(await restart.driver.restoreDownloadedUpdate()).toBe(false);
   expect(mocks.fetch).not.toHaveBeenCalled();
   await restart.driver.downloadUpdate();
-  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github')]);
   expect(await readFile(f.archive)).toEqual(f.bytes);
   expect(await restart.driver.restoreDownloadedUpdate()).toBe(true);
   expect(restart.native.begin).not.toHaveBeenCalled();
@@ -399,7 +761,7 @@ it('aborting a stream waits for cancellation, removes its owned partial, retains
   await f.driver.checkForUpdates();
   mocks.fetch.mockClear();
   const cancelled = vi.fn();
-  mocks.fetch.mockImplementationOnce(
+  mocks.fetch.mockImplementationOnce(f.fetcher).mockImplementationOnce(
     async () =>
       new Response(
         new ReadableStream({
@@ -422,7 +784,7 @@ it('aborting a stream waits for cancellation, removes its owned partial, retains
   await expect(access(f.archive + '.partial')).rejects.toThrow();
   expect(cancelled).toHaveBeenCalledOnce();
   expect(ready).not.toHaveBeenCalled();
-  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github')]);
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github')]);
   expect(await readFile(keep, 'utf8')).toBe('unrelated');
   const restart = f.create();
   expect(restart.driver.isAutomaticDownloadAllowed()).toBe(false);
@@ -463,7 +825,7 @@ it('dispose aborts and waits for an active read without late events, and repeate
   const f = setup();
   await f.driver.checkForUpdates();
   const cancelled = vi.fn();
-  mocks.fetch.mockImplementationOnce(
+  mocks.fetch.mockImplementationOnce(f.fetcher).mockImplementationOnce(
     async () =>
       new Response(
         new ReadableStream({
@@ -504,13 +866,16 @@ it('preserves an unknown cleanup directory and retries in an exclusive slot', as
   expect(await readFile(path.join(f.archive + '.partial', 'keep.txt'), 'utf8')).toBe('unknown');
 });
 
-it('cleans ordinary checksum failures durably without imposing an interruption cooldown', async () => {
+it.each([false, true])('cleans checksum failures without requesting a corrupt mirror twice (primary offline=%s)', async offline => {
   const f = setup();
   await f.driver.checkForUpdates();
   mocks.fetch.mockClear();
-  mocks.fetch.mockImplementation(async () => new Response(Buffer.alloc(f.bytes.length)));
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (offline && url === f.asset('github')) throw Error('Connection reset');
+    return new Response(Buffer.alloc(f.bytes.length));
+  });
   await expect(f.driver.downloadUpdate()).rejects.toThrow('checksum');
-  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github'), f.asset('cnb')]);
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github'), f.asset('cnb')]);
   await expect(access(f.archive + '.partial')).rejects.toThrow();
   await expect(access(f.archive)).rejects.toThrow();
   const state = JSON.parse(await readFile(f.stateFile, 'utf8'));
@@ -539,9 +904,16 @@ it.each([
   await f.driver.checkForUpdates();
   mocks.fetch.mockClear();
   await f.driver.downloadUpdate(undefined, methods);
-  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset(preferred), f.asset(mirror)]);
+  const requests = mocks.fetch.mock.calls;
+  expect(requests.map(([url]) => url)).toEqual([regionLookup, f.asset(preferred),
+    ...(failure === 'truncated body' ? [f.asset(mirror)] : []), f.asset(mirror)]);
+  if (failure === 'truncated body') {
+    // The second server ignores Range, so a new, clean full response is required.
+    expect(new Headers(requests[2][1].headers).get('Range')).toBe('bytes=1-199');
+    expect(new Headers(requests[3][1].headers).has('Range')).toBe(false);
+  }
   for (const [, init] of mocks.fetch.mock.calls) expect(init).toMatchObject({ credentials: 'omit' });
-  expect(progress.slice(-2)).toEqual([0, 100]);
+  expect(progress.slice(-2)).toEqual(failure === 'connection reset' ? [100] : [0, 100]);
   expect(methods).toHaveBeenCalledExactlyOnceWith('full');
   expect(ready).toHaveBeenCalledOnce();
   expect(await readFile(f.archive)).toEqual(f.bytes);
@@ -551,7 +923,7 @@ it.each([
 it.each([
   { country: 'GB', preferred: 'github', mirror: 'cnb' },
   { country: 'CN', preferred: 'cnb', mirror: 'github' },
-] as const)('uses the same release on $mirror when the $preferred manifest signature is invalid', async ({ country, preferred, mirror }) => {
+] as const)('authenticates with $mirror after an invalid $preferred manifest, then independently routes the pinned ZIP', async ({ country, preferred, mirror }) => {
   const f = setup();
   const preferredManifest = f.asset(preferred, 'latest-mac.yml');
   const mirrorManifest = f.asset(mirror, 'latest-mac.yml');
@@ -567,7 +939,7 @@ it.each([
   expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
     regionLookup,
     preferred === 'cnb' ? cnbReleaseIndex : expect.stringContaining(githubIndex + '?'),
-    preferredManifest, mirrorManifest, f.asset(mirror),
+    preferredManifest, mirrorManifest, regionLookup, f.asset(preferred),
   ]);
   expect(await readFile(f.archive)).toEqual(f.bytes);
 });
@@ -576,7 +948,7 @@ it('preserves a foreign final file that appears during an interrupted download a
   const f = setup();
   await f.driver.checkForUpdates();
   const controller = new AbortController();
-  mocks.fetch.mockImplementationOnce(
+  mocks.fetch.mockImplementationOnce(f.fetcher).mockImplementationOnce(
     async () =>
       new Response(
         new ReadableStream({
@@ -654,7 +1026,7 @@ it.each(['missing', 'invalid'])('does not adopt an existing signed ZIP when a do
   expect(recovered.completed).toBeUndefined();
   expect(driver.isAutomaticDownloadAllowed()).toBe(false);
   await driver.downloadUpdate();
-  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github')]);
   expect(JSON.parse(await readFile(f.stateFile, 'utf8')).completed.archiveSlot).toMatch(/^[a-f0-9]{32}$/);
   expect(archiveDownload.partialIdentity(await lstat(f.archive, { bigint: true }))).toBe(original);
   expect(await readFile(f.archive)).toEqual(f.bytes);
@@ -851,7 +1223,7 @@ it.each(['empty', 'filled', 'replaced'])('retires only a newly claimed empty par
     throw Error('synthetic journal write failure');
   });
   await expect(f.driver.downloadUpdate()).rejects.toThrow('journal write failure');
-  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github')]);
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github')]);
   await f.driver.downloadUpdate();
   expect(await f.driver.restoreDownloadedUpdate()).toBe(true);
   if (mode === 'empty') await expect(access(partial)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1065,7 +1437,7 @@ it('retains the installed ZIP as the differential baseline and reclaims only sup
   expect(await readFile(unknown, 'utf8')).toBe('protected unknown recovery baseline');
 });
 
-it('restores the older baseline plan after a restart and upgrades directly to the same target ZIP', async () => {
+it.each(['valid', 'disk full', 'unreadable', 'reopen denied', 'bad digest'])('restores the older baseline plan after a restart (%s)', async mode => {
   mocks.version = '1.5.1';
   const base = Buffer.alloc(4096, 23);
   const suffix = Buffer.from('end');
@@ -1086,8 +1458,10 @@ it('restores the older baseline plan after a restart and upgrades directly to th
   mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === f.asset('github', olderDelta.url)) return new Response(plan);
     if (url === f.asset('github')) {
+      if (!new Headers(init?.headers).has('range')) return new Response(f.bytes);
       expect(new Headers(init?.headers).get('range')).toBe('bytes=4096-4098');
-      return new Response(suffix, { status: 206, headers: { 'content-range': 'bytes 4096-4098/4099' } });
+      return new Response(mode === 'bad digest' ? 'bad' : suffix,
+        { status: 206, headers: { 'content-range': 'bytes 4096-4098/4099' } });
     }
     const response = await f.fetcher(url);
     if (!url.startsWith(githubIndex + '?')) return response;
@@ -1103,9 +1477,44 @@ it('restores the older baseline plan after a restart and upgrades directly to th
   const restarted = f.create().driver;
   await restarted.checkForUpdates();
   const method = vi.fn();
+  if (mode === 'bad digest') {
+    const progress: number[] = [];
+    restarted.on('download-progress', ({ percent }) => progress.push(percent));
+    let beforeFull: number[] | undefined;
+    method.mockImplementation((name: string) => {
+      if (name === 'full_fallback') beforeFull = [...progress];
+    });
+    await restarted.downloadUpdate(undefined, method);
+    expect(beforeFull?.slice(-2)).toEqual([100, 0]);
+    expect(progress.at(-1)).toBe(100);
+    expect(await readFile(f.archive)).toEqual(f.bytes);
+    return;
+  }
+  if (mode === 'disk full') {
+    const failure = Object.assign(Error('disk full'), { code: 'ENOSPC' });
+    vi.spyOn(archiveDownload, 'writeUpdateBytes').mockRejectedValueOnce(failure);
+    await expect(restarted.downloadUpdate(undefined, method)).rejects.toBe(failure);
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github', olderDelta.url)]);
+    await expect(access(f.archive + '.partial')).rejects.toMatchObject({ code: 'ENOENT' });
+    return;
+  }
+  if (mode === 'unreadable' || mode === 'reopen denied') {
+    const failure = Object.assign(Error('unreadable baseline'), { code: 'EACCES' });
+    if (mode === 'unreadable') {
+      const verify = archiveDownload.verifyDownload;
+      vi.spyOn(archiveDownload, 'verifyDownload').mockImplementation((file, ...args) =>
+        file.endsWith('VoxCue-1.5.1-arm64.zip') ? Promise.reject(failure) : verify(file, ...args));
+    } else vi.spyOn(archiveDownload, 'openArchive').mockRejectedValueOnce(failure);
+    await restarted.downloadUpdate(undefined, method);
+    expect(method).toHaveBeenLastCalledWith(mode === 'unreadable' ? 'full' : 'full_fallback');
+    expect(mocks.fetch.mock.calls.at(-1)?.[0]).toBe(f.asset('github'));
+    expect(await readFile(f.archive)).toEqual(f.bytes);
+    expect(await readFile(path.join(path.dirname(f.archive), 'VoxCue-1.5.1-arm64.zip'))).toEqual(base);
+    return;
+  }
   await restarted.downloadUpdate(undefined, method);
   expect(method).toHaveBeenCalledExactlyOnceWith('delta');
-  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([f.asset('github', olderDelta.url), f.asset('github')]);
+  expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([regionLookup, f.asset('github', olderDelta.url), f.asset('github')]);
   expect(await readFile(f.archive)).toEqual(f.bytes);
 });
 

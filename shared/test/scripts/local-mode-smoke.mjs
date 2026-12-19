@@ -49,7 +49,16 @@ CloudAccountClient.prototype.snapshot = function () {
   return globalThis.unavailableCredentials ? { ...state, signInUnavailable: globalThis.unavailableCredentials } : state;
 };
 globalThis.localCloudCalls = [];
-CloudAccountClient.prototype.call = function(call) { globalThis.localCloudCalls.push(call.action); return original.call(this, call); };
+let challenges = 0;
+CloudAccountClient.prototype.call = function(call) {
+  if (call.action === 'code' && call.email === 'resend@example.test') {
+    challenges++;
+    return Promise.resolve({ ok: true, state: this.snapshot(),
+      challenge: { id: 'synthetic-' + challenges, retryAfterSeconds: 1, expiresInSeconds: challenges === 2 ? 4 : 60 } });
+  }
+  globalThis.localCloudCalls.push(call.action);
+  return original.call(this, call);
+};
 require(path.join(root, 'dist-electron/shared/electron/main.js'));
 `,
 );
@@ -104,6 +113,25 @@ try {
       await captureRequested(login, `login-${dark ? 'dark' : 'light'}-${size.width}`);
     }
   }
+  await login.getByRole('button', { name: '注册', exact: true }).click();
+  await login.getByLabel('邮箱', { exact: true }).fill('resend@example.test');
+  await login.getByRole('checkbox', { name: /VoxCue 用户服务协议/ }).check();
+  const requestCode = login.getByRole('button', { name: '获取验证码', exact: true });
+  const code = login.getByLabel('邮箱验证码', { exact: true });
+  const create = login.getByRole('button', { name: '创建账号', exact: true });
+  await requestCode.click();
+  await code.fill('123456');
+  await requestCode.click();
+  await login.waitForFunction(() => [...document.querySelectorAll('.cloud-code-inputs input')].every(input => !input.value));
+  await code.fill('654321');
+  assert.ok(await create.isEnabled());
+  await login.getByRole('alert').filter({ hasText: '验证码已过期，请重新获取。' }).waitFor();
+  assert.ok(await create.isDisabled());
+  assert.equal(await code.inputValue(), '');
+  await requestCode.click();
+  await code.fill('123456');
+  assert.ok(await create.isEnabled());
+  await login.getByRole('button', { name: '返回登录', exact: true }).click();
   // Skipping does not submit or validate the email/password form.
   await login.getByLabel('邮箱', { exact: true }).fill('invalid');
   const startupCalls = await app.evaluate(() => globalThis.localCloudCalls);
@@ -244,11 +272,21 @@ try {
   await main.evaluate(() => localStorage.setItem('copilot-personal-info-v1',
     JSON.stringify({ name: '本地合成用户', jobDescription: '合成岗位', background: '合成简历' })));
   await main.reload();
+  await app.evaluate(({ ipcMain }) => {
+    const accounts = ipcMain._invokeHandlers.get('auth:accounts');
+    ipcMain.removeHandler('auth:accounts');
+    ipcMain.handle('auth:accounts', async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return accounts(...args);
+    });
+  });
   await main.getByRole('button', { name: '生成技能', exact: true }).click();
   const aiSettings = main.getByRole('dialog', { name: '设置', exact: true });
   for (const service of ['chatgpt', 'copilot']) {
     await assertSettingsHighlight(aiSettings.locator(`[data-settings-target="${service}"]`));
   }
+  const loginAction = aiSettings.locator('[data-settings-target="chatgpt"]').getByRole('button', { name: '登录', exact: true });
+  assert.ok(await loginAction.evaluate(button => button === document.activeElement), 'Focus must wait until login is visible');
   await aiSettings.getByRole('button', { name: '关闭设置', exact: true }).click();
   settings = await settingsFor(main);
   const exportPanel = settings.getByRole('region', { name: '导出资料', exact: true });

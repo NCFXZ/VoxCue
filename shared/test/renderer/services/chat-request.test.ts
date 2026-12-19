@@ -4,6 +4,7 @@ import { readDroppedFiles, stageAttachments } from '../../../../shared/src/servi
 import {
   CHAT_FILE_BYTES_LIMIT,
   CHAT_FILE_LIMIT,
+  CHAT_FILE_NAME_LIMIT,
   CHAT_TEXT_LIMIT,
   CHAT_TURN_LIMIT,
 } from '../../../../shared/electron/contracts/chat';
@@ -23,7 +24,17 @@ function attachment(name: string, size = 1) {
   return { value: { name, file }, read };
 }
 
-function droppedFolder(batches: File[][]): DataTransfer {
+function droppedFile(file: File, beforeRead?: () => void) {
+  return {
+    name: file.name,
+    isFile: true,
+    file(receive: (file: File) => void) {
+      beforeRead?.();
+      receive(file);
+    },
+  };
+}
+function droppedFolder(batches: File[][], beforeRead?: () => void): DataTransfer {
   return {
     items: [
       {
@@ -34,13 +45,7 @@ function droppedFolder(batches: File[][]): DataTransfer {
             let batch = 0;
             return {
               readEntries(success: (entries: unknown[]) => void) {
-                success(
-                  (batches[batch++] ?? []).map((file) => ({
-                    name: file.name,
-                    isFile: true,
-                    file: (receive: (file: File) => void) => receive(file),
-                  })),
-                );
+                success((batches[batch++] ?? []).map(file => droppedFile(file, beforeRead)));
               },
             };
           },
@@ -52,6 +57,20 @@ function droppedFolder(batches: File[][]): DataTransfer {
 }
 
 describe('preparation attachment staging', () => {
+  it('checks the relative path before staging and requires a real file extension', () => {
+    const nested = (length: number) => {
+      const file = new File(['test'], 'notes.TXT');
+      const folder = 'a'.repeat(145) + '/';
+      const path = folder + 'b'.repeat(length - folder.length - file.name.length - 1) + '/' + file.name;
+      return Object.defineProperty(file, 'webkitRelativePath', { value: path });
+    };
+    const accepted = stageAttachments([], [nested(CHAT_FILE_NAME_LIMIT)]);
+    expect(accepted[0].name).toHaveLength(CHAT_FILE_NAME_LIMIT);
+    expect(() => stageAttachments(accepted, [nested(CHAT_FILE_NAME_LIMIT + 1)])).toThrow('附件路径过长');
+    expect(() => stageAttachments(accepted, [new File(['test'], 'pdf')])).toThrow('不支持的文件格式');
+    expect(accepted).toHaveLength(1);
+  });
+
   it('allows replacement at the count limit and leaves staged files intact if a batch overflows', () => {
     const files = Array.from(
       { length: CHAT_FILE_LIMIT },
@@ -94,16 +113,49 @@ describe('preparation attachment staging', () => {
     expect(stageAttachments([], result)).toHaveLength(CHAT_FILE_LIMIT);
   });
 
-  it('rejects a directory whose later batch exceeds the attachment count limit', async () => {
+  it.each(['first.txt', 'folder/first.txt', 'folder/'])(
+    'releases the slot for %s cancelled after it was read in an unfinished batch',
+    async (name) => {
+      const first = new File(['x'], 'first.txt');
+      const previous = name === first.name
+        ? { webkitGetAsEntry: () => droppedFile(first) }
+        : droppedFolder([[first]]).items[0];
+      const files = Array.from({ length: CHAT_FILE_LIMIT }, (_, i) => new File(['x'], `${i}.txt`));
+      const excluded = new Set<string>();
+      let cancel: (name: string) => void;
+      const cancelPrevious = () => {
+        excluded.add(name);
+        cancel(name);
+      };
+      const items = [previous, ...files.map((file, index) => ({
+        webkitGetAsEntry: () => droppedFile(file, index === 0 ? cancelPrevious : undefined),
+      }))];
+      const result = await readDroppedFiles({ items } as unknown as DataTransfer, undefined, (_, abort) => {
+        cancel = abort;
+        return excluded;
+      });
+      expect(result.map(file => file.name)).toEqual(files.map(file => file.name));
+    },
+  );
+
+  it('rejects a directory before reading an excess file in a later batch', async () => {
     const files = Array.from(
       { length: CHAT_FILE_LIMIT + 1 },
       (_, index) => new File(['x'], `${index}.txt`),
     );
-    await expect(
-      readDroppedFiles(
-        droppedFolder([files.slice(0, CHAT_FILE_LIMIT), files.slice(CHAT_FILE_LIMIT)]),
-      ),
-    ).rejects.toThrow('每条消息最多添加 20 个文件。');
+    const read = vi.fn();
+    const drop = droppedFolder([files.slice(0, CHAT_FILE_LIMIT), files.slice(CHAT_FILE_LIMIT)], read);
+    await expect(readDroppedFiles(drop)).rejects.toThrow('每条消息最多添加 20 个文件。');
+    expect(read).toHaveBeenCalledTimes(CHAT_FILE_LIMIT);
+  });
+
+  it('counts excluded entries towards the 500 entry traversal budget', async () => {
+    const files = Array.from({ length: 500 }, (_, i) => new File(['x'], `${i}.txt`));
+    const excluded = new Set(files.map(file => 'folder/' + file.name));
+    const read = vi.fn();
+    await expect(readDroppedFiles(droppedFolder([files], read), undefined, () => excluded))
+      .rejects.toThrow('文件夹内容过多');
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

@@ -295,7 +295,8 @@ export class SpeechEngine {
     s.stream.inputFinished();
     while (this.recognizer.isReady(s.stream)) this.recognizer.decode(s.stream);
     const text = String(this.recognizer.getResult(s.stream).text ?? '').trim();
-    if (text)
+    // An empty final retracts a partial already shown for this stream.
+    if (text || s.text)
       this.emit({
         type: 'segment',
         segment: {

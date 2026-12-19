@@ -16,7 +16,7 @@ export function SyncConflictNotice() {
       title={t('资料冲突')}
       label={t('资料冲突')}
       detail={t('有 {0} 条资料在本地与云端存在冲突。', [count])}
-      onSettings={openSettings}
+      onSettings={() => openSettings()}
     />
   );
 }

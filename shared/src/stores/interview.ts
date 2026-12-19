@@ -3,6 +3,7 @@ import { isApiProvider } from '../../electron/contracts/apiConnections';
 import { useShallow } from 'zustand/react/shallow';
 import { telemetryUuid } from '../../electron/contracts/telemetry';
 import type { Answer, Transcript } from '../services/contracts';
+import { userError } from '../services/errors';
 import { mockAI, createMockSpeech } from '../services/mock';
 import { useHistory } from './history';
 import type { InterviewRecord } from '../services/history';
@@ -47,6 +48,7 @@ interface InterviewState {
   recording: boolean;
   recordingWanted: boolean;
   recordingBusy: boolean;
+  recordingNotice: string | null;
   hadRecording: boolean;
   setRecording(enabled: boolean): Promise<void>;
   knowledgeBaseName?: string;
@@ -54,6 +56,7 @@ interface InterviewState {
   initialize(configuration: InterviewConfiguration, inputState?: InterviewInputState, destination?: string): void;
   pendingQuestion: string;
   draftQuestion: string;
+  latestQuestionId: string | null;
   inputDraft: string | null;
   inputDraftRevision: number;
   inputDraftComposing: boolean;
@@ -76,6 +79,7 @@ interface InterviewState {
   status: Status;
   autoAnswer: boolean;
   updatingModel: boolean;
+  modelUpdateError: string | null;
   updateModel(modelId: string, effort: ReasoningEffort | 'auto', models?: readonly ChatModel[]): Promise<boolean>;
   audioLevels: AudioLevels;
   reconnecting: boolean;
@@ -122,6 +126,21 @@ interface InterviewState {
 type AnswerSnapshot = Pick<InterviewState, 'sessionId' | 'answers'>;
 export function appendedAnswer(before: AnswerSnapshot, after: AnswerSnapshot) {
   if (before.sessionId === after.sessionId) return after.answers[before.answers.length];
+}
+
+// Track the last admitted question explicitly. A change of input can leave
+// no transcript rows at all between two stretches of the same input mode.
+export function latestInterviewQuestion(
+  state: Pick<InterviewState, 'draftQuestion' | 'mode' | 'latestQuestionId' | 'transcripts'>,
+) {
+  if (state.draftQuestion) return state.draftQuestion;
+  if (state.mode === 'mock') return state.transcripts.at(-1)?.text ?? '';
+  if (!state.latestQuestionId) return '';
+  for (let i = state.transcripts.length - 1; i >= 0; i--) {
+    const row = state.transcripts[i];
+    if (row.id === state.latestQuestionId) return row.text;
+  }
+  return '';
 }
 
 let speechController: AbortController | undefined;
@@ -185,10 +204,12 @@ function transcriptPosition(id: string) {
   if (position === undefined) transcriptPositions.set(id, position = transcriptPositions.size);
   return position;
 }
-function questionDraft(transcripts: Transcript[], source: AudioSource) {
+// Rebuild from the last valid prefix. The full buffer may exceed the submission
+// limit and must remain intact for validation and manual editing.
+function questionDraft(transcripts: Transcript[], source: AudioSource, pending = '') {
   const interim = transcripts.filter(row => row.source === source && !row.final && !submittedInterim.has(row.id))
     .map(row => row.text).join(' ');
-  return [questions.text(source), interim].filter(Boolean).join(' ');
+  return [pending, interim].filter(Boolean).join(' ');
 }
 let inputDraftSource = '';
 const id = () => String(++sequence);
@@ -198,6 +219,19 @@ const stop = () => {
   speechController?.abort();
   answerController?.abort();
 };
+function automaticInputAvailable(state: InterviewState) {
+  if (state.reconnecting || state.inputChanging || state.status !== 'running' || state.speech.state !== 'running')
+    return false;
+  return questionSource(state.inputMode) === 'microphone'
+    ? !state.microphoneMuted && !state.microphoneToggling
+    : !state.systemAudioMuted && !state.systemAudioToggling;
+}
+// Recheck the current gate and buffer when a blocker clears. Speech or a
+// manual action may have extended or cancelled the question in the meantime.
+function submitReadyQuestion(state: InterviewState) {
+  if (automaticQuestionReady && state.autoAnswer && !state.generating && !state.updatingModel)
+    void state.submitTranscript(undefined, false, true);
+}
 async function changeInput(value: InterviewInputState, action: 'mode' | 'microphone' | 'system') {
   const state = useInterview.getState();
   if (
@@ -227,8 +261,10 @@ async function changeInput(value: InterviewInputState, action: 'mode' | 'microph
       : action === 'system'
         ? '系统音频切换失败，请重试。'
         : '麦克风切换失败，请重试。';
-  if (action === 'system' && value.systemAudioMuted && state.inputMode === 'remote') {
-    automaticQuestion.reset();
+  // Block queued sends during confirmation. A rejected mode change can still
+  // reach the original deadline on fresh audio progress from the same source.
+  if (action === 'mode' || action === questionSource(state.inputMode)) {
+    if (action !== 'mode') automaticQuestion.reset();
     automaticQuestionReady = false;
   }
   useInterview.setState({ [flag]: true, error: null });
@@ -281,14 +317,15 @@ async function changeInput(value: InterviewInputState, action: 'mode' | 'microph
           ? { system: undefined }
           : {}),
       },
-      ...(modeChanged ? { pendingQuestion: '', draftQuestion: '' } : {}),
+      ...(modeChanged ? { pendingQuestion: '', draftQuestion: '', latestQuestionId: null } : {}),
     });
     return true;
   } catch (error) {
-    if (attempt === startAttempt && useInterview.getState().sessionId === session)
-      useInterview.setState({
-        error: error instanceof Error ? error.message : failure,
-      });
+    const current = useInterview.getState();
+    if (attempt === startAttempt && current.sessionId === session) {
+      const message = userError(error, failure);
+      useInterview.setState({ error: current.speechError === message ? null : message });
+    }
     return false;
   } finally {
     if (attempt === startAttempt && useInterview.getState().sessionId === session)
@@ -304,17 +341,25 @@ export const useInterview = create<InterviewState>((set, get) => ({
   recording: false,
   recordingWanted: false,
   recordingBusy: false,
+  recordingNotice: null,
   hadRecording: false,
   async setRecording(enabled) {
-    const { sessionId, recordingBusy, speech, mode } = get();
+    const { sessionId, recordingBusy, speech, mode, recordingNotice } = get();
     if (!sessionId || recordingBusy || finishingSession || mode !== 'local' || speech.state !== 'running') return;
     set({ recordingBusy: true, recordingWanted: enabled });
     try {
       const active = await window.desktop!.setInterviewRecording(sessionId, enabled);
-      if (get().sessionId === sessionId && !finishingSession && get().speech.state === 'running')
-        set({ recording: active, hadRecording: get().hadRecording || active });
+      const current = get();
+      if (current.sessionId === sessionId && !finishingSession && current.speech.state === 'running' &&
+          current.recordingWanted === enabled) {
+        // The writer can report a final flush error before "stop" resolves.
+        const recovered = active === enabled && (active || current.recordingNotice === recordingNotice);
+        set({ recording: active, hadRecording: current.hadRecording || active,
+          ...(recovered ? { recordingNotice: null } : {}) });
+      }
     } catch {
-      if (get().sessionId === sessionId) set({ recordingWanted: get().recording, error: '无法切换录音，请检查本地存储和音频状态。' });
+      if (get().sessionId === sessionId)
+        set({ recordingWanted: get().recording, recordingNotice: get().recordingNotice ?? '无法切换录音，请检查本地存储和音频状态。' });
     } finally {
       if (get().sessionId === sessionId) set({ recordingBusy: false });
     }
@@ -341,6 +386,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
   },
   pendingQuestion: '',
   draftQuestion: '',
+  latestQuestionId: null,
   inputDraft: null,
   inputDraftRevision: 0,
   inputDraftComposing: false,
@@ -361,7 +407,10 @@ export const useInterview = create<InterviewState>((set, get) => ({
   },
   submitInput({ expectedRevision, fallbackQuestion = '' } = {}) {
     const state = get();
-    if (expectedRevision !== undefined && expectedRevision !== state.inputDraftRevision) {
+    if (expectedRevision !== undefined && (
+      expectedRevision !== state.inputDraftRevision ||
+      (fallbackQuestion && !state.inputDraft?.trim() && fallbackQuestion !== latestInterviewQuestion(state))
+    )) {
       set({ error: '输入已变化，请确认内容后重新发送。' });
       return false;
     }
@@ -416,13 +465,16 @@ export const useInterview = create<InterviewState>((set, get) => ({
     if (value.mode || value.inputMode) {
       questions.clear();
       submittedInterim.clear();
-      set({ pendingQuestion: '', draftQuestion: '' });
+      set({ pendingQuestion: '', draftQuestion: '', latestQuestionId: null });
     }
   },
   async submitTranscript(editedQuestion, includeScreenshots = false, automatic = false) {
     if (finishingSession || get().status === 'ended') return;
+    if (automatic && !automaticInputAvailable(get())) return;
+    const withScreenshots = includeScreenshots || automatic;
+    if (withScreenshots && get().capturingScreenshot) return;
     try {
-      const screenshotIds = includeScreenshots || automatic
+      const screenshotIds = withScreenshots
         ? get().screenshots
             .filter((shot) => !pendingScreenshotRemovals.has(shot.id))
             .map((shot) => shot.id)
@@ -439,8 +491,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       if (
         (!question.trim() && (automatic || !screenshotIds.length)) ||
         get().generating ||
-        get().updatingModel ||
-        (includeScreenshots && get().capturingScreenshot)
+        get().updatingModel
       )
         return;
       if (automatic && isAutomaticQuestionFiller(question)) {
@@ -490,10 +541,11 @@ export const useInterview = create<InterviewState>((set, get) => ({
   switchingSpeech: false,
   speechSwitchError: null,
   updatingModel: false,
+  modelUpdateError: null,
   async updateModel(modelId, effort, models) {
     if (finishingSession || get().updatingModel || get().status === 'ended') return false;
     const session = get().sessionId;
-    set({ updatingModel: true });
+    set({ updatingModel: true, modelUpdateError: null });
     try {
       const result = await window.desktop!.updateInterviewModel({ modelId, effort });
       if (get().sessionId !== session || get().status === 'ended') return false;
@@ -504,16 +556,14 @@ export const useInterview = create<InterviewState>((set, get) => ({
         rememberServiceModel('interview', service, selection);
       set(selection);
       return true;
+    } catch (error) {
+      if (get().sessionId === session && get().status !== 'ended' && !finishingSession)
+        set({ modelUpdateError: userError(error, '模型设置失败。') });
+      return false;
     } finally {
       if (get().sessionId === session) {
         set({ updatingModel: false });
-        if (
-          automaticQuestionReady &&
-          get().autoAnswer &&
-          get().status === 'running' &&
-          !get().generating
-        )
-          void get().submitTranscript(undefined, false, true);
+        submitReadyQuestion(get());
       }
     }
   },
@@ -532,7 +582,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     try {
       await window.desktop!.controlInterviewSpeechSwitch(id, action);
     } catch {
-      if (get().sessionId === session && get().speech.switchId === id)
+      if (get().sessionId === session && get().switchingSpeech && get().speech.switchId === id)
         set({ speechSwitchError: '语音切换操作失败，请重试。' });
     }
   },
@@ -568,12 +618,15 @@ export const useInterview = create<InterviewState>((set, get) => ({
         if (attempt !== startAttempt || get().sessionId !== session || get().status === 'ended')
           return false;
         if (result.state !== 'running') throw Error(result.error ?? '语音切换失败，仍使用原配置。');
-        if (result.switchCancelled) return 'cancelled';
-        set({ speech: result, options });
+        if (result.switchCancelled) {
+          set({ speechSwitchError: null });
+          return 'cancelled';
+        }
+        set({ speech: result, options, speechSwitchError: null });
         return true;
       } catch (error) {
         if (attempt === startAttempt && get().sessionId === session)
-          set({ speechSwitchError: (error as Error).message });
+          set({ speechSwitchError: userError(error, '语音切换失败，仍使用原配置。') });
         return false;
       } finally {
         if (attempt === startAttempt && get().sessionId === session)
@@ -586,6 +639,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     set({
       reconnecting: true,
       draftQuestion: get().pendingQuestion,
+      latestQuestionId: null,
       speechSwitchError: null,
       status: 'paused',
       speechError: null,
@@ -618,7 +672,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     } catch (error) {
       if (attempt === startAttempt)
         set({
-          speechError: (error as Error).message,
+          speechError: userError(error, '音频连接失败，请重试。'),
           speech: { ...get().speech, state: 'error' },
           status: 'paused',
         });
@@ -670,6 +724,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     if (finishingSession || get().status === 'ended') return;
     if (get().capturingScreenshot || get().generating || get().screenshots.length >= 5) return;
     const epoch = screenshotEpoch;
+    let failure: string | undefined;
     set({ capturingScreenshot: true, error: null });
     try {
       if (!get().aiEnabled || !window.desktop) throw Error('截图回答需要先连接模型服务。');
@@ -679,9 +734,14 @@ export const useInterview = create<InterviewState>((set, get) => ({
       if (!result.screenshot) throw Error('未能获取截图，请重试。');
       set((state) => ({ screenshots: [...state.screenshots, result.screenshot!] }));
     } catch (error) {
-      if (epoch === screenshotEpoch) set({ error: (error as Error).message });
+      failure = userError(error, '未能获取截图，请重试。');
     } finally {
-      if (epoch === screenshotEpoch) set({ capturingScreenshot: false });
+      if (epoch === screenshotEpoch) {
+        set({ capturingScreenshot: false });
+        submitReadyQuestion(get());
+        // Starting an answer clears the previous error. Keep capture failures visible.
+        if (failure && !get().error) set({ error: failure });
+      }
     }
   },
   async removeScreenshot(id) {
@@ -695,7 +755,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
         throw Error(result && !result.ok ? result.error.message : '移除截图失败，请重试。');
       set((state) => ({ screenshots: state.screenshots.filter((shot) => shot.id !== id) }));
     } catch (error) {
-      if (epoch === screenshotEpoch) set({ error: (error as Error).message });
+      if (epoch === screenshotEpoch) set({ error: userError(error, '移除截图失败，请重试。') });
     } finally {
       if (epoch === screenshotEpoch) pendingScreenshotRemovals.delete(id);
     }
@@ -773,10 +833,13 @@ export const useInterview = create<InterviewState>((set, get) => ({
           answers: [],
           pendingQuestion: '',
           draftQuestion: '',
+          latestQuestionId: null,
           audioLevels: {},
           reconnecting: false,
           switchingSpeech: false,
           speechSwitchError: null,
+          modelUpdateError: null,
+          updatingModel: false,
           recording: false,
           recordingWanted: false,
           recordingBusy: false,
@@ -786,6 +849,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
           endedAt: null,
           transcriptTailIncomplete: false,
           recordingError: null,
+          recordingNotice: null,
         });
       }
       unsubscribeSpeech?.();
@@ -816,24 +880,13 @@ export const useInterview = create<InterviewState>((set, get) => ({
         if (event.type === 'audio-progress') {
           if (
             event.source !== questionSource(get().inputMode) ||
-            get().reconnecting ||
-            get().inputChanging ||
-            (get().inputMode === 'transcription' && get().microphoneToggling) ||
-            (get().inputMode === 'transcription' && get().microphoneMuted) ||
+            !automaticInputAvailable(get()) ||
             finishingSession === get().sessionId
           )
             return;
           automaticQuestion.progress(event, questionSource(get().inputMode));
           automaticQuestionReady = automaticQuestion.ready();
-          if (
-            automaticQuestionReady &&
-            get().status === 'running' &&
-            get().speech.state === 'running' &&
-            get().autoAnswer &&
-            !get().generating &&
-            !get().updatingModel
-          )
-            void get().submitTranscript(undefined, false, true);
+          submitReadyQuestion(get());
           return;
         }
         if (event.type === 'activity')
@@ -861,7 +914,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
             automaticQuestion.cancel();
             automaticQuestionReady = false;
             questions.clear();
-            set({ pendingQuestion: '', draftQuestion: questionDraft(get().transcripts, event.source) });
+            set({ pendingQuestion: '', draftQuestion: questionDraft(get().transcripts, event.source), latestQuestionId: null });
           }
         }
         if (event.type === 'speech-start' && event.source === questionSource(get().inputMode)) {
@@ -869,14 +922,19 @@ export const useInterview = create<InterviewState>((set, get) => ({
           automaticQuestionReady = false;
         }
         if (event.type === 'recording') {
-          set({ recording: event.active, hadRecording: get().hadRecording || event.active,
-            ...(event.error ? { error: event.error, recordingError: event.error, recordingWanted: false } : {}) });
+          // A retry can clear the live warning, but the recording gap belongs in the archive.
+          set({
+            recording: event.active,
+            hadRecording: get().hadRecording || event.active,
+            recordingNotice: event.error ?? (event.active ? null : get().recordingNotice),
+            ...(event.error ? { recordingError: event.error, recordingWanted: false } : {}),
+          });
           return;
         }
         if (event.type === 'status') {
           if (event.status.state === 'error') {
             retireInterim(get().transcripts);
-            set({ draftQuestion: get().pendingQuestion });
+            set({ draftQuestion: get().pendingQuestion, latestQuestionId: null });
           }
           const restartingRecording = event.status.state === 'running' && get().speech.state !== 'running' && get().recordingWanted;
           if (event.status.state !== 'running') {
@@ -916,11 +974,13 @@ export const useInterview = create<InterviewState>((set, get) => ({
         }
         if (event.type === 'segment') {
           const segment = event.segment;
-          if (segment.continuationOf && submittedInterim.has(segment.continuationOf))
-            submittedInterim.add(segment.id);
           const index = get().transcripts.findIndex((t) => t.id === segment.id);
           const existing = get().transcripts[index];
           if (existing?.final || (!existing && submittedInterim.has(segment.id))) return;
+          // A Qwen split creates a new transcript row even when its text was
+          // already submitted. Carry suppression forward only after admission.
+          if (segment.continuationOf && submittedInterim.has(segment.continuationOf))
+            submittedInterim.add(segment.id);
           if (segment.final && !segment.text.trim()) {
             // An empty final retracts an unconfirmed partial. Keep its id retired
             // so a late partial cannot recreate it or enter a later question.
@@ -930,7 +990,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
             if (segment.source === questionSource(get().inputMode)) {
               automaticQuestion.cancel();
               automaticQuestionReady = false;
-              set({ draftQuestion: questionDraft(transcripts, segment.source) });
+              set({ draftQuestion: questionDraft(transcripts, segment.source, get().pendingQuestion) });
             }
             return;
           }
@@ -950,13 +1010,16 @@ export const useInterview = create<InterviewState>((set, get) => ({
           // Only the confirmed question input can enter the draft and automatic-answer gate.
           if (segment.source !== questionSource(get().inputMode)) return;
           if (get().reconnecting) return;
-          if (get().inputChanging) return;
+          if (get().inputChanging) {
+            automaticQuestion.cancel();
+            return;
+          }
           if (finishingSession === get().sessionId) return;
           if (segment.reason === 'discontinuity') {
             automaticQuestion.cancel();
             automaticQuestionReady = false;
             questions.clear();
-            set({ pendingQuestion: '', draftQuestion: '' });
+            set({ pendingQuestion: '', draftQuestion: '', latestQuestionId: null });
             return;
           }
           if (submittedInterim.has(segment.id)) return;
@@ -968,25 +1031,17 @@ export const useInterview = create<InterviewState>((set, get) => ({
               set({ pendingQuestion: questions.text(questionSource(get().inputMode)) });
               if (
                 get().autoAnswer &&
-                get().status === 'running' &&
-                get().speech.state === 'running' &&
-                !(get().inputMode === 'transcription' && get().microphoneToggling) &&
-                !(get().inputMode === 'transcription' && get().microphoneMuted) &&
+                automaticInputAvailable(get()) &&
                 segment.reason === 'silence'
               ) {
                 automaticQuestion.final(segment, questionSource(get().inputMode));
                 automaticQuestionReady = automaticQuestion.ready();
-                if (
-                  automaticQuestionReady &&
-                  get().status === 'running' &&
-                  !get().generating &&
-                  !get().updatingModel
-                )
-                  void get().submitTranscript(undefined, false, true);
+                submitReadyQuestion(get());
               }
             }
             set({
-              draftQuestion: questionDraft(get().transcripts, questionSource(get().inputMode)),
+              draftQuestion: questionDraft(get().transcripts, segment.source, get().pendingQuestion),
+              latestQuestionId: segment.id,
             });
           } catch (error) {
             set({ error: (error as Error).message });
@@ -1026,7 +1081,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
             return;
           set({
             status: 'paused',
-            speechError: (error as Error).message,
+            speechError: userError(error, '音频连接失败，请重试。'),
             speech: { ...get().speech, state: 'error' },
           });
         });
@@ -1043,11 +1098,14 @@ export const useInterview = create<InterviewState>((set, get) => ({
         transcripts: [],
         answers: [],
         generating: false,
+        updatingModel: false,
+        modelUpdateError: null,
         sessionId: crypto.randomUUID(),
         startedAt: Date.now(),
         endedAt: null,
         transcriptTailIncomplete: false,
         recordingError: null,
+        recordingNotice: null,
       });
     } else set({ transcripts: completed });
     set({ status: 'running', error: null });
@@ -1088,7 +1146,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     if (get().mode === 'local')
       void window.desktop
         ?.speech({ op: 'pause' })
-        .catch((error) => set({ error: (error as Error).message }));
+        .catch((error) => set({ error: userError(error, '语音服务失败') }));
     set({
       status: 'paused',
       generating: false,
@@ -1134,7 +1192,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
           if (stopped?.transcriptTailIncomplete && get().sessionId === sessionId)
             set({ transcriptTailIncomplete: true });
           if (stopped?.recordingError && get().sessionId === sessionId)
-            set({ recordingError: stopped.recordingError, error: stopped.recordingError });
+            set({ recordingError: stopped.recordingError, recordingNotice: stopped.recordingError });
         } catch {
           if (get().sessionId === sessionId) set({ transcriptTailIncomplete: true });
         }
@@ -1188,6 +1246,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       status: 'idle',
       knowledgeBaseName: undefined,
       updatingModel: false,
+      modelUpdateError: null,
       transcripts: [],
       answers: [],
       generating: false,
@@ -1203,6 +1262,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       sessionId: null,
       transcriptTailIncomplete: false,
       recordingError: null,
+      recordingNotice: null,
       hadRecording: false,
       recording: false,
       recordingWanted: false,
@@ -1214,6 +1274,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
       endedAt: null,
       pendingQuestion: '',
       draftQuestion: '',
+      latestQuestionId: null,
       audioLevels: {},
       reconnecting: false,
       switchingSpeech: false,
@@ -1426,7 +1487,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
     } catch (error) {
       const stopped = controller.signal.aborted;
       if (!stopped) restoreScreenshots?.();
-      const message = stopped ? undefined : (error as Error).message || '回答失败，请重试。';
+      const message = stopped ? undefined : userError(error, '回答失败，请重试。');
       set((state) => ({
         ...(answerController === controller && message ? { error: message } : {}),
         answers: state.answers.map((a) =>
@@ -1458,14 +1519,7 @@ export const useInterview = create<InterviewState>((set, get) => ({
         ) {
           const sessionId = get().sessionId;
           queueMicrotask(() => {
-            if (
-              get().sessionId === sessionId &&
-              get().status === 'running' &&
-              get().autoAnswer &&
-              automaticQuestionReady &&
-              !get().generating
-            )
-              void get().submitTranscript(undefined, false, true);
+            if (get().sessionId === sessionId) submitReadyQuestion(get());
           });
         }
       }

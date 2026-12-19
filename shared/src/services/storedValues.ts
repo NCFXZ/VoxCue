@@ -4,6 +4,12 @@ import { isServerId } from '../../electron/contracts/selfHostedServers';
 export const profileStorageKey = 'copilot-personal-info-v1';
 export const legacyProfileModificationKey = 'voxcue-profile-modification-v1';
 
+/** Only an absent key represents a deletion. Even an empty stored string must be validated. */
+export function loadStoredProfile() {
+  const raw = localStorage.getItem(profileStorageKey);
+  return raw == null ? undefined : readStoredProfile(raw);
+}
+
 export function hasSavedProfile(info: PersonalInfo) {
   return [info.name, info.role, info.jobDescription, info.background, info.customInstructions].some(
     (value) => value?.trim(),
@@ -12,7 +18,12 @@ export function hasSavedProfile(info: PersonalInfo) {
 
 /** Early profiles stored custom instructions as a list. Decode without rewriting the original. */
 export function readStoredProfile(raw: string): PersonalInfo {
-  const info = JSON.parse(raw);
+  let info;
+  try {
+    info = JSON.parse(raw);
+  } catch {
+    throw Error('本地资料读取失败，请重试。现有数据已保留。');
+  }
   if (Array.isArray(info?.customInstructions)) {
     const entries: unknown[] = info.customInstructions;
     if (

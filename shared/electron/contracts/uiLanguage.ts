@@ -1,9 +1,20 @@
 import { chatDiagnostic } from './chat';
+import type { InterviewScreenshotMode } from './speech';
 import { uiMessages } from './uiMessages';
 
 export type UILanguage = 'zh-CN' | 'en';
 export const isUILanguage = (value: unknown): value is UILanguage =>
   value === 'zh-CN' || value === 'en';
+
+/** Translate just the generated placeholder, never a user's typed question. */
+export function interviewQuestionLabel(
+  answer: { question: string; screenshot?: InterviewScreenshotMode },
+  language: UILanguage,
+) {
+  return answer.screenshot === 'only' && answer.question === '截图中的题目'
+    ? translateUI('截图中的题目', language)
+    : answer.question;
+}
 
 export function systemUILanguage(preferred: string | undefined): UILanguage {
   try {
@@ -18,6 +29,18 @@ const interpolate = (text: string, values: readonly unknown[]) =>
   text.replace(/\{(\d+)\}/g, (match, index) =>
     Number(index) < values.length ? String(values[Number(index)] ?? '') : match,
   );
+
+// Inflect only quantity slots in English UI templates, before inserting any user or provider text.
+function interpolateEnglish(template: string, values: readonly unknown[]) {
+  const text = template.replace(
+    /(\{(\d+)\}) (AI Credits|automatic retries|bytes|items|requests|seconds|skills|tokens)\b/g,
+    (match, slot, index, noun) => {
+      if (values[index] !== 1 && values[index] !== '1') return match;
+      return slot + ' ' + (noun === 'automatic retries' ? 'automatic retry' : noun.slice(0, -1));
+    },
+  );
+  return interpolate(text, values);
+}
 const patterns = Object.entries(uiMessages)
   .filter(([source]) => /\{\d+\}/.test(source) && /\p{Script=Han}/u.test(source))
   .map(([source, english]) => ({
@@ -63,7 +86,7 @@ export function translateUI(
 ): string {
   if (language === 'zh-CN') return values ? interpolate(source, values) : source;
   if (Object.hasOwn(uiMessages, source))
-    return values ? interpolate(uiMessages[source], values) : uiMessages[source];
+    return values ? interpolateEnglish(uiMessages[source], values) : uiMessages[source];
   const trimmed = source.trim();
   if (trimmed !== source && trimmed)
     return (
@@ -100,7 +123,7 @@ export function translateUI(
       entry.indices.forEach((index, capture) => {
         values[index] = captures[capture];
       });
-      return interpolate(entry.english, values);
+      return interpolateEnglish(entry.english, values);
     }
   }
   return source;

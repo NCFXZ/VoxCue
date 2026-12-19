@@ -18,6 +18,13 @@ import {
 
 type Mode = 'login' | 'register' | 'reset';
 type Field = 'email' | 'password' | 'code';
+type Attempt = {
+  challenge?: { id: string; expiresAt: number };
+  resendAt?: number;
+  resendDigits?: number;
+  blockedUntil?: number;
+  blockedField?: Field;
+};
 export function CloudAccountPanel({
   showTitle = true,
   entry = false,
@@ -33,23 +40,43 @@ export function CloudAccountPanel({
   const emailId = useId(),
     passwordId = useId();
   const { state, loaded } = useCloudAccount();
-  const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<CloudAccountCall['action'] | 'localMode'>();
+  const busy = pendingAction !== undefined;
   const [mode, setMode] = useState<Mode>('login');
+  const submitting = pendingAction === mode;
   const [acceptedAgreement, setAcceptedAgreement] = useState(false);
   const [agreementLinkFailed, setAgreementLinkFailed] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [email, setEmail] = useState(''),
     [password, setPassword] = useState(''),
     [code, setCode] = useState('');
-  const [challenge, setChallenge] = useState<{ id: string; expiresAt: number }>();
   const [message, setMessage] = useState(''),
     [error, setError] = useState('');
   const [feedbackField, setFeedbackField] = useState<Field>('email');
   const emailInput = useRef<HTMLInputElement>(null),
     passwordInput = useRef<HTMLInputElement>(null);
-  const [resendAt, setResendAt] = useState(0),
-    [blockedUntil, setBlockedUntil] = useState(0);
   const [now, setNow] = useState(Date.now());
+  // Keep only the server's challenge and deadlines in memory. Switching forms
+  // must neither bypass a cooldown nor prevent an unrelated sign-in.
+  const [attempts, setAttempts] = useState(() => new Map<string, Attempt>());
+  const scope = mode + ':' + email.trim().toLowerCase();
+  const { challenge, resendAt = 0, resendDigits = 2, blockedUntil = 0, blockedField } = attempts.get(scope) ?? {};
+  const expired = !!challenge && challenge.expiresAt <= now;
+  function rememberAttempt(patch: Attempt, receivedAt: number) {
+    setAttempts(previous => {
+      const next = new Map(previous);
+      for (const [key, item] of next) {
+        if (Math.max(item.challenge?.expiresAt ?? 0, item.resendAt ?? 0, item.blockedUntil ?? 0) <= receivedAt)
+          next.delete(key);
+      }
+      if (patch.resendAt) {
+        const seconds = Math.ceil((patch.resendAt - receivedAt) / 1000);
+        patch.resendDigits = Math.max(2, String(seconds).length);
+      }
+      next.set(scope, { ...next.get(scope), ...patch });
+      return next;
+    });
+  }
   const alive = useRef(true),
     locked = useRef(false);
   async function run(call: CloudAccountCall) {
@@ -61,7 +88,7 @@ export function CloudAccountPanel({
     locked.current = true;
     if (call.action === 'login' || call.action === 'register' || call.action === 'reset')
       setPasswordVisible(false);
-    setBusy(true);
+    setPendingAction(call.action);
     setError('');
     setMessage('');
     setFeedbackField(call.action === 'code' ? 'code' : 'password');
@@ -81,22 +108,29 @@ export function CloudAccountPanel({
           if (/密码/.test(result.error)) setFeedbackField('password');
           setError(result.error);
         }
-        if (result.retryAfterSeconds) setBlockedUntil(receivedAt + result.retryAfterSeconds * 1000);
+        if (result.retryAfterSeconds) {
+          const until = receivedAt + result.retryAfterSeconds * 1000;
+          const blockedField = mode !== 'login' && /验证码/.test(result.error) ? 'code' : 'password';
+          rememberAttempt(call.action === 'code' ? { resendAt: until } : {
+            blockedUntil: until,
+            blockedField,
+          }, receivedAt);
+        }
         return;
       }
       if (result.challenge) {
-        setChallenge({
-          id: result.challenge.id,
-          expiresAt: receivedAt + result.challenge.expiresInSeconds * 1000,
-        });
-        setResendAt(receivedAt + result.challenge.retryAfterSeconds * 1000);
+        setCode('');
+        rememberAttempt({
+          challenge: { id: result.challenge.id, expiresAt: receivedAt + result.challenge.expiresInSeconds * 1000 },
+          resendAt: receivedAt + result.challenge.retryAfterSeconds * 1000,
+        }, receivedAt);
       }
       if (result.message) setMessage(result.message);
       if (call.action === 'login' || call.action === 'register' || call.action === 'reset') {
         setAcceptedAgreement(false);
         setPassword('');
         setCode('');
-        setChallenge(undefined);
+        setAttempts(new Map());
         if (call.action === 'reset') {
           setMode('login');
           onModeChange?.('login');
@@ -108,13 +142,13 @@ export function CloudAccountPanel({
       }
     } finally {
       locked.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current) setPendingAction(undefined);
     }
   }
   async function changeLocalMode(enabled: boolean) {
     if (locked.current) return;
     locked.current = true;
-    setBusy(true);
+    setPendingAction('localMode');
     setError('');
     setMessage('');
     setFeedbackField('email');
@@ -128,7 +162,7 @@ export function CloudAccountPanel({
         );
     } finally {
       locked.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current) setPendingAction(undefined);
     }
   }
   useEffect(() => {
@@ -140,6 +174,9 @@ export function CloudAccountPanel({
       clearInterval(timer);
     };
   }, []);
+  useEffect(() => {
+    if (expired) setCode('');
+  }, [expired]);
   function changeMode(next: Mode) {
     setMode(next);
     setAcceptedAgreement(false);
@@ -148,15 +185,18 @@ export function CloudAccountPanel({
     onModeChange?.(next);
     setPassword('');
     setCode('');
-    setChallenge(undefined);
     setMessage('');
     setError('');
-    setResendAt(0);
+    setFeedbackField('email');
   }
   function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || state.signInUnavailable || locked.current || Date.now() < blockedUntil) return;
     if (mode === 'register' && !acceptedAgreement) return;
+    if (mode !== 'login' && (!challenge || challenge.expiresAt <= Date.now())) {
+      setNow(Date.now());
+      return;
+    }
     setMessage('');
     setError('');
     if (!validCloudEmail(email)) {
@@ -193,12 +233,8 @@ export function CloudAccountPanel({
       }
     }
     if (mode === 'login') void run({ action: 'login', email, password });
-    else if (challenge && challenge.expiresAt > Date.now())
+    else if (challenge)
       void run({ action: mode, email, password, code, challengeId: challenge.id });
-    else {
-      setFeedbackField('code');
-      setError('验证码不正确。');
-    }
   }
   const fieldsDisabled = busy || !!state.signInUnavailable;
   const blocked = fieldsDisabled || now < blockedUntil || !state.configured;
@@ -226,12 +262,15 @@ export function CloudAccountPanel({
     </>
   );
   function fieldFeedback(field: Field) {
-    const fieldError = feedbackField === field ? error : '';
+    const errorForField = feedbackField === field ? error : '';
+    const fieldError = field === 'code' && expired && !busy && (!errorForField || errorForField === '验证码不正确。')
+      ? '验证码已过期，请重新获取。'
+      : errorForField;
     const configurationError = field === 'email' && !error ? displayError : '';
     const fieldMessage = feedbackField === field ? message : '';
     const hint =
       field === 'password' && mode !== 'login' ? t('不少于{0}个字符', [CLOUD_PASSWORD_MIN]) : '';
-    const retry = feedbackField === field ? retryHint : '';
+    const retry = (blockedField ?? feedbackField) === field ? retryHint : '';
     if (!fieldError && !configurationError && !fieldMessage && !hint && !retry) return null;
     const text = t(fieldError || configurationError || fieldMessage) || hint;
     return (
@@ -334,7 +373,6 @@ export function CloudAccountPanel({
                 }}
                 onChange={(event) => {
                   setEmail(event.target.value);
-                  setChallenge(undefined);
                   setCode('');
                   setError('');
                   setMessage('');
@@ -374,8 +412,8 @@ export function CloudAccountPanel({
                     <VerificationCodeInput
                       id={codeId}
                       value={code}
-                      disabled={fieldsDisabled}
-                      invalid={feedbackField === 'code' && !!error}
+                      disabled={fieldsDisabled || expired}
+                      invalid={expired || (feedbackField === 'code' && !!error)}
                       describedBy={codeFeedback ? `${codeId}-feedback` : undefined}
                       onChange={(value) => {
                         setCode(value);
@@ -385,6 +423,7 @@ export function CloudAccountPanel({
                     <Button
                       type="button"
                       variant="outline"
+                      motionKey={resendSeconds > 0}
                       disabled={blocked || resendSeconds > 0 || !validCloudEmail(email)}
                       onClick={() =>
                         void run({
@@ -394,7 +433,11 @@ export function CloudAccountPanel({
                         })
                       }
                     >
-                      {resendSeconds > 0 ? t('{0}秒后重发', [resendSeconds]) : t('获取验证码')}
+                      {resendSeconds > 0 ? (
+                        <span data-number-width={t('{0}秒后重发', ['0'.repeat(resendDigits)])}>
+                          {t('{0}秒后重发', [resendSeconds])}
+                        </span>
+                      ) : t('获取验证码')}
                     </Button>
                   </div>
                   <InterviewReveal resizeKey={codeFeedback?.key ?? ''}>{codeFeedback}</InterviewReveal>
@@ -438,10 +481,11 @@ export function CloudAccountPanel({
             )}
             <Button
               type="submit"
-              disabled={blocked || (mode !== 'login' && !challenge) || (mode === 'register' && !acceptedAgreement)}
+              motionKey={submitting ? 'processing' : mode}
+              disabled={blocked || (mode !== 'login' && (!challenge || expired)) || (mode === 'register' && !acceptedAgreement)}
             >
               {!entry && mode === 'login' && <LogIn size={16} />}
-              {busy
+              {submitting
                 ? t('处理中…')
                 : mode === 'login'
                   ? t('登录')

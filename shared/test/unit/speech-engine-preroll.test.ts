@@ -109,6 +109,19 @@ it('keeps unconfirmed input bounded without creating or decoding a silent ASR st
   );
 });
 
+it('retracts an emitted Paraformer partial when final decoding is empty, without creating blank rows', () => {
+  const f = fixture();
+  f.feed('system', 2, true);
+  f.recognizer.getResult.mockReturnValue({ text: '   ' });
+  f.feed('system', 0, false);
+  f.feed('system', 0, true);
+  f.feed('system', 0, false);
+  expect(f.events.filter(event => event.type === 'segment')).toMatchObject([
+    { segment: { id: 'initial-1000', source: 'system', text: 'question', final: false } },
+    { segment: { id: 'initial-1000', source: 'system', text: '', final: true } },
+  ]);
+});
+
 it('admits exactly 500ms history plus the onset frame once, with matching audio timestamps', () => {
   const f = fixture();
   const history: number[] = [];

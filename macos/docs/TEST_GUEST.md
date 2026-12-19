@@ -51,7 +51,7 @@ guest 还需在 `/opt/homebrew/bin/node` 准备与当前测试环境一致的 No
 node test/scripts/package-guest-smoke.mjs
 ```
 
-1.5.8 默认从 `macos/release/<版本>/` 读取 [1.5.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) 和 [1.5.5](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) 的原版 Mac arm64 ZIP。1.5.7 仅有 Windows 附件。runner 按 `package-upgrade-baselines.mjs` 固定的大小和摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档可通过显式 `--from` 做历史回归。
+1.5.9 默认从 `macos/release/<版本>/` 读取 [1.5.6](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.6) 和 [1.5.5](https://github.com/NCPub/VoxCue-release/releases/tag/v1.5.5) 的原版 Mac arm64 ZIP。1.5.7 仅有 Windows 附件。runner 按 `package-upgrade-baselines.mjs` 固定的大小和摘要认证后复制到客机。可通过 `VOXCUE_TEST_UPGRADE_ARCHIVES` 指定包含版本子目录的绝对路径。更早的固定归档可通过显式 `--from` 做历史回归。
 
 按本轮两条路径单独执行覆盖升级：
 

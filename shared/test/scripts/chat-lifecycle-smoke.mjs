@@ -186,15 +186,45 @@ try {
   });
   await input().fill('保存失败也不能丢掉的草稿');
   await page.getByRole('button', { name: '重试保存聊天', exact: true }).waitFor();
+  await page.getByRole('button', { name: '面试记录', exact: true }).click();
+  await page.locator('.history-page').waitFor();
+  await page.getByRole('button', { name: '用户菜单', exact: true }).click();
+  await page.getByRole('menuitem', { name: '退出登录', exact: true }).click();
+  const logout = page.getByRole('dialog', { name: '退出登录', exact: true });
+  const confirmLogout = logout.getByRole('button', { name: '退出登录', exact: true });
+  await confirmLogout.click();
+  await logout.getByRole('alert').filter({ hasText: '聊天保存失败' }).waitFor();
+  assert.equal(await confirmLogout.isEnabled(), true);
+  const spacing = await logout.evaluate(async root => {
+    // The alert enters the accessibility tree before its grid row has expanded.
+    const row = root.querySelector('.logout-error');
+    await Promise.allSettled(row.getAnimations({ subtree: true }).map(animation => animation.finished));
+    const box = selector => root.querySelector(selector).getBoundingClientRect();
+    const alert = box('[role="alert"]');
+    return [alert.top - box('p').bottom, box('.dialog-footer').top - alert.bottom];
+  });
+  assert.ok(spacing.every(gap => Math.abs(gap - 25) < 1), JSON.stringify(spacing));
+  await logout.getByRole('button', { name: '取消', exact: true }).click();
+  await page.locator('.conversation-row').filter({ hasText: draftTitle }).locator('.conversation').click();
+  await input().waitFor();
+  assert.equal(await input().inputValue(), '保存失败也不能丢掉的草稿');
   const failures = await page.evaluate(() => window.chatWriteFailures);
   await page.evaluate(() => window.desktop.windowAction('close'));
   await page.waitForFunction((before) => window.chatWriteFailures > before, failures);
   assert.equal(page.isClosed(), false);
+  await page.getByLabel('添加聊天文件', { exact: true }).setInputFiles({
+    name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0),
+  });
+  const notices = page.locator('.preparation-notices').getByRole('alert');
+  await notices.filter({ hasText: 'empty.txt' }).waitFor();
+  assert.equal(await notices.filter({ hasText: '聊天保存失败' }).count(), 1);
   await page.evaluate(() => window.restoreChatWrites());
   await page.getByRole('button', { name: '重试保存聊天', exact: true }).click();
   await page
     .getByRole('button', { name: '重试保存聊天', exact: true })
     .waitFor({ state: 'detached' });
+  assert.equal(await notices.filter({ hasText: 'empty.txt' }).count(), 1);
+  assert.equal(await notices.filter({ hasText: '聊天保存失败' }).count(), 0);
   await closeNormally();
   await launch(true);
   assert.equal(await input().inputValue(), '保存失败也不能丢掉的草稿');

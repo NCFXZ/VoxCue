@@ -72,7 +72,7 @@
 .web-materials .ui-button:hover:not(:disabled),
 .web-materials .ui-button[data-state='open']:not(:disabled),
 .web-materials .ui-button:focus-visible,
-.web-materials :is(.choice-trigger, .settings-choice, .speech-select):hover:not(:disabled),
+.web-materials :is(.choice-trigger, .settings-choice, .speech-select):is(:hover, :focus-visible):not(:disabled),
 .web-materials
   :is(.choice-trigger, .settings-choice, .speech-select)[data-state='open']:not(:disabled) {
   background: var(--web-control-hover);
@@ -101,7 +101,7 @@
 }
 .web-materials
   :is(.management-page, .settings-dialog, .personal-panel, .app-dialog, .record-toolbar-actions)
-  button.ui-button:not(.button-icon):not(.confirm-delete):not(.action-transition *):not(
+  button.ui-button:not(.button-icon):not(.confirm-delete):not(:where(.settings-about-updates, .component-row) .action-transition *):not(
     [aria-haspopup='menu']
   ):not(.effort-model-trigger):not([role='switch'], [data-visual-role='switch']) {
   padding-inline: 20px;

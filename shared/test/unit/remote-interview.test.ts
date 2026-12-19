@@ -4,6 +4,7 @@ import type {
   RemoteInterviewSnapshot,
 } from '../../electron/contracts/remoteConnection';
 import type { SpeechEvent } from '../../electron/contracts/speech';
+import { validRemoteSnapshot } from '../../electron/contracts/remoteSnapshotValidation';
 import { useInterview } from '../../src/stores/interview';
 import { useRemoteConnection } from '../../src/stores/remoteConnection';
 import { connectRemoteInterview, projectRemoteInterview } from '../../src/services/remoteInterview';
@@ -114,6 +115,20 @@ afterEach(async () => {
   await settle();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('keeps the speaking mode and generated question marker across a mode change', () => {
+  const snapshot = projectRemoteInterview({
+    ...useInterview.getState(), inputMode: 'remote',
+    transcripts: [{ id: 't1', text: 'Shared microphone', time: '12:00', final: true,
+      source: 'microphone', inputMode: 'transcription' }],
+    answers: [{ id: 'a1', question: '截图中的题目', screenshot: 'only', content: 'Sample' }],
+  }, revisions);
+  expect(snapshot.transcripts[0].inputMode).toBe('transcription');
+  expect(snapshot.answers[0].screenshot).toBe('only');
+  expect(validRemoteSnapshot(snapshot)).toBe(true);
+  expect(validRemoteSnapshot({ ...snapshot, transcripts: [{ ...snapshot.transcripts[0], inputMode: 'invalid' }] })).toBe(false);
+  expect(validRemoteSnapshot({ ...snapshot, answers: [{ ...snapshot.answers[0], screenshot: 'invalid' }] })).toBe(false);
 });
 
 it('projects bounded latest text with explicit omissions and excludes provider/image data', () => {

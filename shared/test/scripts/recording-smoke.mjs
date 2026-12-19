@@ -73,15 +73,6 @@ async function checkRecording() {
   if (process.argv.includes('--toolbar-only')) {
     await main.keyboard.press('Escape');
     await main.getByRole('menu').waitFor({ state: 'hidden' });
-    const id = await seedRecording();
-    await evaluateHistory(main, async id => {
-      const now = Date.now();
-      await fixtureHistory.replace([{ id, title: 'Single clip', titleStatus: 'ready',
-        startedAt: now, endedAt: now + 500, status: 'ended', mock: false,
-        transcripts: [{ id: 't1', source: 'system', time: '00:00', text: 'Synthetic question', final: true }],
-        answers: [{ id: 'a1', question: 'Synthetic question', content: 'Synthetic answer', createdAt: now }],
-      }]);
-    }, id);
     await checkMinimumToolbar(main);
     assert.deepEqual(errors, []);
     console.log('PASS English minimum-window recording toolbar');
@@ -221,6 +212,7 @@ async function checkRecording() {
     if (clips.length !== 2) throw Error('Expected two real local WAV files');
     record.titleStatus = 'ready';
     record.title = 'Synthetic recording';
+    record.recordingError = '录音写入失败，请检查可用空间。';
     record.transcripts = Array.from({ length: 60 }, (_, i) => ({
       id: 't' + i,
       time: '',
@@ -241,6 +233,29 @@ async function checkRecording() {
   await main.locator('.history-row-open').first().click();
   const player = main.locator('.record-player');
   await player.waitFor();
+  const savedWarning = main.getByRole('alert').filter({ hasText: '录音写入失败' });
+  await savedWarning.waitFor();
+  await app.evaluate(({ dialog }) => {
+    dialog.showSaveDialog = async () => ({ canceled: true });
+  });
+  const transcriptExport = main.getByRole('button', { name: '导出转写', exact: true });
+  await transcriptExport.click();
+  await transcriptExport.waitFor();
+  assert.equal(await savedWarning.count(), 1);
+  // Pointer retries during page transitions can align the player to the start.
+  // The hidden answer rail must not let this pan the entire detail view.
+  const inset = await player.evaluate(el => {
+    el.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'instant' });
+    const detail = el.closest('.history-detail');
+    return {
+      offset: detail.scrollLeft,
+      paneOffset: el.closest('.record-detail-body').scrollLeft,
+      gap: el.getBoundingClientRect().left - detail.getBoundingClientRect().left,
+    };
+  });
+  assert.equal(inset.offset, 0);
+  assert.equal(inset.paneOffset, 0);
+  assert.ok(Math.abs(inset.gap - 18) < 1, JSON.stringify(inset));
   const badge = main.locator('.record-session-heading .neutral-badge');
   const badgeSpacing = () => badge.evaluate(el => {
     const style = getComputedStyle(el);
@@ -320,11 +335,44 @@ async function checkRecording() {
   await checkMaterial(true);
   assert.equal(metrics[2], 'rgba(0, 0, 0, 0)');
   assert.match(metrics[3], /^(round|superellipse\(1\))$/);
-  await expandButton.click();
-  await main.waitForFunction(() => {
-    const el = document.querySelector('.record-player');
-    return el.offsetHeight === 90 && el.getAnimations().length === 0;
-  });
+  await main.emulateMedia({ reducedMotion: 'no-preference' });
+  const togglePlayer = async (expand) => {
+    await player.evaluate(el => {
+      const seek = el.querySelector('.record-player-seek');
+      const play = el.querySelector('.record-player-transport');
+      const frames = [];
+      const sample = () => {
+        const { width, height, bottom } = el.getBoundingClientRect();
+        frames.push({ time: document.timeline.currentTime, width, height, bottom,
+          play: play.getBoundingClientRect().left, seek: Number(getComputedStyle(seek).opacity) });
+      };
+      el.querySelector('[aria-expanded]').addEventListener('click', () => {
+        sample();
+        el.playerSettled = new Promise(resolve => {
+          const tick = () => {
+            sample();
+            if (el.getAnimations().length) requestAnimationFrame(tick);
+            else resolve(frames);
+          };
+          requestAnimationFrame(tick);
+        });
+      }, { once: true });
+    });
+    await player.getByRole('button', { name: expand ? '展开播放器' : '收起播放器' }).click();
+    const frames = await player.evaluate(el => el.playerSettled);
+    const start = frames[0], end = frames.at(-1);
+    assert.equal(end.height, expand ? 90 : 42);
+    assert.equal(end.seek, expand ? 1 : 0);
+    assert.ok(frames.every(f => Math.abs(f.bottom - start.bottom) < 1 && (f.height > 72 || f.seek === 0)),
+      'The bottom stays anchored and the scrubber needs room above the buttons');
+    for (const key of ['width', 'play']) {
+      const progress = f => (f[key] - start[key]) / (end[key] - start[key]);
+      assert.ok(frames.some(f => progress(f) > 0.2 && progress(f) < 0.8), 'Missing intermediate ' + key);
+      assert.ok(frames.every(f => f.time - start.time > 80 || progress(f) < 0.32),
+        'Player must ease into the long move: ' + key);
+    }
+  };
+  await togglePlayer(true);
   assert.equal(await player.evaluate(el => getComputedStyle(el).borderTopLeftRadius),
     await player.evaluate(el => getComputedStyle(el).getPropertyValue('--radius-composer').trim()));
   assert.equal(await player.locator('.frosted-slider-control input').count(), 1);
@@ -351,6 +399,7 @@ async function checkRecording() {
     }));
     throw Error('Recording did not start or synchronize: ' + JSON.stringify(media), { cause });
   });
+  assert.equal(await savedWarning.count(), 1);
   const locate = player.getByRole('button', { name: '定位到当前位置' });
   await assertUiIcon(locate, 'MyLocation24Regular', 16);
   const rows = main.locator('.record-transcript-row');
@@ -434,6 +483,27 @@ async function checkRecording() {
       document.querySelector('.record-player').getBoundingClientRect().right <=
       document.querySelector('.record-answer-panel').getBoundingClientRect().left + 1,
   );
+  const recordingWindow = await app.browserWindow(main);
+  try {
+    const initialSize = await main.evaluate(() => [innerWidth, innerHeight]);
+    const minimum = await recordingWindow.evaluate(win => win.getMinimumSize());
+    await sizeUiWindow(recordingWindow, main, ...minimum);
+    await main.waitForFunction(width => Math.abs(innerWidth - width) <= 1, minimum[0]);
+    const inaccessible = await player.evaluate(async node => {
+      const panel = document.querySelector('.record-answer-panel');
+      await new Promise(requestAnimationFrame);
+      await Promise.allSettled(panel.getAnimations().map(animation => animation.finished));
+      return [...node.querySelectorAll('button:enabled')].filter(button => {
+        const box = button.getBoundingClientRect();
+        return !button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }).map(button => button.getAttribute('aria-label'));
+    });
+    assert.deepEqual(inaccessible, [], 'The answer pane must leave playback and clip selection usable');
+    await sizeUiWindow(recordingWindow, main, ...initialSize);
+    await main.waitForFunction(width => Math.abs(innerWidth - width) <= 1, initialSize[0]);
+  } finally {
+    await recordingWindow.dispose();
+  }
   await scrollAway();
   await player.getByRole('button', { name: '选择录音' }).click();
   const clipMenu = main.getByRole('menu');
@@ -475,7 +545,7 @@ async function checkRecording() {
       getComputedStyle(row).backgroundColor === hover;
   }, tints.hover);
   await player.getByRole('button', { name: '暂停播放' }).click();
-  await player.getByRole('button', { name: '收起播放器' }).click();
+  await togglePlayer(false);
   assert.equal(await player.getAttribute('data-expanded'), 'false');
 
   const output = path.join(profile, 'selection.wav');
@@ -722,7 +792,7 @@ async function checkRecording() {
   await evaluateHistory(main, async (single) => {
     const records = await fixtureHistory.read();
     records.unshift({ ...records[0], id: single, startedAt: Date.now(), title: 'Single clip',
-      status: 'ended', transcriptTailIncomplete: undefined });
+      status: 'ended', transcriptTailIncomplete: undefined, recordingError: undefined });
     await fixtureHistory.replace(records);
   }, single);
   await main.getByRole('button', { name: '查看面试记录：Single clip', exact: true }).click();
@@ -737,6 +807,9 @@ async function checkRecording() {
   );
   assert.equal(await selection.count(), 0);
   assert.equal((await readFile(output)).readUInt32LE(40), 16000);
+  const readingPane = main.locator('.record-transcript-scroll');
+  await readingPane.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  assert.ok(await readingPane.evaluate(node => node.scrollTop > node.clientHeight));
   await evaluateHistory(main, () => fixtureHistory.failNextWrite());
   const remove = main.locator('.record-toolbar-actions .confirm-delete');
   await remove.click();
@@ -744,9 +817,26 @@ async function checkRecording() {
   const error = main.locator('.record-history-error');
   await error.waitFor();
   assert.equal(await main.locator('.record-detail-toolbar .confirm-delete-error').count(), 0);
-  assert.ok(Math.abs(await error.evaluate(el => el.getBoundingClientRect().left -
-    document.querySelector('.record-heading-title h1').getBoundingClientRect().left)) < 1);
-  await captureRequested(main.locator('.record-transcript-pane'), 'history-delete-error');
+  const leftEdges = await error.evaluate(async el => {
+    const row = el.closest('.interview-reveal');
+    await Promise.allSettled(row.getAnimations({ subtree: true }).map(animation => animation.finished));
+    // Compare the first rendered glyphs. The pinned alert includes the column's
+    // horizontal padding, whereas the heading lives inside the padded column.
+    const firstLine = node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects()[0].left;
+    };
+    return [firstLine(el), firstLine(document.querySelector('.record-heading-title h1'))];
+  });
+  assert.ok(Math.abs(leftEdges[0] - leftEdges[1]) < 1, JSON.stringify(leftEdges));
+  assert.ok(await error.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= document.querySelector('.record-detail-toolbar').getBoundingClientRect().bottom - 1 &&
+      box.bottom <= innerHeight;
+  }), 'Delete failures stay visible even at the end of a long transcript');
+  assert.ok(await readingPane.evaluate(node => node.scrollTop > node.clientHeight));
+  await captureRequested(main.locator('.history-detail'), 'history-delete-error');
   await player.locator('audio').evaluate(el => el.load());
   await main.waitForFunction(() => document.querySelector('.record-player audio').readyState >= 1);
   assert.equal(await main.evaluate(async id =>
@@ -765,6 +855,18 @@ async function checkRecording() {
 }
 
 async function checkMinimumToolbar(main) {
+  // The full recording test has already removed its last single-clip recording.
+  const id = await seedRecording();
+  await evaluateHistory(main, async id => {
+    const now = (await window.desktop.recordings({ op: 'list', recordId: id }))[0].startedAt;
+    await fixtureHistory.replace([{ id, title: 'Single clip', titleStatus: 'ready',
+      startedAt: now, endedAt: now + 500, status: 'ended', mock: false, transcriptTailIncomplete: true,
+      transcripts: [{ id: 't1', source: 'system', time: '00:00', text: 'Synthetic question', final: true,
+        startMs: now, endMs: now + 470 }],
+      answers: [{ id: 'a1', question: 'A'.repeat(216) + '\nSecond line', images: [{ id: crypto.randomUUID() }],
+        content: 'Synthetic answer', createdAt: now }],
+    }]);
+  }, id);
   const remove = main.locator('.record-toolbar-actions .confirm-delete');
   await main.evaluate(() => localStorage.setItem('voxcue-language-v1', 'en'));
   await main.reload();
@@ -777,6 +879,28 @@ async function checkMinimumToolbar(main) {
   } finally {
     await mainWindow.dispose();
   }
+  const toggleAnswers = main.getByRole('button', { name: 'AI answer panel', exact: true });
+  await toggleAnswers.click();
+  const heading = main.locator('.record-session-heading');
+  assert.equal(await heading.locator('.neutral-badge').innerText(), 'Transcript may be incomplete');
+  assert.ok(await heading.evaluate(async node => {
+    const panel = document.querySelector('.record-answer-panel');
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(panel.getAnimations().map(animation => animation.finished));
+    const bounds = node.getBoundingClientRect();
+    const title = node.querySelector('h1');
+    const badge = node.querySelector('.neutral-badge').getBoundingClientRect();
+    return title.getBoundingClientRect().height <= parseFloat(getComputedStyle(title).lineHeight) * 2 + 1 &&
+      badge.left >= bounds.left - 1 && badge.right <= bounds.right + 1;
+  }), 'A long status must not squeeze the title into single characters or extend outside the transcript');
+  assert.ok(await main.locator('.record-image-question > p').evaluate(node =>
+    node.scrollWidth <= node.clientWidth + 1 && node.innerText.endsWith('\nSecond line')),
+    'Long screenshot questions must wrap and preserve explicit line breaks');
+  assert.ok(await main.locator('.record-paragraph-time').evaluate(button => {
+    const style = getComputedStyle(button);
+    return parseFloat(style.paddingLeft) > 0 && style.paddingLeft === style.paddingRight;
+  }), 'Time controls have space on both sides');
+  await toggleAnswers.click();
   // Windows can finish resizing the renderer after setSize returns. Record the
   // point of the actual press that arms the control, after Playwright's stability wait.
   await remove.evaluate(button => {

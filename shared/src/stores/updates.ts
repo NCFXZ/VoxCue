@@ -3,6 +3,9 @@ import type { UpdateAction, UpdateCall, UpdateState } from '../../electron/contr
 import { compareVersions } from '../../electron/contracts/versions';
 import { recordUpdateLaunch, saveUpdateNotice, updateCall } from '../services/updates';
 
+const statusError = '无法读取更新状态，请重试。';
+const retryReminder = 'retry-install-check';
+
 interface UpdatesStore {
   state: UpdateState | null;
   error: string | null;
@@ -16,7 +19,18 @@ interface UpdatesStore {
   run(call: UpdateAction | UpdateCall): Promise<void>;
 }
 
+// The main process owns the delay. A fast check keeps the downloaded artwork
+// and only disables the controls, even when another window started the install.
+export function updateInstallFeedback(state: UpdateState | null) {
+  if (state?.phase !== 'installing' || state.installCheck === 'pending') return null;
+  return state.installCheck === 'visible'
+    ? { label: '正在检查…', summary: '正在检查更新…', sidebar: '正在检查…' }
+    : { label: '准备更新…', summary: '正在保存聊天并准备更新…', sidebar: '正在准备更新' };
+}
+
 export function selectUpdateActionPhase({ state, manualDownloadVersion }: UpdatesStore) {
+  // An unverified candidate version must not expose either download or restart.
+  if (state?.retryInstallCheck) return state.phase === 'error' ? 'check' : 'checking';
   if (!state?.availableVersion) return null;
   try {
     if (compareVersions(state.availableVersion, state.currentVersion) <= 0) return null;
@@ -33,13 +47,14 @@ export function selectUpdateActionPhase({ state, manualDownloadVersion }: Update
         : null;
     case 'downloaded':
     case 'installing':
-      return state.phase;
+      return updateInstallFeedback(state) ? 'installing' : 'downloaded';
     default:
       return null;
   }
 }
 
 function reminderKey(store: UpdatesStore, phase: ReturnType<typeof selectUpdateActionPhase>) {
+  if (phase === 'check' || phase === 'checking') return retryReminder;
   const version = store.state?.availableVersion;
   if (!version || !phase) return null;
   const action = phase === 'available' || phase === 'downloading' ? 'download' : 'install';
@@ -62,7 +77,8 @@ export const useUpdates = create<UpdatesStore>((set, get) => {
         set({ noticeVersion: null, noticeError: null });
       }
     }
-    set({ state, error: null });
+    const resetDismissal = !state.retryInstallCheck && get().dismissedReminder === retryReminder;
+    set({ state, error: null, ...(resetDismissal && { dismissedReminder: null }) });
   };
   return {
     state: null,
@@ -97,7 +113,7 @@ export const useUpdates = create<UpdatesStore>((set, get) => {
           if (active) receive(state);
         })
         .catch(() => {
-          if (active) set({ error: '无法读取更新状态，请重新打开设置后重试。' });
+          if (active && !get().state) set({ error: statusError });
         });
       return () => {
         active = false;
@@ -120,7 +136,9 @@ export const useUpdates = create<UpdatesStore>((set, get) => {
       try {
         receive(await updateCall(op));
       } catch {
-        set({ error: '更新操作失败，请稍后重试。' });
+        if (action === 'status') {
+          if (!get().state) set({ error: statusError });
+        } else set({ error: '更新操作失败，请稍后重试。' });
       } finally {
         if (request && manualDownloadRequest === request) {
           manualDownloadRequest = undefined;

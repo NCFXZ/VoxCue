@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { copyFile, link, mkdtemp, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { lstatSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,9 +28,11 @@ import { atomicFile } from '../../../shared/electron/backend/atomicFile';
 import { UpdateService } from '../../../shared/electron/backend/updates/service';
 import * as releaseModule from '../../../shared/electron/backend/updates/releases';
 import * as providerModule from '../../../shared/electron/backend/updates/provider';
+import * as windowsTransferModule from '../../electron/backend/updates/windowsTransfer';
 import * as cacheModule from '../../../shared/electron/backend/updates/cache';
 import * as updateContracts from '../../../shared/electron/contracts/updates';
 import * as downloads from '../../electron/backend/downloads';
+import * as transfer from '../../electron/backend/transfer';
 const { regionLookup } = downloads;
 
 vi.mock('node:fs', async (original) => {
@@ -132,7 +134,8 @@ class NativeFixture extends EventEmitter {
   }
   async checkForUpdates() {
     this.info = await this.provider.getLatestVersion();
-    this.emit('update-available', this.info);
+    const newer = releaseModule.compareVersions(this.info.version, this.currentVersion.version) > 0;
+    this.emit(newer ? 'update-available' : 'update-not-available', this.info);
     return { cancellationToken: { cancel() {} } };
   }
   getOrCreateDownloadHelper() {
@@ -471,8 +474,10 @@ function channelDriver(windowsStore: boolean, updater: NativeFixture) {
   const modules: Record<string, unknown> = {
     './releases': releaseModule,
     './provider': providerModule,
+    './windowsTransfer': windowsTransferModule,
     './cache': cacheModule,
     '../downloads': downloads,
+    '../transfer': transfer,
     '../../contracts/updates': updateContracts,
   };
   const load = vi.fn((name: string) =>
@@ -556,24 +561,290 @@ describe('Windows update distribution channels', () => {
   });
 });
 
-describe('Windows stock pending cache ownership', () => {
-  it('authenticates signed feed and cached metadata, and refuses changed installers before install', async () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const pinned = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString(
-      'base64',
-    );
-    const signature = sign(
-      null,
-      windowsUpdatePayload({ version: metadata.version, ...metadata.files[0] }),
-      privateKey,
-    ).toString('base64');
-    const signed = { ...metadata, files: [{ ...metadata.files[0], voxcueSignature: signature }] };
-    const options = {
+function signedFeed() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const pinned = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64');
+  function manifest(version = metadata.version, bytes = payload) {
+    const file = { url: name.replace(metadata.version, version), size: bytes.length,
+      sha512: createHash('sha512').update(bytes).digest('base64') };
+    const voxcueSignature = sign(null, windowsUpdatePayload({ version, ...file }), privateKey).toString('base64');
+    return { version, files: [{ ...file, voxcueSignature }] };
+  }
+  return {
+    signed: manifest(),
+    manifest,
+    options: {
       mapInfo: (candidate: releaseModule.ReleaseCandidate, value: unknown) =>
         signedWindowsUpdate(value, candidate, pinned),
       validate: (value: unknown, target: releaseModule.ReleaseTarget) =>
         validateSignedWindowsUpdate(value, target, pinned),
-    };
+    },
+  };
+}
+
+describe('signed Windows installer transfer', () => {
+  async function signedDownload(binary: (attempt: number, signal: AbortSignal) => Response | Promise<Response>) {
+    const config = path.join(root, 'app-update.yml');
+    await writeFile(config, 'updaterCacheDirName: stock\n');
+    const updater = new NsisUpdater(null, {
+      version: '1.0.0', name: 'VoxCue', isPackaged: true, appUpdateConfigPath: config,
+      userDataPath: root, baseCachePath: root, whenReady: async () => {}, onQuit() {}, quit() {}, relaunch() {},
+    });
+    updater.autoDownload = updater.autoInstallOnAppQuit = false;
+    const verifySignature = vi.fn(async (): Promise<string | null> => null);
+    const map = vi.fn(async (_url: URL): Promise<Buffer> => { throw Error('No blockmap'); });
+    const full = vi.fn(async () => { throw Error('Unexpected stock transport'); });
+    Object.assign(updater, { verifySignature, httpExecutor: { download: full, downloadToBuffer: map } });
+    const { signed, options } = signedFeed();
+    const requests: [string, string | null][] = [];
+    const regions = vi.fn().mockReturnValueOnce('GB').mockReturnValue('CN');
+    const driver = configurePlatformUpdates(updater, 'windows-x64', async (input, init) => {
+      const url = new URL(String(input));
+      if (url.href === regionLookup) return new Response('loc=' + regions());
+      if (url.hostname === 'api.github.com') return Response.json(release);
+      if (url.pathname.endsWith('/latest.yml')) return Response.json(signed);
+      if (!url.pathname.endsWith('/windows-v1.0.1/' + name)) throw Error('Unexpected installer');
+      requests.push([url.hostname, new Headers(init?.headers).get('range')]);
+      return binary(requests.length, init!.signal!);
+    }, { ...options, cacheDirectory: cacheDirectory() });
+    const downloaded = vi.fn();
+    const progress = vi.fn();
+    driver.on('update-downloaded', downloaded);
+    driver.on('download-progress', progress);
+    await driver.checkForUpdates();
+    return { driver, updater, verifySignature, requests, regions, downloaded, progress, map };
+  }
+
+  const interrupted = () => new Response(payload.subarray(0, 6),
+    { headers: { 'Content-Length': String(payload.length) } });
+  const resume = 'bytes=6-' + (payload.length - 1);
+  it('refreshes the NSIS blockmap source, then resumes a failed full fallback with the same release', async () => {
+    const fixture = await signedDownload(attempt => attempt === 1 ? interrupted() :
+      new Response(payload.subarray(6), { status: 206, headers: {
+        'Content-Range': 'bytes 6-' + (payload.length - 1) + '/' + payload.length,
+      } }));
+    const baseline = path.join(root, 'stock/installer.exe');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'keep');
+    try {
+      const methods = vi.fn();
+      await fixture.driver.downloadUpdate(undefined, methods);
+      expect(methods.mock.calls.flat()).toEqual(['delta', 'full_fallback']);
+      expect(fixture.map.mock.calls.map(([url]) => url.href)).toEqual([
+        downloads.downloadUrl('cnb', info.selectedRelease.tag, name + '.blockmap').href,
+      ]);
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', resume]]);
+      expect(await readFile(fixture.updater.installerPath!)).toEqual(payload);
+      expect(await readFile(baseline, 'utf8')).toBe('keep');
+      await fixture.driver.downloadUpdate(undefined, methods);
+      expect(methods).toHaveBeenLastCalledWith('cached');
+      expect(fixture.regions).toHaveBeenCalledTimes(2);
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it.each([true, false])('refreshes egress and preserves NSIS validation after a cut (Range=%s)', async supported => {
+    const fixture = await signedDownload(attempt => {
+      if (attempt === 1) return interrupted();
+      if (!supported) return new Response(payload);
+      return new Response(payload.subarray(6), { status: 206, headers: {
+        'Content-Range': 'bytes 6-' + (payload.length - 1) + '/' + payload.length,
+        'Content-Length': String(payload.length - 6),
+      } });
+    });
+    try {
+      await fixture.driver.downloadUpdate();
+      expect(fixture.requests).toEqual([
+        ['cnb.cool', null], ['github.com', resume], ...(supported ? [] : [['github.com', null]]),
+      ]);
+      expect(fixture.regions).toHaveBeenCalledTimes(2);
+      expect(fixture.verifySignature).toHaveBeenCalledTimes(2);
+      expect(fixture.progress).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
+      expect(fixture.downloaded).toHaveBeenCalledOnce();
+      expect(await readFile(fixture.updater.installerPath!)).toEqual(payload);
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it.each([true, false])('requires a clean digest after corrupt bytes (healthy mirror=%s)', async healthy => {
+    const fixture = await signedDownload(attempt =>
+      new Response(attempt === 2 && healthy ? payload : Buffer.alloc(payload.length)));
+    try {
+      const transfer = fixture.driver.downloadUpdate();
+      if (healthy) {
+        await transfer;
+        expect(await readFile(fixture.updater.installerPath!)).toEqual(payload);
+      } else {
+        await expect(transfer).rejects.toMatchObject({ code: 'ERR_CHECKSUM_MISMATCH' });
+        expect(fixture.verifySignature).not.toHaveBeenCalled();
+        expect(fixture.downloaded).not.toHaveBeenCalled();
+      }
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', null]]);
+      expect((await state()).download).toBeUndefined();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it('does not repeat a full corrupt mirror response after a zero-byte primary failure', async () => {
+    const fixture = await signedDownload(attempt => {
+      if (attempt === 1) throw Error('Connection reset');
+      return new Response(Buffer.alloc(payload.length));
+    });
+    try {
+      await expect(fixture.driver.downloadUpdate()).rejects.toMatchObject({ code: 'ERR_CHECKSUM_MISMATCH' });
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', null]]);
+      expect(fixture.downloaded).not.toHaveBeenCalled();
+      expect(fixture.verifySignature).not.toHaveBeenCalled();
+      expect((await state()).download).toBeUndefined();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it('can replace a corrupt primary prefix with one clean full mirror transfer', async () => {
+    const fixture = await signedDownload(attempt => {
+      if (attempt === 1) return new Response(Buffer.alloc(6), { headers: { 'Content-Length': String(payload.length) } });
+      if (attempt === 2) return new Response(payload.subarray(6), { status: 206,
+        headers: { 'Content-Range': 'bytes 6-' + (payload.length - 1) + '/' + payload.length } });
+      return new Response(payload);
+    });
+    try {
+      await fixture.driver.downloadUpdate();
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', resume], ['github.com', null]]);
+      expect(await readFile(fixture.updater.installerPath!)).toEqual(payload);
+      expect(fixture.downloaded).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it('does not retry or publish an installer refused by NSIS signature verification', async () => {
+    const fixture = await signedDownload(() => new Response(payload));
+    fixture.verifySignature.mockResolvedValueOnce('Untrusted');
+    try {
+      await expect(fixture.driver.downloadUpdate()).rejects.toMatchObject({ code: 'ERR_UPDATER_INVALID_SIGNATURE' });
+      expect(fixture.requests).toEqual([['cnb.cool', null]]);
+      expect(fixture.downloaded).not.toHaveBeenCalled();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it('refuses to truncate a partial linked between the NSIS delta and full download', async () => {
+    const fixture = await signedDownload(() => new Response(payload));
+    const pending = path.join(root, 'stock/pending');
+    const alias = path.join(root, 'protected');
+    await mkdir(path.dirname(pending), { recursive: true });
+    await writeFile(path.join(root, 'stock/installer.exe'), 'baseline');
+    fixture.map.mockImplementationOnce(async () => {
+      const temporary = (await readdir(pending)).find(entry => entry.startsWith('temp-voxcue-'));
+      if (!temporary) throw Error('No owned temporary installer');
+      await link(path.join(pending, temporary), alias);
+      await writeFile(alias, 'keep');
+      throw Error('No blockmap');
+    });
+    try {
+      await expect(fixture.driver.downloadUpdate()).rejects.toThrow('Windows installer partial changed');
+      expect(await readFile(alias, 'utf8')).toBe('keep');
+      expect(fixture.requests).toEqual([]);
+      expect(fixture.downloaded).not.toHaveBeenCalled();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+  it('cancels a pending mirror range before retiring the partial installer', async () => {
+    const controller = new AbortController();
+    const fixture = await signedDownload((attempt, signal) => {
+      if (attempt === 1) return interrupted();
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        controller.abort();
+      });
+    });
+    try {
+      await expect(fixture.driver.downloadUpdate(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fixture.requests).toEqual([['cnb.cool', null], ['github.com', resume]]);
+      expect(fixture.downloaded).not.toHaveBeenCalled();
+      expect((await state()).download).toBeUndefined();
+    } finally {
+      await fixture.driver.dispose?.();
+    }
+  });
+});
+
+describe('Windows stock pending cache ownership', () => {
+  it.each(['same', 'damaged', 'replaced', 'newer', 'withdrawn'])(
+    'requires a trusted new check after failed install verification (%s)', async outcome => {
+      const { signed, manifest, options } = signedFeed();
+      const prepareInstall = vi.fn(async () => true);
+      let offer = signed;
+      let offline = false;
+      const launch = () => {
+        const fixture = setup(async input => {
+          if (offline) throw Error('net::ERR_INTERNET_DISCONNECTED');
+          if (new URL(String(input)).hostname === 'api.github.com')
+            return new Response(JSON.stringify(release).replaceAll(metadata.version, offer.version));
+          return Response.json(offer);
+        }, options);
+        const service = new UpdateService({
+          driver: fixture.driver, currentVersion: '1.0.0', autoDownload: false,
+          isInterviewActive: () => false, prepareInstall, emit() {},
+        });
+        return { ...fixture, service };
+      };
+      const { service, updater, requests } = launch();
+      await writeComplete(updater);
+      const file = path.join(updater.helper.cacheDirForPendingUpdate, name);
+      const blocked = { phase: 'error', availableVersion: null, progress: null };
+      try {
+        await service.start();
+        expect(service.state().phase).toBe('downloaded');
+        // Both sources report the existing version with a forged manifest signature.
+        offer = { ...signed, files: [{ ...signed.files[0], voxcueSignature: Buffer.alloc(64).toString('base64') }] };
+        expect(await service.install()).toMatchObject({
+          ...blocked, error: '安装前检查更新失败，请重新检查更新。',
+        });
+        offline = true;
+        requests.mockClear();
+        expect(await service.check()).toMatchObject(blocked);
+        expect(requests).toHaveBeenCalledTimes(2);
+        expect(await service.install()).toMatchObject(blocked);
+        expect(await readFile(file)).toEqual(payload);
+        offline = false;
+        const version = outcome === 'newer' ? '1.0.2' : outcome === 'withdrawn' ? '1.0.0' : metadata.version;
+        offer = manifest(version, outcome === 'replaced' ? Buffer.alloc(payload.length, 7) : payload);
+        if (outcome === 'damaged') await writeFile(file, Buffer.alloc(payload.length));
+        requests.mockClear();
+        updater.verified.mockClear();
+        expect(await service.check()).toMatchObject({
+          phase: outcome === 'same' ? 'downloaded' : outcome === 'withdrawn' ? 'idle' : 'available',
+          availableVersion: outcome === 'withdrawn' ? null : version, error: null,
+        });
+        expect(requests.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['api.github.com', 'github.com']);
+        expect(updater.verified).toHaveBeenCalledTimes(outcome === 'same' ? 1 : 0);
+        expect(updater.task).not.toHaveBeenCalled();
+        expect(prepareInstall).not.toHaveBeenCalled();
+        expect(updater.quitAndInstall).not.toHaveBeenCalled();
+        if (outcome === 'damaged') {
+          expect((await service.download()).phase).toBe('downloaded');
+          expect(updater.task).toHaveBeenCalledOnce();
+          expect(await readFile(updater.installerPath!)).toEqual(payload);
+        }
+      } finally {
+        await service.dispose();
+      }
+      if (outcome === 'withdrawn' || outcome === 'replaced') {
+        offline = true;
+        const restart = launch();
+        try {
+          await restart.service.start();
+          expect((await restart.service.install()).phase).toBe(outcome === 'withdrawn' ? 'idle' : 'available');
+          expect(prepareInstall).not.toHaveBeenCalled();
+          expect(restart.updater.quitAndInstall).not.toHaveBeenCalled();
+        } finally {
+          await restart.service.dispose();
+        }
+      }
+    });
+  it('authenticates signed feed and cached metadata, and refuses changed installers before install', async () => {
+    const { signed, options } = signedFeed();
     const fetcher: ReleaseFetch = async input => {
       const host = new URL(String(input)).hostname;
       return Response.json(host === 'api.github.com' ? release : host === 'github.com' ? metadata : signed);
@@ -625,6 +896,43 @@ describe('Windows stock pending cache ownership', () => {
     await expect(restarted.driver.checkForUpdates(true)).rejects.toThrow('offline');
     expect(restarted.requests).toHaveBeenCalledTimes(2);
     await restarted.driver.dispose?.();
+  });
+  it.each(['1.0.0', '1.0.2', 'offline'])('refreshes a restored stock offer without disturbing its installer (%s)', async version => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    await writeComplete(first.updater);
+    await first.driver.dispose?.();
+    now += updateInterval;
+    const restarted = setup(async input => {
+      if (version === 'offline') throw Error('net::ERR_INTERNET_DISCONNECTED');
+      const value = new URL(String(input)).hostname === 'api.github.com' ? release : metadata;
+      return new Response(JSON.stringify(value).replaceAll('1.0.1', version));
+    });
+    const states: string[] = [];
+    const service = new UpdateService({
+      driver: restarted.driver, currentVersion: '1.0.0', autoDownload: false,
+      isInterviewActive: () => false, prepareInstall: async () => true, emit: state => states.push(state.phase),
+    });
+    await service.start();
+    expect(service.state().phase).toBe('downloaded');
+    expect(restarted.requests).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(restarted.requests).toHaveBeenCalledTimes(2));
+    if (version === 'offline') {
+      expect(service.state()).toMatchObject({ phase: 'downloaded', availableVersion: '1.0.1', error: null });
+      await service.install();
+      expect(restarted.updater.quitAndInstall).toHaveBeenCalledOnce();
+    } else if (version === '1.0.0') {
+      await vi.waitFor(() => expect(service.state()).toMatchObject({ phase: 'idle', availableVersion: null }));
+      await service.install();
+      expect(restarted.updater.quitAndInstall).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(service.state()).toMatchObject({ phase: 'available', availableVersion: version }));
+      expect((await service.download()).phase).toBe('downloaded');
+      expect(restarted.updater.installerPath).toContain('VoxCue-Setup-1.0.2-x64.exe');
+    }
+    expect(states.slice(states.indexOf('downloaded'))).not.toContain('checking');
+    expect(restarted.requests).toHaveBeenCalledTimes(version === 'offline' ? 4 : 2);
+    await service.dispose();
   });
   it('does not let a complete cache of the installed version prevent the next hourly remote check', async () => {
     const first = setup();
@@ -888,8 +1196,8 @@ describe('Windows stock pending cache ownership', () => {
       await service.download();
       const failed = outcome === 'error' || outcome === 'disk failure';
       const switched = outcome === 'downloaded' || outcome === 'error';
-      expect(fetcher.mock.calls).toHaveLength(3);
-      expect(fetcher.mock.calls.filter(([input]) => String(input) === regionLookup)).toHaveLength(1);
+      expect(fetcher.mock.calls).toHaveLength(4);
+      expect(fetcher.mock.calls.filter(([input]) => String(input) === regionLookup)).toHaveLength(2);
       expect(full.mock.calls.map(([url]) => url.hostname)).toEqual(switched ? [preferred, mirror] : [preferred]);
       expect(full.mock.calls.every(([url]) => url.pathname.endsWith(`/windows-v1.0.1/${name}`))).toBe(true);
       expect(states.filter(state => state.phase === 'error')).toHaveLength(failed ? 1 : 0);
@@ -931,6 +1239,41 @@ describe('Windows stock pending cache ownership', () => {
       await service.install();
       expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
     } finally {
+      await service.dispose();
+    }
+  });
+  it.each([true, false])('blocks a withdrawal during final installer verification before NSIS starts (events=%s)', async events => {
+    const first = setup();
+    await first.driver.checkForUpdates();
+    await writeComplete(first.updater);
+    await first.driver.dispose?.();
+    now += updateInterval;
+    const installEvents = new EventEmitter();
+    const { updater, driver } = setup(undefined, events ? { installEvents } : {});
+    const refresh = Promise.withResolvers<string>();
+    vi.spyOn(driver, 'refreshDownloadedUpdate').mockReturnValue(refresh.promise);
+    const verifying = Promise.withResolvers<void>();
+    const quit = driver.quitAndInstall.bind(driver);
+    const install = vi.spyOn(driver, 'quitAndInstall').mockImplementation((...args) => {
+      verifying.resolve();
+      return quit(...args);
+    });
+    const service = new UpdateService({
+      currentVersion: '1.0.0', autoDownload: false, driver,
+      isInterviewActive: () => false, prepareInstall: async () => true, emit() {},
+    });
+    try {
+      await service.start();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const pending = service.install();
+      await Promise.race([verifying.promise, pending]);
+      expect(install).toHaveBeenCalledOnce();
+      refresh.resolve('1.0.0');
+      expect(await pending).toMatchObject({ phase: 'idle', availableVersion: null });
+      expect(updater.quitAndInstall).not.toHaveBeenCalled();
+      expect(installEvents.listenerCount('before-quit-for-update')).toBe(0);
+    } finally {
+      refresh.resolve('1.0.0');
       await service.dispose();
     }
   });

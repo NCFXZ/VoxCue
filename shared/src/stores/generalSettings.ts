@@ -6,6 +6,17 @@ import {
 } from '../../electron/contracts/uiLanguage';
 
 const languageKey = 'voxcue-language-v1';
+const themeKey = 'copilot-theme';
+export type Theme = 'light' | 'dark' | 'system';
+export function readTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(themeKey);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Keep the stored preference untouched when reads are temporarily unavailable.
+  }
+  return 'system';
+}
 function readLanguage(): UILanguage {
   try {
     const saved = localStorage.getItem(languageKey);
@@ -19,11 +30,24 @@ function readLanguage(): UILanguage {
 }
 
 export const useGeneralSettings = create<{
+  theme: Theme;
+  themeError: string | null;
+  setTheme(theme: Theme): void;
   language: UILanguage;
   error: string | null;
   setLanguage(language: UILanguage): void;
   connect(): () => void;
 }>((set) => ({
+  theme: readTheme(),
+  themeError: null,
+  setTheme(theme) {
+    try {
+      localStorage.setItem(themeKey, theme);
+      set({ theme, themeError: null });
+    } catch {
+      set({ theme, themeError: '主题已应用，但未能保存。请重新选择主题。' });
+    }
+  },
   language: readLanguage(),
   error: null,
   setLanguage(language) {

@@ -1428,9 +1428,15 @@ try {
   await floating
     .getByRole('textbox', { name: '面试提问', exact: true })
     .fill('如何设计清晰的接口？');
-  await floating.getByRole('button', { name: '发送面试问题', exact: true }).click();
-  await floating.getByRole('button', { name: '停止当前回答', exact: true }).waitFor();
+  await floating.getByRole('button', { name: '发送面试问题', exact: true }).focus();
+  const stopReply = floating.getByRole('button', { name: '停止当前回答', exact: true });
+  await floating.keyboard.down('Enter');
+  await stopReply.waitFor();
   await floating.getByText('当前回答继续使用原模型。', { exact: true }).waitFor();
+  assert.ok(await stopReply.evaluate(button => document.activeElement === button));
+  await floating.keyboard.down('Enter');
+  await floating.keyboard.up('Enter');
+  assert.ok(await stopReply.isVisible(), 'Holding Enter must not activate the new stop action');
   const clearCorner = { x: 12, y: 12, width: 48, height: 24 };
   const unobscured = await floating.screenshot({ clip: clearCorner, scale: 'css' });
   const passthrough = await floating.evaluate(
@@ -1720,6 +1726,34 @@ try {
     'cpu',
   );
   assert.equal(await floating.getByText('音频采集中断', { exact: true }).count(), 0);
+  // Finish a second failed switch after its settings dialog has unmounted.
+  await app.evaluate(() => {
+    globalThis.uxHoldSpeech = true;
+    globalThis.uxSpeechFinish = null;
+  });
+  await devices.getByRole('button', { name: '语音识别模型', exact: true }).click();
+  await floating.getByRole('menuitemradio', { name: '轻量语音识别', exact: true }).click();
+  await waitForAsync(app, () => typeof globalThis.uxSpeechFinish === 'function');
+  await devices.getByRole('button', { name: '关闭对话框', exact: true }).click();
+  await devices.waitFor({ state: 'hidden' });
+  await floating.waitForFunction(() => !document.querySelector('[data-modal-exit]'));
+  const switchFailure = floating.locator('.floating-notices [role=alert]').filter({ hasText: '合成候选加载失败' });
+  assert.equal(await switchFailure.count(), 0);
+  await app.evaluate(() => {
+    globalThis.uxHoldSpeech = false;
+    globalThis.uxSpeechFinish();
+  });
+  await switchFailure.waitFor();
+  await app.evaluate(() => globalThis.uxHost.emit({
+    type: 'recording', active: false, error: '录音写入失败，请检查可用空间。',
+  }));
+  const recordingNotice = floating.locator('.floating-notices [role=alert]').filter({ hasText: '录音写入失败' });
+  await recordingNotice.waitFor();
+  assert.equal(await switchFailure.count(), 1, 'Independent failures must not hide one another');
+  assert.equal((await floating.evaluate(() => window.desktop.interviewState())).configuration.options.speechModel, 'qwen');
+  await floating.getByRole('button', { name: '面试设置', exact: true }).click();
+  await devices.getByRole('alert').filter({ hasText: '合成候选加载失败' }).waitFor();
+  await switchFailure.waitFor({ state: 'hidden' });
   await app.evaluate(() => {
     globalThis.uxFailSpeech = false;
   });
@@ -1730,6 +1764,7 @@ try {
     async () =>
       (await window.desktop.interviewState()).configuration.options.speechModel === 'paraformer',
   );
+  await devices.getByRole('alert').filter({ hasText: '合成候选加载失败' }).waitFor({ state: 'hidden' });
   assert.equal(await captureCalls(), capturesBefore);
   checks.push(
     'background speech/model device switches preserve capture; pending switch leaves answer model editable; failure retains old device without capture error',
@@ -1897,11 +1932,18 @@ try {
   assert.equal((await app.evaluate(() => globalThis.uxRequests))[1].modelId, 'test-model');
   await app.evaluate(() => globalThis.uxFinish());
   await floating.getByRole('button', { name: '发送面试问题', exact: true }).waitFor();
-  await floating
-    .getByRole('textbox', { name: '面试提问', exact: true })
-    .fill('新的追问应该如何回答？');
-  await floating.getByRole('button', { name: '发送面试问题', exact: true }).click();
+  const nextQuestion = floating.getByRole('textbox', { name: '面试提问', exact: true });
+  await nextQuestion.fill('新的追问应该如何回答？');
+  const answersBefore = await floating.locator('.floating-answer-item').count();
+  await floating.keyboard.down('Enter');
+  await floating.locator('.floating-answer-item').nth(answersBefore).waitFor();
   await floating.getByRole('button', { name: '发送面试问题', exact: true }).waitFor();
+  assert.equal(await nextQuestion.inputValue(), '');
+  await floating.keyboard.down('Enter');
+  await floating.keyboard.up('Enter');
+  assert.equal(await floating.locator('.floating-answer-item').count(), answersBefore + 1,
+    'Once a fast answer finishes, repeated Enter must not resubmit the previous transcript');
+  assert.ok(await recordingNotice.isVisible(), 'A new question cannot dismiss an unresolved recording failure');
   assert.deepEqual((await app.evaluate(() => globalThis.uxRequests)).at(-1), {
     modelId: 'next-model',
     effort: 'high',

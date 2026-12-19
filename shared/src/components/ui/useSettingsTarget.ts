@@ -1,11 +1,13 @@
 import { createContext, useLayoutEffect, type RefObject } from 'react';
 import type { ComponentId } from '../../../electron/contracts/components';
+import type { SyncKind } from '../../../electron/contracts/cloudSync';
 import { highlightLocation } from './locationHighlight';
 
 export type SettingsTarget =
   | ComponentId
   | 'account-migration'
   | 'sync-conflicts'
+  | `sync-${SyncKind}`
   | 'chatgpt'
   | 'copilot'
   | 'speech-model'
@@ -16,7 +18,7 @@ export type SettingsTarget =
   | 'remote-connection'
   | 'server-profile-changes';
 
-export const ConflictSettingsContext = createContext<(() => void) | null>(null);
+export const ConflictSettingsContext = createContext<((kind?: SyncKind) => void) | null>(null);
 
 /** Some targets, such as model downloads, appear after the catalog has loaded. */
 export function useSettingsTarget(
@@ -26,14 +28,17 @@ export function useSettingsTarget(
   useLayoutEffect(() => {
     if (!targets?.length || !scope.current) return;
     const root = scope.current;
+    const initialFocus = document.activeElement;
     let frame = 0;
     const cancelHighlights: Array<() => void> = [];
     const reveal = () => {
       const rows = targets
         .map((id) => root.querySelector<HTMLElement>(`[data-settings-target="${id}"]`))
         .filter((row) => row !== null);
-      if (rows.length !== targets.length) return;
+      if (rows.length !== targets.length || rows.some((row) => row.closest('[data-actions-pending]'))) return;
       observer.disconnect();
+      // A slow account lookup must not pull focus back after the user has moved on.
+      if (document.activeElement !== initialFocus) return;
       const regions = rows.map((row) =>
         row.closest<HTMLElement>('[data-settings-highlight-group]') ?? row,
       );
@@ -55,7 +60,7 @@ export function useSettingsTarget(
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(reveal);
     });
-    observer.observe(root, { childList: true, subtree: true });
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ['data-actions-pending'] });
     frame = requestAnimationFrame(reveal);
     return () => {
       observer.disconnect();

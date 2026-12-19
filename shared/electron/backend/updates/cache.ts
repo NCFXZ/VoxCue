@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { UpdateInfo } from 'electron-updater';
 import { atomicFile } from '../atomicFile';
+import { abortable } from '../cancellable';
 import {
   macDeltaName,
   macOlderDeltaBaseline,
@@ -18,6 +19,15 @@ const cacheByteLimit = 256 * 1024;
 const inventoryHash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface PlatformUpdateInfo extends UpdateInfo {
   selectedRelease: ReleaseCandidate;
+}
+
+/** Compare the authenticated package, independent of mirror, date and optional delta plans. */
+export function sameUpdatePackage(a: PlatformUpdateInfo, b: PlatformUpdateInfo) {
+  const archiveSignature = (info: PlatformUpdateInfo) =>
+    (info.files[0] as { edSignature?: string }).edSignature;
+  return a.version === b.version && a.path === b.path && a.sha512 === b.sha512 &&
+    a.selectedRelease.binary.size === b.selectedRelease.binary.size &&
+    a.minimumSystemVersion === b.minimumSystemVersion && archiveSignature(a) === archiveSignature(b);
 }
 
 export function platformUpdateInfo(
@@ -98,6 +108,8 @@ interface CacheState {
   checkedAt: number | null;
   notBefore: number;
   info?: PlatformUpdateInfo;
+  /** A lost install-check result must not restore the preceding offer on restart. */
+  installCheckPending?: true;
   download?: PlatformUpdateInfo;
   /** Identity of the exclusively created stock temp file for this download. */
   partial?: DownloadFileIdentity;
@@ -118,6 +130,8 @@ export class UpdateCache {
   private retryRead = false;
   private saving = Promise.resolve();
   private checking?: Promise<PlatformUpdateInfo>;
+  private refresh?: AbortController;
+  private rechecking = false;
   readonly file: string;
   private readonly directory: string;
   constructor(
@@ -165,6 +179,7 @@ export class UpdateCache {
         value?.schemaVersion !== 1 ||
         value.target !== target ||
         typeof value.attemptSucceeded !== 'boolean' ||
+        (value.installCheckPending !== undefined && value.installCheckPending !== true) ||
         (value.attemptedAt !== null && !validTime(value.attemptedAt)) ||
         (value.checkedAt !== null && !validTime(value.checkedAt)) ||
         !validTime(value.notBefore)
@@ -177,6 +192,7 @@ export class UpdateCache {
         attemptSucceeded: value.attemptSucceeded,
         checkedAt: value.checkedAt,
         notBefore: value.notBefore,
+        ...(value.installCheckPending && { installCheckPending: true }),
         ...(value.info ? { info: this.validate(value.info, target) } : {}),
         ...(value.download ? { download: this.validate(value.download, target) } : {}),
         ...(value.download && validIdentity(value.partial) ? { partial: value.partial } : {}),
@@ -252,7 +268,79 @@ export class UpdateCache {
     this.saving = job;
     return job;
   }
+  /** Refresh only public metadata. Leave native installer state alone until
+   * the service accepts a changed offer. Normal cache TTL and backoff apply. */
+  async refreshDownloaded(current: PlatformUpdateInfo, signal: AbortSignal,
+    load: (active: AbortSignal) => Promise<PlatformUpdateInfo>) {
+    signal.throwIfAborted();
+    const controller = this.refresh ??= new AbortController();
+    const active = AbortSignal.any([signal, controller.signal]);
+    try {
+      const info = await this.latest(false, async () => {
+        active.throwIfAborted();
+        return abortable(load(active), active);
+      });
+      active.throwIfAborted();
+      if (!sameUpdatePackage(info, current)) return info.version;
+    } finally {
+      if (this.refresh === controller) this.refresh = undefined;
+    }
+  }
+  private async publishCheck(info: PlatformUpdateInfo) {
+    const result = { ...this.state, info, checkedAt: Date.now(), attemptSucceeded: true };
+    delete result.installCheckPending;
+    await this.save(result);
+    this.state = result;
+    return info;
+  }
+  private async retainPreviousOffer() {
+    const result = { ...this.state };
+    delete result.installCheckPending;
+    await this.save(result);
+    this.state = result;
+  }
+  /** Only a transport timeout or offline result can return undefined from lookup.
+   * A changed offer takes effect before the old confirmation can be used again. */
+  async recheckInstall(downloaded: PlatformUpdateInfo, signal: AbortSignal,
+    lookup: () => Promise<PlatformUpdateInfo | undefined>): Promise<string | undefined> {
+    signal.throwIfAborted();
+    if (this.rechecking) throw Error('Installation check already in progress');
+    this.rechecking = true;
+    try {
+      // Preempt the background fetch, but let an already committed response finish saving.
+      this.refresh?.abort();
+      await this.checking?.catch(() => {});
+      signal.throwIfAborted();
+      const current = this.validate(downloaded, this.target);
+      const prior = this.info() ?? this.completed();
+      if (prior && !sameUpdatePackage(prior, current)) return prior.version;
+      const attempt: CacheState = { ...this.state, attemptedAt: Date.now(), attemptSucceeded: false,
+        installCheckPending: true };
+      await this.save(attempt);
+      this.state = attempt;
+      let fresh: PlatformUpdateInfo | undefined;
+      let offline = false;
+      try {
+        signal.throwIfAborted();
+        fresh = await abortable(lookup(), signal);
+        offline = fresh === undefined;
+      } finally {
+        if (prior && (signal.aborted || offline)) await this.retainPreviousOffer();
+      }
+      signal.throwIfAborted();
+      if (fresh === undefined) {
+        if (!prior) throw Error('No confirmed local update to install offline');
+        return;
+      }
+      const info = await this.publishCheck(this.validate(fresh, this.target));
+      signal.throwIfAborted();
+      if (!sameUpdatePackage(info, current)) return info.version;
+    } finally {
+      this.rechecking = false;
+    }
+  }
   latest(force: boolean, load: () => Promise<PlatformUpdateInfo>) {
+    if (this.rechecking) return Promise.reject(Error('Installation check already in progress'));
     if (this.checking) return this.checking;
     this.checking = (async () => {
       if (this.fault) {
@@ -265,7 +353,7 @@ export class UpdateCache {
       const now = Date.now();
       const attemptedAt = this.state.attemptedAt;
       if (
-        !force &&
+        !force && !this.state.installCheckPending &&
         attemptedAt !== null &&
         (now < attemptedAt || now - attemptedAt < updateInterval)
       ) {
@@ -275,13 +363,22 @@ export class UpdateCache {
       }
       this.state.attemptedAt = now;
       this.state.attemptSucceeded = false;
-      if (force) this.state.notBefore = 0;
+      // Recovery bypasses the metadata TTL, not a cancelled download's cooldown.
+      if (force && !this.state.installCheckPending) this.state.notBefore = 0;
+      // A background refresh can discover a withdrawal just before the user
+      // clicks install. Only a failed lookup may release the preceding offer.
+      // A failed publication must keep the guard across process restarts.
+      const guard = !!this.refresh && !this.state.installCheckPending;
+      if (guard) this.state.installCheckPending = true;
       await this.save();
-      const info = this.validate(await load(), this.target);
-      const result = { ...this.state, info, checkedAt: Date.now(), attemptSucceeded: true };
-      await this.save(result);
-      this.state = result;
-      return info;
+      let info: PlatformUpdateInfo;
+      try {
+        info = this.validate(await load(), this.target);
+      } catch (error) {
+        if (guard) await this.retainPreviousOffer();
+        throw error;
+      }
+      return this.publishCheck(info);
     })().finally(() => {
       this.checking = undefined;
     });
@@ -291,6 +388,7 @@ export class UpdateCache {
     return this.state.checkedAt;
   }
   info() {
+    if (this.state.installCheckPending) return;
     return this.state.info && this.validate(this.state.info, this.target);
   }
   journal() {
@@ -301,6 +399,7 @@ export class UpdateCache {
     return this.state.download && this.validate(this.state.download, this.target);
   }
   completed() {
+    if (this.state.installCheckPending) return;
     return this.state.completed && this.validate(this.state.completed, this.target);
   }
   async completeDownload(info: PlatformUpdateInfo) {

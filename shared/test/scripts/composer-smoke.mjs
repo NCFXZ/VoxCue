@@ -7,6 +7,7 @@ import { testRoot, electron } from './test-workspace.mjs';
 import { closeUiApp } from './install-ui-account.mjs';
 import { captureRequested } from './capture-requested.mjs';
 import { cornerShapeNames, dropdownRevealGeometry } from './continuous-corners.mjs';
+import { assertActionCrossfade } from './assert-download-button.mjs';
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -165,6 +166,8 @@ try {
       );
   };
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.deepEqual(await page.locator('.composer input[type="file"]').evaluateAll(
+    fields => fields.map(field => field.tabIndex)), [-1, -1]);
   await page.getByRole('button', { name: '添加附件', exact: true }).click();
   await page.getByRole('menuitem', { name: '添加文件夹' }).waitFor();
   assert.equal(await page.getByRole('menuitemcheckbox', { name: '网络搜索' }).count(), 0);
@@ -575,7 +578,7 @@ try {
   await page.getByRole('button', { name: '外观主题', exact: true }).click();
   await page.getByRole('menuitemradio', { name: '深色', exact: true }).click();
   await page.getByRole('button', { name: '关闭设置' }).click();
-  await page.locator('.chat-column').evaluate((element) => {
+  const stageDrop = () => page.locator('.chat-column').evaluate((element) => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(['Delayed synthetic file'], 'pending.txt', { type: 'text/plain' }));
     Object.defineProperty(transfer, 'items', {
@@ -595,7 +598,33 @@ try {
       new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }),
     );
   });
+  await stageDrop();
+  const cancelRead = page.getByRole('button', { name: '取消读取文件' });
+  const draftCard = page.locator('.chat-attachments > .chat-attachment').filter({ hasText: 'pending.txt' });
+  await draftCard.getByRole('status').filter({ hasText: '正在读取文件' }).waitFor();
+  await page.evaluate(() => globalThis.releaseDroppedFile());
+  const removeDraft = draftCard.getByRole('button', { name: '移除附件 pending.txt' });
+  await removeDraft.waitFor();
+  await page.waitForFunction(() => !document.querySelector('.chat-attachments[data-collection-resizing]'));
+  const readyCard = await draftCard.boundingBox();
+  await stageDrop();
+  await cancelRead.waitFor();
+  assert.equal(await draftCard.count(), 1);
+  assert.equal(await removeDraft.count(), 0);
+  const replacement = await draftCard.boundingBox();
+  assert.ok(Math.abs(readyCard.height - replacement.height) < 1 && Math.abs(readyCard.x - replacement.x) < 1);
+  await cancelRead.click();
+  await page.evaluate(() => globalThis.releaseDroppedFile());
+  await removeDraft.click();
+  await draftCard.getByRole('button', { name: '确认删除：附件：pending.txt' }).click();
+  await stageDrop();
   await page.waitForFunction(() => typeof globalThis.releaseDroppedFile === 'function');
+  const pendingDraft = page.getByRole('textbox', { name: '聊天消息', exact: true });
+  await page.getByRole('button', { name: '取消读取文件' }).waitFor();
+  await pendingDraft.fill('等待附件');
+  assert.equal(await send.isDisabled(), true);
+  await pendingDraft.press('Enter');
+  assert.equal(await pendingDraft.inputValue(), '等待附件');
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   await page.evaluate(() => globalThis.releaseDroppedFile());
   await page
@@ -634,7 +663,10 @@ try {
   const longText = '这是一段用于验证实际自动换行、全文复制和附件保留的合成用户消息。'.repeat(75);
   await page.evaluate(() => {
     window.copiedMessages = [];
-    navigator.clipboard.writeText = async (text) => window.copiedMessages.push(text);
+    navigator.clipboard.writeText = async (text) => {
+      if (window.failCopy) throw new Error('Synthetic clipboard failure');
+      window.copiedMessages.push(text);
+    };
   });
   await page.getByRole('textbox', { name: '聊天消息', exact: true }).fill(longText);
   await send.click();
@@ -690,7 +722,7 @@ try {
     );
   }
   await page.evaluate(() => document.documentElement.classList.remove('dark'));
-  const toggleIcon = () => user.locator('.user-message-toggle svg').evaluate(node => node.innerHTML);
+  const toggleIcon = () => user.locator('.user-message-toggle > .action-caption svg').evaluate(node => node.innerHTML);
   const collapsedIcon = await toggleIcon();
   assert.ok(bubble.attachmentOutsideClamp);
   assert.equal(bubble.attachmentText, '附件：project.md');
@@ -730,8 +762,17 @@ try {
     assert.equal(metadata.fontSize, '12px');
     if (metadata.rightGap !== null) assert.ok(Math.abs(metadata.rightGap) <= 1 / 64);
   }
-  await user.locator('.chat-copy').click();
+  const copyButton = user.locator('.chat-copy');
+  await assertActionCrossfade(copyButton, () => copyButton.click());
+  assert.equal(await copyButton.getAttribute('aria-label'), '已复制');
   assert.equal(await page.evaluate(() => window.copiedMessages.at(-1)), longText);
+  await page.evaluate(() => { window.failCopy = true; });
+  await copyButton.click();
+  await user.getByRole('button', { name: '复制失败', exact: true }).waitFor();
+  assert.equal(await user.locator('.chat-message-actions .danger-text').count(), 0);
+  await user.getByRole('button', { name: '复制', exact: true }).waitFor({ timeout: 1400 });
+  assert.equal(await copyButton.getAttribute('aria-label'), '复制');
+  await page.evaluate(() => { window.failCopy = false; });
   for (const expanded of [true, false]) {
     await user.locator('.user-message-toggle').click();
     const moving = await body.evaluate(async (node) => {
@@ -761,6 +802,7 @@ try {
   await user.locator('.user-message-toggle').focus();
   await page.keyboard.press('Enter');
   assert.equal(await body.evaluate((node) => node.getAnimations().length), 0);
+  assert.equal(await user.locator('.user-message-toggle .action-exit > *').count(), 0);
   assert.ok(Math.abs((await body.boundingBox()).height - bubble.full) <= 0.5);
   await page.keyboard.press('Space');
   assert.ok(Math.abs((await body.boundingBox()).height - bubble.limit) <= 0.5);
@@ -841,6 +883,27 @@ try {
   assert.equal(await page.locator('.chat-message.user').last().locator('time').count(), 0);
   assert.equal(await page.locator('.chat-message.assistant').last().locator('time').count(), 0);
   await page.screenshot({});
+  const mainWindow = await app.browserWindow(page);
+  await mainWindow.evaluate(win => win.setSize(960, 680));
+  await page.waitForFunction(() => innerWidth <= 970);
+  await page.getByRole('button', { name: '个人信息', exact: true }).click();
+  await page.locator('.personal-panel[data-open="true"]').waitFor();
+  const files = Array.from({ length: 20 }, (_, i) => ({
+    name: `project-notes-${i}-long-context-sheet.txt`, mimeType: 'text/plain', buffer: Buffer.from('合成资料'),
+  }));
+  await page.getByLabel('添加聊天文件', { exact: true }).setInputFiles(files);
+  const cards = page.locator('.chat-attachments > .chat-attachment');
+  await cards.nth(19).waitFor();
+  await page.waitForFunction(() => !document.querySelector('.chat-attachments[data-collection-resizing]'));
+  assert.equal(await page.locator('.chat-attachments').evaluate(list =>
+    list.scrollHeight > list.clientHeight && list.scrollWidth <= list.clientWidth + 1 &&
+    list.getBoundingClientRect().top >= document.querySelector('.page-toolbar').getBoundingClientRect().bottom
+  ), true, 'Long draft attachments must scroll inside the composer');
+  for (const { name } of [files.at(-1), files[0]]) {
+    await page.getByRole('button', { name: '移除附件 ' + name, exact: true }).click();
+    await page.getByRole('button', { name: '确认删除：附件：' + name, exact: true }).click();
+  }
+  assert.equal(await cards.count(), 18);
   assert.deepEqual(errors, []);
   console.log(
     'PASS: attachment menu and drops, request options retained without bubble hints, continuous user corners, visual-line folding with full copy and attachments, ordered message time/copy controls, reduced motion, invalid file validation and compact sidebar.',

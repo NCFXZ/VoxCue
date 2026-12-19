@@ -549,8 +549,11 @@ export const localChats = {
       } catch (error) {
         try { tx.abort(); } catch { /* Request already aborted. */ }
         await done.catch(() => {});
-        throw Error('聊天保存失败，请检查本机存储空间后重试。', { cause: error });
+        throw error;
       }
+    } catch (error) {
+      // Opening the transaction itself can fail before it has an abort handler.
+      throw Error('聊天保存失败，请检查本机存储空间后重试。', { cause: error });
     } finally {
       if (prune) pruning.delete(prune);
       if (!retained) db.close();

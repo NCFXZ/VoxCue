@@ -39,6 +39,8 @@
 }
 
 .chat-message-time {
+  font-family: var(--numeric-font);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   font-size: var(--type-secondary);
   line-height: var(--line-secondary);

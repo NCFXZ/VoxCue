@@ -554,7 +554,7 @@ try {
   });
   try {
     await next.click();
-    await assertLoadingIcon(main, next.locator('.update-spinner'));
+    await assertLoadingIcon(main, next.locator(':scope > .action-caption .update-spinner'));
     assert.equal(await next.getAttribute('aria-busy'), 'true');
     assert.ok(await next.isDisabled());
     assert.deepEqual(await buttonSize(), idleSize);
@@ -571,7 +571,9 @@ try {
   await assertDialogError(modal, '资料迁移失败，请重试。');
   assert.ok(await next.isEnabled());
   assert.equal(await next.getAttribute('aria-busy'), null);
-  assert.equal(await next.locator('.update-spinner').count(), 0);
+  assert.equal(await next.locator(':scope > .action-caption .update-spinner').count(), 0);
+  await modal.locator('.action-exit > *').first().waitFor({ state: 'detached' });
+  assert.equal(await modal.locator('.update-spinner').count(), 0);
   assert.deepEqual(await buttonSize(), idleSize);
   await closeErrorWithHeaderButton(modal);
   modal = await select(main, '本地账户', a);

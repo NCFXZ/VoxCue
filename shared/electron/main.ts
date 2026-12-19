@@ -102,6 +102,7 @@ import { validateSpeech } from './backend/speech/validation';
 import { speechModelInstalled } from './backend/speech/models';
 import { speechComponent, questionSource, inputSources } from './contracts/speechSettings';
 import {
+  InputConfirmationError,
   SpeechCoordinator,
   validateInterviewConfiguration,
   validateInterviewModel,
@@ -478,9 +479,9 @@ function sizeInterview(scale: number, anchor?: Electron.Rectangle) {
       });
     } else {
       const center = previous.x + previous.width / 2;
-      // Recover an off-screen anchor after a display change or an edge drag.
+      // Recover an off-screen anchor or make room for the minimum panel size.
       // Ordinary panel changes keep both the HWND origin and extent untouched.
-      if (center <= area.x || center >= area.x + area.width || bounds.y !== previous.y)
+      if (Math.abs(center - (bounds.x + bounds.width / 2)) > 1 || bounds.y !== previous.y)
         nativePresentation.moveInterview!(win, {
           ...previous,
           x: Math.round(bounds.x + bounds.width / 2 - previous.width / 2),
@@ -499,7 +500,9 @@ function sizeInterview(scale: number, anchor?: Electron.Rectangle) {
       ? fitInterviewBounds(anchor, area, interviewScale, false).height : expanded.height;
     bounds = {
       ...bounds,
-      x: expanded.width > bounds.width ? expanded.x : bounds.x,
+      // A hidden transcript may need a wider reserved surface. Keep the
+      // toolbar centred on the visible layout until the user expands it.
+      x: bounds.x + Math.trunc(Math.min(0, bounds.width - expanded.width) / 2),
       width: Math.max(bounds.width, expanded.width),
       height: Math.max(bounds.height, panelHeight),
     };
@@ -2973,6 +2976,14 @@ app.whenReady().then(async () => {
       publishInterviewShortcutsState();
       return status;
     } catch (error) {
+      // stop() detaches the speech worker, so no later worker event will
+      // tell this window that the last confirmed pipeline has stopped.
+      if (error instanceof InputConfirmationError && attempt.current()) {
+        checkedMicrophone = undefined;
+        sendDesktop(owner.webContents, 'speech:event', {
+          type: 'status', status: { state: 'error', model: error.model, error: error.message },
+        });
+      }
       if (attempt.current()) telemetry?.speechState('error');
       throw error;
     }

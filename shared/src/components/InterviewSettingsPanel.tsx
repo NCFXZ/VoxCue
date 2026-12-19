@@ -5,6 +5,7 @@ import type { ChatModel, ReasoningEffort } from '../../electron/contracts/chat';
 import { useInterview, useInterviewPanelState } from '../stores/interview';
 import { InterviewDisplayControls } from './InterviewDisplayControls';
 import { resolveReasoningEffort } from '../services/chatOptions';
+import { userError } from '../services/errors';
 import { ModelReasoningControl } from './ReasoningEffortControl';
 import { ChoiceMenu } from './ui/choice-menu';
 import { Modal } from './ui/modal';
@@ -25,14 +26,14 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
   const [options, setOptions] = useState<SpeechOptions>(() => structuredClone(state.options));
   const { devices, loading, error: devicesError } = useAudioDevices();
   const [models, setModels] = useState<ChatModel[]>([]);
-  const [modelId, setModelId] = useState(state.modelId);
-  const [effort, setEffort] = useState<ReasoningEffort | 'auto'>(state.effort);
+  const [pendingModel, setPendingModel] = useState<{ modelId: string; effort: ReasoningEffort | 'auto' }>();
+  const { modelId, effort } = state.updatingModel && pendingModel ? pendingModel : state;
   const [modelLoading, setModelLoading] = useState(true);
   const [catalogVerified, setCatalogVerified] = useState(false);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const [modelError, setModelError] = useState('');
   const [error, setError] = useState('');
-  const settingsError = t(error || modelError || state.speechSwitchError || devicesError);
+  const settingsError = t(error || state.modelUpdateError || state.speechSwitchError || modelError || devicesError);
   const busy = state.reconnecting || state.updatingModel || state.inputChanging;
   const audioBusy =
     busy || state.switchingSpeech || state.microphoneToggling || state.systemAudioToggling;
@@ -69,7 +70,7 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
       .catch((cause) => {
         if (disposed) return;
         setModels([]);
-        setModelError(cause instanceof Error ? cause.message : '无法读取回答模型，请稍后重试。');
+        setModelError(userError(cause, '无法读取回答模型，请稍后重试。'));
       })
       .finally(() => {
         if (!disposed) setModelLoading(false);
@@ -97,17 +98,10 @@ export function InterviewSettingsPanel({ onClose, targets }: { onClose(): void; 
     const current = useInterview.getState();
     if (current.updatingModel || current.reconnecting || current.status === 'ended') return;
     setError('');
-    setModelId(id);
-    setEffort(nextEffort);
-    try {
-      if (!(await state.updateModel(id, nextEffort, models))) throw Error('模型设置未能保存，请重试。');
-      setModelError('');
-    } catch (e) {
-      const confirmed = useInterview.getState();
-      setModelId(confirmed.modelId);
-      setEffort(confirmed.effort);
-      setError(e instanceof Error ? e.message : '模型设置失败。');
-    }
+    setPendingModel({ modelId: id, effort: nextEffort });
+    if (await state.updateModel(id, nextEffort, models)) setModelError('');
+    else if (!useInterview.getState().modelUpdateError) setError('模型设置未能保存，请重试。');
+    setPendingModel(undefined);
   };
   return (
     <Modal

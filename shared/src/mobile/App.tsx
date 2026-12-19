@@ -1,4 +1,5 @@
 import { MobileIcon } from './MobileIcon';
+import { interviewQuestionLabel } from '../../electron/contracts/uiLanguage';
 import { ContentReveal as InterviewReveal } from '../components/ui/content-reveal';
 import {
   memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
@@ -26,11 +27,14 @@ export function scrollMobileReading(
   answer: { node: HTMLElement | null; pause(): void },
   transcript: { node: HTMLElement | null; pause(): void },
 ) {
-  const target = answer.node?.clientHeight ? answer : transcript;
-  if (!target.node?.clientHeight) return;
+  const scrollable = (node: HTMLElement | null) => !!node?.clientHeight && node.scrollHeight > node.clientHeight;
+  const target = scrollable(answer.node) ? answer : transcript;
+  const node = target.node;
+  if (!node || !scrollable(node)) return;
+  if (direction === 'up' ? node.scrollTop <= 0 : node.scrollTop >= node.scrollHeight - node.clientHeight - 1) return;
   target.pause();
-  target.node.scrollBy({
-    top: (direction === 'up' ? -1 : 1) * Math.max(120, target.node.clientHeight * 0.7),
+  node.scrollBy({
+    top: (direction === 'up' ? -1 : 1) * Math.max(120, node.clientHeight * 0.7),
     behavior: 'auto',
   });
 }
@@ -136,9 +140,17 @@ function Settings({
   }, []);
   useEffect(() => {
     if (!armed) return;
-    const timer = window.setTimeout(() => setArmed(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [armed]);
+    const cancel = () => setArmed(false);
+    if (!connected) return cancel();
+    const timer = window.setTimeout(cancel, 3000);
+    window.addEventListener('blur', cancel);
+    document.addEventListener('visibilitychange', cancel);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', cancel);
+    };
+  }, [armed, connected]);
   const row = (label: string, value: string, options: [string, string][], change: (value: string) => void) => (
     <label className="mobile-setting-row">
       <span>{text(label)}</span>
@@ -157,10 +169,20 @@ function Settings({
       {connected && (
         <div className="mobile-disconnect">
           <p>{text('断开后，电脑继续转录和回答。')}</p>
-          <button className="mobile-danger" onClick={() => {
-            if (!armed) setArmed(true);
-            else { disconnect(); onClose(); }
-          }}>{text(armed ? '确认断开连接' : '断开连接')}</button>
+          <button className="mobile-danger"
+            onBlur={() => setArmed(false)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && event.repeat) event.preventDefault();
+              if (event.key === 'Escape' && armed) {
+                event.preventDefault();
+                setArmed(false);
+              }
+            }}
+            onClick={() => {
+              if (!armed) setArmed(true);
+              else { disconnect(); onClose(); }
+            }}
+          >{text(armed ? '确认断开连接' : '断开连接')}</button>
         </div>
       )}
     </dialog>
@@ -305,15 +327,17 @@ export function MobileApp({ connection }: { connection: MobileConnection }) {
                   <InterviewReveal>{snapshot?.omitted.transcripts && preferences.transcript === 'expanded'
                     ? <p className="mobile-hint mobile-omitted-transcripts">{text('较早的内容请在电脑端查看。')}</p> : null}</InterviewReveal>
                   {!snapshot?.transcripts.length && <p className="mobile-hint">{text('等待语音输入…')}</p>}
-                  {(preferences.transcript === 'preview' ? snapshot?.transcripts.slice(-3) : snapshot?.transcripts)?.map((row) => (
-                    <article className={`mobile-transcript-row${row.source === 'microphone' ? ' is-me' : ''}`} key={row.id}>
-                      <div className="mobile-transcript-meta"><strong>{text(row.source === 'microphone' ? snapshot?.inputMode === 'transcription' ? '麦克风' : '我' : '对方')}</strong>
+                  {(preferences.transcript === 'preview' ? snapshot?.transcripts.slice(-3) : snapshot?.transcripts)?.map((row) => {
+                    const mic = row.source === 'microphone';
+                    const isMe = mic && (row.inputMode ?? snapshot?.inputMode) === 'remote';
+                    return <article className={`mobile-transcript-row${isMe ? ' is-me' : ''}`} key={row.id}>
+                      <div className="mobile-transcript-meta"><strong>{text(isMe ? '我' : mic ? '麦克风' : '对方')}</strong>
                         {preferences.transcript === 'expanded' && <time>{row.time}</time>}</div>
                       <p>{row.text}{!row.final && <span className="mobile-interim" aria-label={text('正在转录…')}>…</span>}</p>
                       <InterviewReveal>{row.textTruncated && preferences.transcript === 'expanded'
                         ? <small className="mobile-truncated-transcript">{text('本段内容已截短，完整内容请在电脑端查看。')}</small> : null}</InterviewReveal>
-                    </article>
-                  ))}
+                    </article>;
+                  })}
                 </div>
                 {preferences.transcript === 'expanded' && followButton(transcripts)}
               </>
@@ -327,7 +351,9 @@ export function MobileApp({ connection }: { connection: MobileConnection }) {
               )}
               {snapshot?.answers.map((answer) => (
                 <article className="mobile-answer-turn" key={`${identity}:${answer.id}`}>
-                  <div className="mobile-question-bubble" data-question-id={answer.id}><h2>{answer.question}</h2></div>
+                  <div className="mobile-question-bubble" data-question-id={answer.id}>
+                    <h2>{interviewQuestionLabel(answer, preferences.language === 'en' ? 'en' : 'zh-CN')}</h2>
+                  </div>
                   <div className="mobile-answer-bubble"><AnswerContent content={answer.content} streaming={answer.status === 'streaming'} />
                   <InterviewReveal>{answer.contentTruncated ? <p className="mobile-hint">{text('本段内容已截短，完整内容请在电脑端查看。')}</p> : null}</InterviewReveal>
                   {answer.status === 'streaming' && <p className="mobile-answer-status" role="status">{text('正在生成…')}</p>}

@@ -20,6 +20,7 @@ export interface ServerUse {
   activeId: string | null;
   enable(server: SelfHostedServer): Promise<unknown>;
   disable(): Promise<unknown>;
+  removeActive?(remove: () => Promise<void>): Promise<boolean>;
   /** Saved selection is refreshed after a change. */
   removed?(id: string): void;
   saved?(id: string): Promise<void>;
@@ -51,7 +52,7 @@ function ServerStatusCard({ kind, server }: { kind: SelfHostedServerKind; server
     <section className="api-usage account-quota" aria-label={t('服务器状态')} aria-busy={busy}>
       <header>
         <strong>{t('服务器状态')}</strong>
-        <Button type="button" variant="ghost" disabled={busy} aria-label={t('刷新状态')}
+        <Button type="button" variant="ghost" motionKey={busy} disabled={busy} aria-label={t('刷新状态')}
           onClick={() => setRefresh((value) => value + 1)}>
           <Refresh size={16} />
           {t(busy ? '刷新中…' : '刷新')}
@@ -89,8 +90,7 @@ function ServerRow({ kind, server, use, expanded, onExpand, onEdit, onChanged, o
     setBusy(true);
     onError('');
     try {
-      await action();
-      return true;
+      return (await action()) !== false;
     } catch (error) {
       onError(userError(error, '服务器操作失败，请重试。'));
       return false;
@@ -110,21 +110,23 @@ function ServerRow({ kind, server, use, expanded, onExpand, onEdit, onChanged, o
           </span>
         </button>
         <div className="ai-service-actions">
-          <Button variant="outline" disabled={locked} onClick={() => void run(async () => {
+          <Button variant="outline" motionKey={active} disabled={locked} onClick={() => void run(async () => {
             if (active) await use.disable();
             else {
-              await use.enable(server);
-              onExpand(true);
+              if ((await use.enable(server)) !== false) onExpand(true);
             }
           })}>
             {active ? <Square size={16} /> : <Play size={16} />}
             {t(active ? '禁用' : '启用')}
           </Button>
           <ConfirmDeleteButton target={server.name} label="移除服务器" warning="仅移除此设备保存的服务器"
-            iconOnly={false} fixedWidth revision={server} disabled={locked}
+            iconOnly={false} fixedWidth revision={server} disabled={locked} failureReported
             onConfirm={() => run(async () => {
-              if (active && kind === 'model') await use.disable();
-              await selfHostedServers.remove(server.id);
+              if (active && kind === 'model' && (await use.disable()) === false) return false;
+              const remove = () => selfHostedServers.remove(server.id);
+              if (active && use.removeActive) {
+                if (!(await use.removeActive(remove))) return false;
+              } else await remove();
               onRemoved();
             })} />
         </div>
@@ -164,7 +166,7 @@ function ServerRow({ kind, server, use, expanded, onExpand, onEdit, onChanged, o
                     <ConfirmDeleteButton target={server.name + ' · ' + t('访问令牌')}
                       label="移除令牌" warning="仅移除此设备保存的访问令牌"
                       inline iconOnly={false} iconSize={14} className="api-text-action api-token-remove"
-                      active={expanded} revision={server} disabled={locked}
+                      active={expanded} revision={server} disabled={locked} failureReported
                       onConfirm={() => run(async () => {
                         await selfHostedServers.clearToken(server.id);
                         onChanged();

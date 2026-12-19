@@ -1,9 +1,11 @@
 import { InterviewReveal } from './InterviewReveal';
+import { ActionTransition } from './ActionTransition';
 import { t } from '../i18n';
 import { interviewAlwaysDark } from '../interviewAppearance';
+import { readTheme } from '../stores/generalSettings';
 import { FloatingAnswer } from './FloatingAnswer';
 import { FloatingTranscripts } from './FloatingTranscripts';
-import type { Answer } from '../services/contracts';
+import { useCopyFeedback } from './useCopyFeedback';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import type { InterviewCanvasLayout } from '../../electron/contracts/desktop';
@@ -18,7 +20,6 @@ import {
   Volume2,
   DragGrip,
   Screenshot,
-  Loader,
   X,
   AudioLines,
   Sparkles,
@@ -26,7 +27,7 @@ import {
   Keyboard,
 } from './icons';
 import { Button } from './ui/button';
-import { appendedAnswer, useInterview, useInterviewPanelState } from '../stores/interview';
+import { appendedAnswer, latestInterviewQuestion, useInterview, useInterviewPanelState } from '../stores/interview';
 import { useComponents } from '../stores/components';
 import { useHistory } from '../stores/history';
 import { AppLogo } from './AppLogo';
@@ -72,35 +73,33 @@ export function FloatingInterview() {
   const screenshotExpanded = state.capturingScreenshot || state.screenshots.length > 0;
   const macScreenshotShortcut = window.desktop?.platform === 'macos';
   const shortcutSettings = useShortcuts((state) => state.state);
-  const screenshotShortcut = shortcutSettings.bindings.screenshot;
+  const screenshotShortcut = shortcutSettings.conflicts.some(({ action }) => action === 'screenshot')
+    ? null
+    : shortcutSettings.bindings.screenshot;
   const screenshotKeyLabel = screenshotShortcut
     ? displayShortcut(screenshotShortcut, macScreenshotShortcut)
     : '';
-  const screenshotKey = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const key = screenshotKey.current;
-    if (!macScreenshotShortcut || !key || screenshotExpanded) return;
-    const measure = () =>
-      key.parentElement?.style.setProperty(
-        '--screenshot-shortcut-width',
-        `${key.getBoundingClientRect().width}px`,
-      );
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(key);
-    return () => observer.disconnect();
-  }, [macScreenshotShortcut, screenshotKeyLabel, screenshotExpanded]);
   const provider = providerInfo(state.answers.at(-1)?.provider);
   const failedAnswer = state.answers.at(-1)?.status === 'failed' ? state.answers.at(-1) : undefined;
   const saveError = useHistory((s) => s.error);
   const [protectedWindow, setProtected] = useState(true);
-  const [confirmCapture, setConfirmCapture] = useState(false);
+  const [confirmation, setConfirmation] = useState<'capture' | 'end' | null>(null);
+  const confirmCapture = confirmation === 'capture';
+  const confirmEnd = confirmation === 'end';
+  const endButton = useRef<HTMLButtonElement>(null);
   const captureChanging = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const noticeError =
-    error || saveError || (state.error !== failedAnswer?.error ? state.error : null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Keep independent failures visible even if an older setting still needs attention.
+  const noticeErrors = [
+    state.recordingNotice,
+    state.error !== failedAnswer?.error ? state.error : null,
+    error,
+    saveError,
+    settingsOpen ? null : state.modelUpdateError,
+    settingsOpen || state.switchingSpeech ? null : state.speechSwitchError,
+  ].map(message => message ? t(message) : '');
   const [settingsTargets, setSettingsTargets] = useState<SettingsTarget[]>();
   const settingsChanging = useRef(false);
   const settingsCanvasRequested = useRef(false);
@@ -120,19 +119,8 @@ export function FloatingInterview() {
   const layoutRevision = useRef(0);
   const [windowReady, setWindowReady] = useState(false);
   const [rendererRevision, setRendererRevision] = useState<number>();
-  const [confirmEnd, setConfirmEnd] = useState(false);
   const [ending, setEnding] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  const copyAnswer = useCallback(async (answer: Answer) => {
-    try {
-      await navigator.clipboard.writeText(answer.content);
-      setCopied(answer.id);
-      setCopyError(null);
-    } catch {
-      setCopyError(answer.id);
-    }
-  }, []);
+  const { result: copyResult, copy: copyAnswer } = useCopyFeedback();
   const [resizing, setResizing] = useState(false);
   const transcriptScroll = useFollowScroll(state.transcripts, undefined, { hidden: collapsed });
   const answerScroll = useFollowScroll(state.answers, undefined, { hidden: collapsed });
@@ -194,23 +182,18 @@ export function FloatingInterview() {
           void useInterview.getState().toggleSystemAudio();
           return;
         }
+        if (!windowReady || ending || settingsChanging.current || document.querySelector('dialog[open]'))
+          return;
         if (command === 'submit-input') {
-          if (windowReady && !ending) useInterview.getState().submitInput();
+          useInterview.getState().submitInput();
           return;
         }
         if (command === 'screenshot') {
           const current = useInterview.getState();
-          if (windowReady && !ending && !current.inputDraftComposing && !useShortcuts.getState().state.capturing)
+          if (!current.inputDraftComposing && !useShortcuts.getState().state.capturing)
             void current.captureScreenshot();
           return;
         }
-        if (
-          !windowReady ||
-          ending ||
-          settingsChanging.current ||
-          document.querySelector('dialog[open]')
-        )
-          return;
         if (command === 'toggle-panels') void panelMotion.toggleCollapsed();
         else if (command === 'toggle-transcript') void panelMotion.toggleTranscript();
       }),
@@ -380,33 +363,25 @@ export function FloatingInterview() {
       desktop.setInterviewMousePassthrough(true);
     };
   }, []);
-  const latestQuestion =
-    state.draftQuestion ||
-    [...state.transcripts]
-      .reverse()
-      .find(
-        (transcript) =>
-          transcript.reason !== 'discontinuity' &&
-          (state.inputMode === 'transcription'
-            ? transcript.source === 'microphone'
-            : transcript.source === 'system' || (!transcript.source && state.mode === 'mock')),
-      )?.text ||
-    '';
+  const latestQuestion = latestInterviewQuestion(state);
   useEffect(() => {
-    if (!confirmEnd || ending) return;
-    const timer = setTimeout(() => setConfirmEnd(false), 3000);
-    return () => clearTimeout(timer);
-  }, [confirmEnd, ending]);
-  useEffect(() => {
-    if (!confirmCapture || busy) return;
-    const cancel = () => setConfirmCapture(false);
+    if (!confirmation || ending) return;
+    const cancel = () => setConfirmation(null);
     const timer = window.setTimeout(cancel, 3000);
     window.addEventListener('blur', cancel);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('blur', cancel);
     };
-  }, [confirmCapture, busy]);
+  }, [confirmation, ending]);
+  function confirmKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    if (event.key === 'Escape' && confirmation) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmation(null);
+    }
+  }
   useEffect(() => {
     // Native window resizing can release pointer capture before pointerup.
     const move = (event: PointerEvent) => {
@@ -465,7 +440,7 @@ export function FloatingInterview() {
       });
     const media = matchMedia('(prefers-color-scheme: dark)');
     const theme = () => {
-      const value = localStorage.getItem('copilot-theme');
+      const value = readTheme();
       document.documentElement.classList.toggle(
         'dark',
         interviewAlwaysDark || value === 'dark' || (value !== 'light' && media.matches),
@@ -484,7 +459,10 @@ export function FloatingInterview() {
       }
     };
     window.addEventListener('beforeunload', archive);
-    const unsubscribeEnd = window.desktop?.onInterviewEndRequested(() => setConfirmEnd(true));
+    const unsubscribeEnd = window.desktop?.onInterviewEndRequested(() => {
+      endButton.current?.focus({ preventScroll: true });
+      setConfirmation('end');
+    });
     return () => {
       active = false;
       media.removeEventListener('change', theme);
@@ -719,21 +697,14 @@ export function FloatingInterview() {
               disabled={busy}
               aria-pressed={protectedWindow}
               aria-label={confirmCapture ? t('确认显示面试窗口') : protectedWindow ? t('关闭截图保护') : t('开启截图保护')}
-              onBlur={() => setConfirmCapture(false)}
-              onKeyDown={event => {
-                if (event.key === 'Escape' && confirmCapture) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setConfirmCapture(false);
-                }
-              }}
+              onBlur={() => setConfirmation(null)}
+              onKeyDown={confirmKeyDown}
               onClick={() => {
                 if (protectedWindow && !confirmCapture) {
-                  setConfirmCapture(true);
-                  setConfirmEnd(false);
+                  setConfirmation('capture');
                   return;
                 }
-                setConfirmCapture(false);
+                setConfirmation(null);
                 void toggleCapture();
               }}
             >
@@ -753,12 +724,15 @@ export function FloatingInterview() {
               <RecordingWave active={state.recording} />
             </Button>
             <Button
+              ref={endButton}
               className={`floating-end floating-confirm-action ${confirmEnd ? 'is-confirming' : ''}`}
               disabled={ending}
               variant={confirmEnd ? 'destructive' : 'dangerGhost'}
               size={confirmEnd ? 'default' : 'icon'}
               aria-label={confirmEnd ? t('确认结束面试') : t('结束面试')}
-              onClick={confirmEnd ? close : () => setConfirmEnd(true)}
+              onBlur={() => setConfirmation(null)}
+              onKeyDown={confirmKeyDown}
+              onClick={confirmEnd ? close : () => setConfirmation('end')}
             >
               <span className="button-morph-idle" aria-hidden="true">
                 <Square size={16} />
@@ -893,8 +867,7 @@ export function FloatingInterview() {
                 <FloatingAnswer
                   key={answer.id}
                   answer={answer}
-                  copied={copied === answer.id}
-                  copyError={copyError === answer.id}
+                  copyResult={copyResult?.id === answer.id ? copyResult : null}
                   pending={state.generating && answer.id === state.answers.at(-1)?.id}
                   retryDisabled={state.generating && (answer.status === 'failed' || answer.status === 'stopped')}
                   latestFailure={answer.id === failedAnswer?.id}
@@ -964,7 +937,7 @@ export function FloatingInterview() {
                   if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey &&
                     !event.metaKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
-                    submit();
+                    if (!event.repeat) submit();
                   }
                 }}
               />
@@ -994,7 +967,6 @@ export function FloatingInterview() {
                     aria-busy={state.capturingScreenshot}
                     data-expanded={screenshotExpanded}
                     data-shortcut-platform={macScreenshotShortcut ? 'macos' : 'windows'}
-                    style={{ '--screenshot-shortcut-width': `${screenshotKeyLabel.length}ch` } as CSSProperties}
                     disabled={
                       state.generating ||
                       state.capturingScreenshot ||
@@ -1003,28 +975,22 @@ export function FloatingInterview() {
                     }
                     onClick={() => void state.captureScreenshot()}
                   >
-                    {state.capturingScreenshot ? (
-                      <span className="update-spinner">
-                        <Loader size={16} />
-                      </span>
-                    ) : (
-                      <Screenshot size={16} />
-                    )}
+                    <Screenshot size={16} />
                     <span className="floating-screenshot-text">{t('截图')}</span>
-                    <kbd
-                      ref={screenshotKey}
-                      className="floating-screenshot-shortcut"
-                      aria-hidden="true"
-                      hidden={screenshotExpanded}
-                    >
-                      {screenshotKeyLabel}
-                    </kbd>
-                    <span className="floating-screenshot-count" aria-live="polite">
-                      {state.screenshots.length}/5
+                    <span className="floating-screenshot-status" aria-live="polite" hidden={!screenshotShortcut && !screenshotExpanded}>
+                      <ActionTransition inline phase={screenshotExpanded}>
+                        {screenshotShortcut && <kbd className="floating-screenshot-shortcut" aria-hidden="true" hidden={screenshotExpanded}>
+                          {screenshotKeyLabel}
+                        </kbd>}
+                        <span className="floating-screenshot-count" hidden={!screenshotExpanded}>
+                          {state.screenshots.length}/5
+                        </span>
+                      </ActionTransition>
                     </span>
                   </Button>
                   {state.generating ? (
                     <Button
+                      motionKey={state.generating}
                       className="send-button"
                       type="button"
                       size="icon"
@@ -1040,6 +1006,7 @@ export function FloatingInterview() {
                     </Button>
                   ) : (
                     <Button
+                      motionKey={state.generating}
                       className="send-button"
                       type="submit"
                       size="icon"
@@ -1081,11 +1048,11 @@ export function FloatingInterview() {
               {t('此窗口未隐藏')}
             </div>
           ) : null}</InterviewReveal>
-          <InterviewReveal resizeKey={t(noticeError)}>{noticeError ? (
-            <div className="floating-notice floating-error" role="alert">
-              {t(noticeError)}
-            </div>
-          ) : null}</InterviewReveal>
+          {noticeErrors.map((message, slot) => (
+            <InterviewReveal key={slot} resizeKey={message}>{message && noticeErrors.indexOf(message) === slot ? (
+              <div className="floating-notice floating-error" role="alert">{message}</div>
+            ) : null}</InterviewReveal>
+          ))}
           {(['microphone', 'system'] as const).map(source => (
             <InterviewReveal key={source} resizeKey={t(state.speechWarnings[source])}>{state.speechWarnings[source] ? (
               <div className="floating-notice floating-warning" role="status">

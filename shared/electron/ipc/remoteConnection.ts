@@ -27,6 +27,7 @@ export function registerRemoteConnectionIpc(options: {
       const state = await service.start();
       if (state.status === 'error') return { state: viewState(state) };
     } else if (call.op === 'disconnect') await service.disconnect();
+    else if (call.op === 'cancelPairing') await service.cancelPairing(call.revision);
     else if (call.op === 'approve') service.approve(call.id);
     else if (call.op === 'reject') service.reject(call.id);
     const pairing = call.op === 'start' || call.op === 'pair' ? service.pairing() : undefined;

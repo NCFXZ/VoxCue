@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { UpdateService, type UpdateDriver } from '../../../shared/electron/backend/updates/service';
+import { updateInterval } from '../../electron/backend/updates/cache';
 import type { UpdateDownloadMethod } from '../../electron/contracts/telemetryOperations';
 
 class Driver extends EventEmitter implements UpdateDriver {
@@ -15,6 +16,8 @@ class Driver extends EventEmitter implements UpdateDriver {
     return { cancellationToken: { cancel: this.cancel } };
   });
   restoreDownloadedUpdate = vi.fn(async (_signal?: AbortSignal) => false);
+  refreshDownloadedUpdate = vi.fn<(_signal: AbortSignal) => Promise<string | undefined>>(async () => undefined);
+  recheckInstall = vi.fn<(_signal: AbortSignal) => Promise<string | undefined>>(async () => undefined);
   isAutomaticDownloadAllowed = vi.fn(() => true);
   lastCheckedAt = vi.fn<() => number | null>(() => Date.now());
   lastCheckSource = vi.fn<() => 'network' | 'cache' | 'unknown'>(() => 'network');
@@ -53,7 +56,272 @@ function setup(autoDownload = true) {
   return { driver, emit, prepareInstall, context, service, saveAutoDownload, record };
 }
 
+async function refreshingCachedOffer() {
+  const s = setup(false);
+  const request = deferred<string | undefined>();
+  s.driver.lastCheckedAt.mockReturnValue(Date.now() - updateInterval);
+  s.driver.lastCheckSource.mockReturnValue('cache');
+  s.driver.restoreDownloadedUpdate.mockResolvedValueOnce(true);
+  s.driver.refreshDownloadedUpdate.mockReturnValue(request.promise);
+  await s.service.start();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const signal = s.driver.refreshDownloadedUpdate.mock.calls[0][0];
+  return { ...s, signal, request };
+}
+
 describe('应用更新生命周期', () => {
+  it.each([199, 200, 3000])('安装复核等待 %i 毫秒时防闪烁，重复点击只交接一次', async elapsed => {
+    vi.useFakeTimers();
+    const s = setup();
+    try {
+      await s.service.start();
+      const checked = deferred<string | undefined>();
+      const saved = deferred<boolean>();
+      s.driver.recheckInstall.mockReturnValueOnce(checked.promise);
+      s.prepareInstall.mockReturnValueOnce(saved.promise);
+      s.emit.mockClear();
+      const install = s.service.install();
+      await s.service.install();
+      await vi.advanceTimersByTimeAsync(199);
+      expect(s.service.state()).toMatchObject({ phase: 'installing', installCheck: 'pending' });
+      await vi.advanceTimersByTimeAsync(elapsed - 199);
+      if (elapsed >= 200) expect(s.service.state().installCheck).toBe('visible');
+      expect(s.prepareInstall).not.toHaveBeenCalled();
+      await s.service.install();
+      expect(s.driver.recheckInstall).toHaveBeenCalledOnce();
+      checked.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(s.emit.mock.calls.map(([state]) => state.installCheck)).toEqual(
+        elapsed < 200 ? ['pending', undefined] : ['pending', 'visible', undefined]);
+      expect(s.prepareInstall).toHaveBeenCalledOnce();
+      expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+      saved.resolve(true);
+      await install;
+      expect(s.driver.quitAndInstall).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await s.service.dispose();
+    }
+  });
+  it.each(['interview', 'dispose', 'invalid'])('复核期间发生 %s 不进入保存和安装', async event => {
+    const s = setup();
+    await s.service.start();
+    const checked = deferred<string | undefined>();
+    s.driver.recheckInstall.mockReturnValueOnce(checked.promise);
+    const pending = s.service.install();
+    const signal = s.driver.recheckInstall.mock.calls[0][0];
+    if (event === 'interview') s.context.interview = true;
+    const count = s.emit.mock.calls.length;
+    if (event === 'dispose') {
+      const disposing = s.service.dispose();
+      expect(signal.aborted).toBe(true);
+      checked.resolve('0.3.0');
+      await disposing;
+    } else if (event === 'invalid') checked.reject(Error('malformed manifest'));
+    else checked.resolve(undefined);
+    const state = await pending;
+    if (event === 'dispose') expect(s.emit).toHaveBeenCalledTimes(count);
+    else {
+      if (event === 'invalid') expect(state).toMatchObject({
+        phase: 'error', retryInstallCheck: true, availableVersion: null, progress: null,
+        error: '安装前检查更新失败，请重新检查更新。',
+      });
+      else expect(state).toMatchObject({ phase: 'downloaded', error: expect.stringContaining('面试进行中') });
+      expect(state.installCheck).toBeUndefined();
+    }
+    expect(s.prepareInstall).not.toHaveBeenCalled();
+    expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+    await s.service.dispose();
+  });
+  it('复核失败后先检查再验包，未完成和失败的候选不暴露下载入口', async () => {
+    const s = setup(false);
+    await s.service.check();
+    await s.service.download();
+    s.driver.recheckInstall.mockRejectedValueOnce(Error('bad release signature'));
+    await s.service.install();
+    s.emit.mockClear();
+    await s.service.install();
+    await s.service.download();
+    expect(s.driver.recheckInstall).toHaveBeenCalledOnce();
+    expect(s.driver.checkForUpdates).toHaveBeenCalledOnce();
+    s.driver.checkForUpdates.mockImplementationOnce(async () => {
+      s.driver.emit('update-available', { version: '0.3.0' });
+      throw Error('incomplete check');
+    });
+    expect(await s.service.check()).toMatchObject({
+      phase: 'error', availableVersion: null, progress: null, retryInstallCheck: true,
+    });
+    s.driver.restoreDownloadedUpdate.mockRejectedValueOnce(Error('cache unavailable'));
+    expect(await s.service.check()).toMatchObject({ phase: 'error', availableVersion: null, retryInstallCheck: true });
+    const verified = deferred<boolean>();
+    s.driver.restoreDownloadedUpdate.mockReturnValueOnce(verified.promise);
+    const retry = s.service.check();
+    await Promise.resolve();
+    await s.service.check();
+    await s.service.install();
+    await s.service.download();
+    expect(s.service.state()).toMatchObject({ phase: 'checking', availableVersion: null, retryInstallCheck: true });
+    expect(s.driver.checkForUpdates.mock.calls.map(([force]) => force)).toEqual([false, true, true, true]);
+    expect(s.emit.mock.calls.every(([state]) => !state.availableVersion && state.retryInstallCheck)).toBe(true);
+    verified.resolve(true);
+    expect(await retry).toMatchObject({ phase: 'downloaded', availableVersion: '0.2.0', progress: 100, error: null });
+    expect(s.service.state().retryInstallCheck).toBeUndefined();
+    expect(s.driver.downloadUpdate).toHaveBeenCalledOnce();
+    expect(s.prepareInstall).not.toHaveBeenCalled();
+    expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+    s.prepareInstall.mockResolvedValueOnce(false);
+    expect((await s.service.install()).phase).toBe('downloaded');
+    expect(s.driver.recheckInstall).toHaveBeenCalledTimes(2);
+    expect(s.prepareInstall).toHaveBeenCalledOnce();
+    await s.service.dispose();
+  });
+  it.each([true, false])('普通重查可超过三秒，取得新版本后按自动下载偏好处理 (%s)', async automatic => {
+    const s = setup(false);
+    await s.service.check();
+    await s.service.download();
+    s.driver.recheckInstall.mockRejectedValueOnce(Error('invalid signature'));
+    await s.service.install();
+    s.service.setAutoDownload(automatic);
+    expect(s.service.state().error).toBe('安装前检查更新失败，请重新检查更新。');
+    vi.useFakeTimers();
+    try {
+      s.driver.checkForUpdates.mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 4200));
+        s.driver.emit('update-available', { version: '0.3.0' });
+        return { cancellationToken: { cancel() {} } };
+      });
+      const retry = s.service.check();
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(s.service.state()).toMatchObject({ phase: 'checking', retryInstallCheck: true });
+      await vi.advanceTimersByTimeAsync(100);
+      await retry;
+      expect(s.service.state()).toMatchObject({
+        phase: automatic ? 'downloaded' : 'available', availableVersion: '0.3.0', error: null,
+      });
+      expect(s.service.state().retryInstallCheck).toBeUndefined();
+      expect(s.driver.downloadUpdate).toHaveBeenCalledTimes(automatic ? 2 : 1);
+      expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await s.service.dispose();
+    }
+  });
+  it('替换结果等待下载驱动退出后重新绑定，旧确认不沿用', async () => {
+    const s = setup(false);
+    await s.service.check();
+    const release = deferred<void>();
+    s.driver.downloadUpdate.mockImplementationOnce(async () => {
+      s.driver.emit('update-downloaded');
+      await release.promise;
+    });
+    const download = s.service.download();
+    s.driver.recheckInstall.mockResolvedValueOnce('0.2.0');
+    const install = s.service.install();
+    await Promise.resolve();
+    release.resolve();
+    await download;
+    expect(await install).toMatchObject({ phase: 'available', availableVersion: '0.2.0' });
+    expect(s.driver.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(s.prepareInstall).not.toHaveBeenCalled();
+    expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+    await s.service.dispose();
+  });
+  it.each([
+    ['未过期', true, 1_000, 0], ['时钟回拨', true, -1_000, 0],
+    ['过期', true, updateInterval, 1], ['刚下载', false, updateInterval, 0],
+  ] as const)('仅启动恢复过期安装包时静默复核（%s）', async (_label, cached, age, expected) => {
+    const s = setup();
+    s.driver.lastCheckedAt.mockReturnValue(Date.now() - age);
+    s.driver.lastCheckSource.mockReturnValue('cache');
+    s.driver.restoreDownloadedUpdate.mockResolvedValue(cached);
+    await s.service.start();
+    await s.service.start();
+    expect(s.driver.refreshDownloadedUpdate).not.toHaveBeenCalled();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(s.driver.refreshDownloadedUpdate).toHaveBeenCalledTimes(expected);
+    expect(s.service.state()).toMatchObject({ phase: 'downloaded', error: null });
+    expect(s.emit.mock.calls.map(([state]) => state.phase).filter(phase => phase === 'checking')).toHaveLength(1);
+    await s.service.dispose();
+  });
+  it.each(['install', 'dispose'] as const)('后台复核不阻止 %s，迟到结果不得覆盖新状态', async action => {
+    const s = await refreshingCachedOffer();
+    expect(s.service.state().phase).toBe('downloaded');
+    const pending = s.service[action]();
+    expect(s.signal.aborted).toBe(action === 'dispose');
+    if (action === 'install') {
+      await pending;
+      expect(s.driver.quitAndInstall).toHaveBeenCalledOnce();
+    }
+    expect(s.signal.aborted).toBe(true);
+    s.request.resolve('0.3.0');
+    await pending;
+    await s.service.dispose();
+    expect(s.driver.checkForUpdates).toHaveBeenCalledOnce();
+    expect(s.service.state().availableVersion).toBe('0.2.0');
+  });
+  it.each(['cancel', 'save failure', 'interview', 'driver failure'])(
+    'keeps the original refresh alive after %s and retires a withdrawn release', async reason => {
+      const s = await refreshingCachedOffer();
+      s.prepareInstall.mockImplementationOnce(async () => {
+        if (reason === 'save failure') throw Error('save failed');
+        if (reason === 'interview') s.context.interview = true;
+        return reason !== 'cancel';
+      });
+      if (reason === 'driver failure') s.driver.quitAndInstall.mockRejectedValueOnce(Error('failed'));
+      expect((await s.service.install()).phase).toBe('downloaded');
+      expect(s.signal.aborted).toBe(false);
+      s.request.resolve('0.1.0');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      s.context.interview = false;
+      expect(await s.service.install()).toMatchObject({ phase: 'idle', availableVersion: null });
+      expect(s.prepareInstall).toHaveBeenCalledOnce();
+      expect(s.driver.quitAndInstall).toHaveBeenCalledTimes(reason === 'driver failure' ? 1 : 0);
+      expect(s.driver.refreshDownloadedUpdate).toHaveBeenCalledOnce();
+      await s.service.dispose();
+    });
+  it.each(['confirm', 'cancel', 'save failure'])(
+    'never transfers approval to a replacement discovered during %s', async action => {
+      const s = await refreshingCachedOffer();
+      const prompt = deferred<boolean>();
+      s.prepareInstall.mockReturnValueOnce(prompt.promise);
+      const pending = s.service.install();
+      s.request.resolve('0.3.0');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(s.service.state()).toMatchObject({ phase: 'installing', availableVersion: '0.2.0' });
+      expect(s.driver.checkForUpdates).toHaveBeenCalledOnce();
+      if (action === 'save failure') prompt.reject(Error('save failed'));
+      else prompt.resolve(action === 'confirm');
+      await pending;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(s.service.state()).toMatchObject({ phase: 'available', availableVersion: '0.3.0' });
+      expect(s.driver.checkForUpdates).toHaveBeenCalledTimes(2);
+      expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
+      expect(s.driver.downloadUpdate).not.toHaveBeenCalled();
+      await s.service.dispose();
+    });
+  it.each([undefined, '0.1.0'])('checks a pending offer before redownloading a damaged ZIP (%s)', async replacement => {
+    const s = await refreshingCachedOffer();
+    s.driver.quitAndInstall.mockImplementationOnce(() => s.driver.emit('download-invalidated'));
+    expect((await s.service.install()).phase).toBe('available');
+    const retry = s.service.download();
+    expect(s.driver.downloadUpdate).not.toHaveBeenCalled();
+    s.request.resolve(replacement);
+    expect((await retry).phase).toBe(replacement ? 'idle' : 'downloaded');
+    expect(s.driver.downloadUpdate).toHaveBeenCalledTimes(replacement ? 0 : 1);
+    await s.service.dispose();
+  });
+  it('keeps an uncommitted native install bound to its original package and applies withdrawal on rejection', async () => {
+    const s = await refreshingCachedOffer();
+    s.driver.reportsInstallHandoff = true;
+    await s.service.install();
+    expect(s.signal.aborted).toBe(false);
+    s.request.resolve('0.1.0');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(s.service.state().phase).toBe('installing');
+    s.driver.emit('error', Error('native handoff rejected'));
+    expect(s.service.state()).toMatchObject({ phase: 'idle', availableVersion: null });
+    await s.service.dispose();
+  });
   it('keeps confirmed offers, no-update checks, cached downloads and handoffs distinct by release', async () => {
     const s = setup(false);
     s.driver.lastCheckSource.mockReturnValueOnce('network').mockReturnValueOnce('cache');
@@ -200,7 +468,7 @@ describe('应用更新生命周期', () => {
     expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
     done(true);
     await pending;
-    expect(s.driver.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
+    expect(s.driver.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true, undefined, expect.any(Function));
   });
   it('取消、保存失败或保存期间开始面试均保留下载结果，不安装', async () => {
     for (const kind of ['cancel', 'failure', 'interview']) {
@@ -321,7 +589,7 @@ describe('应用更新生命周期', () => {
       expect(s.driver.quitAndInstall).not.toHaveBeenCalled();
       await s.service.install();
       expect(s.prepareInstall).toHaveBeenCalledOnce();
-      expect(s.driver.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
+      expect(s.driver.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true, undefined, expect.any(Function));
       await s.service.dispose();
     }
   });

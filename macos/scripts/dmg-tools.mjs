@@ -22,8 +22,8 @@ const wheels = [
 ];
 export function runDmgTool(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000, ...options });
-  if (result.error || result.status)
-    throw result.error ?? Error(`${path.basename(command)} failed: ${result.stderr}`);
+  if (result.error || result.status !== 0)
+    throw result.error ?? Error(`${path.basename(command)} failed: ${result.signal ?? result.stderr}`);
   return result.stdout;
 }
 const digest = (data) => createHash('sha256').update(data).digest('hex');

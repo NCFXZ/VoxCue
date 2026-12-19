@@ -249,9 +249,13 @@ try {
                 (value) => document.documentElement.classList.toggle('dark', value),
                 dark,
               );
-              const layout = await page.locator('.cloud-code-row').evaluate((row) => {
+              const layout = await page.locator('.cloud-code-row').evaluate(async (row) => {
                 const grid = row.querySelector('.cloud-code-inputs');
                 const button = row.querySelector(':scope > button');
+                // The inert exit layer covers the whole button during the crossfade.
+                // Measure the settled caption, without counting the end caps twice.
+                await Promise.allSettled(button.getAnimations({ subtree: true }).map(a => a.finished));
+                if (button.querySelector('.action-exit:not(:empty)')) throw Error('Resend caption did not retire');
                 const rowBox = row.getBoundingClientRect();
                 const gridBox = grid.getBoundingClientRect();
                 const buttonBox = button.getBoundingClientRect();
@@ -345,7 +349,6 @@ try {
         reference.remove();
         const range = document.createRange();
         range.selectNodeContents(feedback);
-        const inputStyle = getComputedStyle(node);
         return {
           text: feedback.textContent,
           beneath: feedback.getBoundingClientRect().top >= node.getBoundingClientRect().bottom,
@@ -353,22 +356,17 @@ try {
           color: getComputedStyle(feedback).color,
           expectedColor,
           textLeft: range.getClientRects()[0].left,
-          inputTextLeft:
-            node.getBoundingClientRect().left +
-            parseFloat(inputStyle.borderLeftWidth) +
-            parseFloat(inputStyle.paddingLeft),
-          textField: field.classList.contains('cloud-account-field'),
+          inputLeft: node.getBoundingClientRect().left,
         };
       }, danger);
       assert.ok(actual.text.includes(text));
       assert.equal(actual.beneath, true, 'Feedback must sit beneath its input');
       assert.equal(actual.belongs, true, 'Feedback must belong to its input field');
       assert.equal(actual.color, actual.expectedColor, 'Validation color follows severity');
-      if (actual.textField)
-        assert.ok(
-          Math.abs(actual.textLeft - actual.inputTextLeft) < 1,
-          'Feedback text must align with the text inside its input',
-        );
+      assert.ok(
+        Math.abs(actual.textLeft - actual.inputLeft) < 1,
+        'Feedback text must align with the outer edge of its input or first code cell',
+      );
     }
     const geometry = async () => {
       await page.evaluate(() => document.activeElement?.blur());
@@ -487,6 +485,16 @@ try {
       '6',
     ]);
     assert.equal(await codeCells.last().evaluate((node) => node === document.activeElement), true);
+    const third = codeCells.nth(2);
+    await third.focus();
+    for (const caret of [1, 0]) {
+      await third.evaluate((node, position) => node.setSelectionRange(position, position), caret);
+      await third.press(caret ? '9' : '3');
+      assert.equal(await codeCells.evaluateAll(nodes => nodes.map(node => node.value).join('')),
+        caret ? '129456' : '123456', 'Editing a digit must not clear other cells');
+      assert.ok(await codeCells.nth(3).evaluate(node => node === document.activeElement));
+      if (caret) await third.focus();
+    }
     await codeCells.last().press('Backspace');
     assert.equal(await codeCells.last().inputValue(), '');
     await codeCells.last().press('Backspace');
@@ -671,6 +679,18 @@ try {
     await panel.getByRole('button', { name: /秒后重发/ }).waitFor();
     await outbox.runOnce();
     assert.equal(messages.length, 1);
+    await panel.getByRole('button', { name: '返回登录', exact: true }).click();
+    assert.equal(await panel.getByRole('button', { name: '登录', exact: true }).isEnabled(), true);
+    await panel.getByRole('button', { name: '找回密码', exact: true }).click();
+    assert.equal(await panel.getByRole('button', { name: '获取验证码', exact: true }).isEnabled(), true);
+    await panel.getByRole('button', { name: '返回登录', exact: true }).click();
+    await panel.getByRole('button', { name: '注册', exact: true }).click();
+    const email = panel.getByLabel('邮箱', { exact: true });
+    await email.fill('other@example.test');
+    assert.equal(await panel.getByRole('button', { name: '获取验证码', exact: true }).isEnabled(), true);
+    await email.fill('synthetic@example.test');
+    assert.equal(await panel.getByRole('button', { name: /秒后重发/ }).isDisabled(), true);
+    await panel.getByLabel('密码', { exact: true }).fill('synthetic password 123');
     await panel.getByLabel('邮箱验证码', { exact: true }).fill(messages[0].code);
     const createAccount = panel.getByRole('button', { name: '创建账号', exact: true });
     const agreement = panel.getByRole('link', { name: 'VoxCue 用户服务协议', exact: true });
@@ -834,7 +854,10 @@ try {
           const range = document.createRange();
           range.selectNodeContents(message);
           const content = range.getBoundingClientRect();
+          const title = summary.querySelector('.cloud-storage-heading strong').getBoundingClientRect();
+          const actions = summary.querySelector('.cloud-sync-actions').getBoundingClientRect();
           return {
+            centerOffset: (title.top + title.bottom - actions.top - actions.bottom) / 2,
             buttons: summary.querySelectorAll('.cloud-sync-actions > button').length,
             below: content.top - heading.bottom,
             above: bar.top - content.bottom,
@@ -845,6 +868,7 @@ try {
         });
       assert.ok(warningLayout, 'Cloud backup warning belongs to the storage heading status line');
       assert.equal(warningLayout.buttons, 2);
+      assert.ok(Math.abs(warningLayout.centerOffset) <= 1, JSON.stringify(warningLayout));
       assert.equal(warningLayout.fullyVisible, true, JSON.stringify(warningLayout));
       assert.ok(
         Math.abs(warningLayout.left) < 1 && warningLayout.below >= 7 && warningLayout.above >= 11,
@@ -870,7 +894,59 @@ try {
           document.querySelector('[aria-label="同步知识库"]')?.getAttribute('aria-checked') ===
           'true',
       );
-      await settings.getByRole('button', { name: '立即同步', exact: true }).click();
+      const syncNow = settings.getByRole('button', { name: '立即同步', exact: true });
+      await main.waitForFunction(() => !document.querySelector('.cloud-sync-actions > button')?.disabled);
+      const statusRow = settings.locator('.cloud-sync-messages .interview-reveal');
+      // The switches above trigger their own sync. Its outgoing row is inert
+      // but still in the DOM and would reverse partway through the next sample.
+      await statusRow.waitFor({ state: 'detached' });
+      // Keep the synthetic response pending until the status row has fully opened.
+      await app.evaluate(({ ipcMain }) => {
+        const handlers = ipcMain._invokeHandlers;
+        const original = handlers.get('cloud:sync');
+        const gate = new Promise(resolve => { globalThis.finishSyncSample = resolve; });
+        handlers.set('cloud:sync', async (...args) => {
+          handlers.set('cloud:sync', original);
+          const result = await original(...args);
+          await gate;
+          return result;
+        });
+      });
+      await syncNow.click();
+      try {
+        await statusRow.getByRole('status').waitFor();
+        await statusRow.evaluate(async row => {
+          await Promise.allSettled(row.getAnimations({ subtree: true }).map(animation => animation.finished));
+          if (row.dataset.open !== 'true' || Number(getComputedStyle(row).opacity) !== 1)
+            throw Error('Sync row did not fully open before the close sample');
+          const bar = row.closest('.cloud-storage-summary').querySelector('.cloud-storage-bar');
+          const top = bar.getBoundingClientRect().top;
+          const motion = window.syncCloseMotion = { top, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches };
+          const observer = new MutationObserver(() => {
+            if (row.dataset.open !== 'false') return;
+            observer.disconnect();
+            const animations = row.getAnimations();
+            for (const animation of animations)
+              animation.currentTime = animation.effect.getTiming().duration / 2;
+            motion.mid = bar.getBoundingClientRect().top;
+            motion.opacity = Number(getComputedStyle(row).opacity);
+          });
+          observer.observe(row, { attributes: true, attributeFilter: ['data-open'] });
+        });
+      } finally {
+        await app.evaluate(() => { globalThis.finishSyncSample(); delete globalThis.finishSyncSample; });
+      }
+      await statusRow.waitFor({ state: 'detached' });
+      const motion = await settings.locator('.cloud-storage-bar').evaluate(bar => {
+        const sample = window.syncCloseMotion;
+        delete window.syncCloseMotion;
+        return { ...sample, end: bar.getBoundingClientRect().top };
+      });
+      assert.ok(motion.top > motion.end, JSON.stringify(motion));
+      if (!motion.reduced) {
+        assert.ok(motion.opacity > 0 && motion.opacity < 1, JSON.stringify(motion));
+        assert.ok(motion.top > motion.mid && motion.mid > motion.end, JSON.stringify(motion));
+      }
       await main.waitForFunction(
         () =>
           document.querySelector('[aria-label="同步知识库"]')?.getAttribute('aria-checked') ===

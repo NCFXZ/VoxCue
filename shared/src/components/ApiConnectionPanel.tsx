@@ -1,3 +1,4 @@
+import { ActionTransition } from './ActionTransition';
 import { useEffect, useRef, useState } from 'react';
 import {
   apiProviderIds,
@@ -14,7 +15,7 @@ import { apiConnections } from '../services/apiConnections';
 import { userError } from '../services/errors';
 import { useAuth } from '../stores/auth';
 import { useChatConnection } from '../stores/chatConnection';
-import { Button } from './ui/button';
+import { Button, MotionButton } from './ui/button';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import { ArrowUpRight, Edit, Play, Plus, Refresh, Square } from './icons';
 import { ProviderIcon } from './ProviderIcon';
@@ -129,6 +130,7 @@ function ApiUsage({ connection, active }: { connection: ApiConnectionConfig; act
         <Button
           type="button"
           variant="ghost"
+          motionKey={busy}
           disabled={busy}
           aria-label={t('刷新用量')}
           onClick={() => setRefresh((value) => value + 1)}
@@ -191,7 +193,7 @@ export function ApiProviderSettings({
     onChange();
   };
   return (
-    <div className="api-service" role="group" aria-label={name}>
+    <div className="api-service" role="group" aria-label={name} data-actions-pending={!known || undefined}>
       <div className="settings-entry ai-service-row">
         <button
           type="button"
@@ -211,6 +213,7 @@ export function ApiProviderSettings({
         <div className="ai-service-actions">
           <Button
             variant="outline"
+            motionKey={active}
             disabled={locked || !saved}
             onClick={() =>
               void run(async () => {
@@ -226,27 +229,32 @@ export function ApiProviderSettings({
             {active ? <Square size={16} /> : <Play size={16} />}
             {t(active ? '禁用' : '启用')}
           </Button>
-          {saved ? (
-            <ConfirmDeleteButton
-              target={name}
-              label="移除密钥"
-              warning="仅移除此设备保存的密钥"
-              iconOnly={false}
-              fixedWidth
-              revision={saved}
-              disabled={locked}
-              onConfirm={() => run(remove)}
-            />
-          ) : (
-            <Button
-              variant="outline"
-              disabled={locked}
-              onClick={configure}
-            >
-              <Plus size={16} />
-              {t('添加密钥')}
-            </Button>
-          )}
+          <ActionTransition phase={!!saved}>
+            {saved ? (
+              <ConfirmDeleteButton
+                target={name}
+                label="移除密钥"
+                failureReported
+                warning="仅移除此设备保存的密钥"
+                iconOnly={false}
+                fixedWidth
+                revision={saved}
+                disabled={locked}
+                onConfirm={() => run(remove)}
+              />
+            ) : (
+              <Button
+                variant="outline"
+                disabled={locked}
+                onClick={configure}
+              >
+                <span className="action-caption">
+                  <Plus size={16} />
+                  {t('添加密钥')}
+                </span>
+              </Button>
+            )}
+          </ActionTransition>
         </div>
       </div>
       <div id={'api-settings-' + provider}>
@@ -258,15 +266,16 @@ export function ApiProviderSettings({
                 <span>{t('API 密钥')}</span>
                 <div className="api-key-value">
                   {saved && <span className="api-key-mask" aria-hidden="true">•••• ••••</span>}
-                  <button
+                  <MotionButton
                     type="button"
                     className="api-text-action"
+                    motionKey={!!saved}
                     disabled={locked}
                     onClick={configure}
                   >
                     <Edit size={14} />
                     {t(saved ? '更换密钥' : '输入 API 密钥')}
-                  </button>
+                  </MotionButton>
                 </div>
                 <div className="api-links">
                   <button
@@ -357,7 +366,7 @@ export function ApiConnectionPanel() {
       </InterviewReveal>
       {apiProviderIds.map((provider) => (
         <ApiProviderSettings
-          key={provider + String(!!connections)}
+          key={provider}
           provider={provider}
           saved={connections?.find((item) => item.provider === provider)}
           known={!!connections}

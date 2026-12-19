@@ -6,23 +6,24 @@ import { link, lstat, mkdir, realpath, unlink, type FileHandle } from 'node:fs/p
 import path from 'node:path';
 import type { UpdateDriver } from '../../../shared/electron/backend/updates/service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../../shared/electron/contracts/telemetryOperations';
-import { fetchPlatformUpdate, type ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
-import { alternateReleaseChannel } from '../../../shared/electron/backend/downloads';
+import { fetchInstallUpdate, fetchPlatformUpdate, type PlatformRelease, type ReleaseFetch } from '../../../shared/electron/backend/updates/provider';
+import { resolveDownloadSource } from '../../../shared/electron/backend/downloads';
 import {
   UpdateCache,
   platformUpdateInfo,
+  sameUpdatePackage,
   validatePlatformUpdate,
   type PlatformUpdateInfo,
 } from '../../../shared/electron/backend/updates/cache';
 import {
   compareVersions,
-  releaseAssetUrl,
   releaseRepository,
 } from '../../../shared/electron/backend/updates/releases';
 import { signedMacUpdate, type SignedMacUpdate, publicUpdateKey } from './manifest';
 import {
-  ArchiveTransferError, CorruptArchive, downloadArchive, partialIdentity, sameArchiveVersion, UnsafeArchive, verifyDownload,
+  CorruptArchive, downloadArchive, partialIdentity, sameArchiveVersion, UnsafeArchive, verifyDownload,
 } from './download';
+import { DownloadTransfer, selectDownloadSource, TransferError } from '../../../shared/electron/backend/transfer';
 import { downloadDifferential } from './differential';
 import { installFeed } from './install-feed';
 import { localArchivePath, MacArchiveOwnership } from './archives';
@@ -134,7 +135,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     if (
       minimum.some(
         (part, index) =>
-          part > (system[index] ?? 0) && minimum.slice(0, index).every((p, i) => p === system[i]),
+          part > (system[index] ?? 0) && minimum.slice(0, index).every((p, i) => p === (system[i] ?? 0)),
       )
     )
       throw Error('Update requires a newer macOS');
@@ -145,7 +146,16 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     signal?.throwIfAborted();
     await this.directories();
     const update = this.authenticated(info);
-    const slot = location ? location.slot : this.completedSlot(info.path, info.sha512);
+    // A withdrawn release may expose an earlier download in an exclusive slot.
+    // An ownership receipt can locate it only after the feed confirms the offer.
+    const completed: LocalUpdateInfo | undefined = location ? undefined : this.cache.completed();
+    const historical = completed && (completed.path !== info.path || completed.sha512 !== info.sha512);
+    let slot = location?.slot ?? completed?.archiveSlot;
+    if (historical) {
+      const offer = this.cache.info();
+      if (!offer || !sameUpdatePackage(offer, info)) return;
+      slot = await this.ownership.slot(info.path, info.sha512);
+    }
     const file = this.file(info, slot);
     try {
       const stat = verified && verified.file === file && verified.info.path === update.url &&
@@ -154,6 +164,13 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         ? verified.stat : await verifyDownload(file, update, signal);
       if (location) {
         if (location.identity !== partialIdentity(await lstat(file, { bigint: true }))) return;
+      } else if (historical) {
+        if (!await this.ownership.owns(info, stat, slot)) return;
+        const archiveIdentity = partialIdentity(await lstat(file, { bigint: true }));
+        if (!archiveIdentity || !sameArchiveVersion(stat, await lstat(file))) return;
+        signal?.throwIfAborted();
+        const restored: LocalUpdateInfo = { ...info, archiveSlot: slot, archiveIdentity };
+        await this.cache.completeDownload(restored);
       } else if (!await this.registered(info, stat, file)) return;
       return { info, file, slot, stat };
     } catch (error) {
@@ -221,6 +238,34 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     });
     return this.recovering;
   }
+  private readonly fetchRelease: ReleaseFetch = (input, init) =>
+    net.fetch(input instanceof URL ? input.href : input, init);
+  private readonly authenticateRelease = ({ candidate, metadata }: PlatformRelease) =>
+    this.normalizeAuthenticatedInfo(platformUpdateInfo(candidate, metadata), metadata);
+  private readonly lookup = async (signal: AbortSignal) => {
+    const info = await fetchPlatformUpdate('macos-arm64', signal, this.fetchRelease, this.authenticateRelease);
+    // Reject incompatible releases before publishing or clearing a pending install check.
+    this.authenticated(info);
+    return info;
+  };
+  async refreshDownloadedUpdate(signal: AbortSignal) {
+    if (!this.archive || !this.selected) return;
+    const active = AbortSignal.any([this.lifetime.signal, signal]);
+    return this.cache.refreshDownloaded(this.selected, active, this.lookup);
+  }
+  async recheckInstall(signal: AbortSignal) {
+    if (!this.archive || !this.selected) throw Error('No downloaded update');
+    const active = AbortSignal.any([this.lifetime.signal, signal]);
+    const replacement = await this.cache.recheckInstall(this.selected, active, () =>
+      fetchInstallUpdate('macos-arm64', active, this.fetchRelease, release => {
+        const info = this.authenticateRelease(release);
+        this.authenticated(info);
+        return info;
+      }));
+    // A bad local ZIP must not interrupt a chat or prompt to discard edits.
+    if (!replacement) await this.verifyInstallArchive(active);
+    return replacement;
+  }
   checkForUpdates(force = false) {
     if (this.checking) return this.checking;
     this.checkSource = 'unknown';
@@ -237,8 +282,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       this.lifetime.signal).catch(() => {});
       this.lifetime.signal.throwIfAborted();
       const completed = this.cache.completed();
+      const latest = this.cache.info();
       let localInfo: PlatformUpdateInfo | undefined;
-      if (!force && completed && compareVersions(completed.version, app.getVersion()) > 0) {
+      // A successful check supersedes the old offer, including a withdrawal.
+      // Retain its ZIP and ownership metadata for possible differential use.
+      if (!force && completed && (!latest || sameUpdatePackage(latest, completed)) &&
+          compareVersions(completed.version, app.getVersion()) > 0) {
         const archive = await this.complete(completed, this.lifetime.signal, this.checkedArchive);
         if (archive) {
           this.checkedArchive = archive;
@@ -249,13 +298,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
         localInfo ??
         (await this.cache.latest(force, async () => {
           this.checkSource = 'network';
-          return fetchPlatformUpdate(
-            'macos-arm64',
-            this.lifetime.signal,
-            (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
-            ({ candidate, metadata }) =>
-              this.normalizeAuthenticatedInfo(platformUpdateInfo(candidate, metadata), metadata),
-          );
+          return this.lookup(this.lifetime.signal);
         }));
       if (this.checkSource === 'unknown') this.checkSource = 'cache';
       const update = this.authenticated(info);
@@ -351,7 +394,7 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
       let progressStep: number | undefined;
       let published = false;
       try {
-        const fetcher: ReleaseFetch = (input, init) => net.fetch(input instanceof URL ? input.href : input, init);
+        const fetcher = this.fetchRelease;
         const progress = (percent: number) => {
           const step = Math.floor(percent);
           if (!this.disposed && !downloadSignal.aborted && step !== progressStep) {
@@ -359,6 +402,12 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             this.emit('download-progress', { percent });
           }
         };
+        // A VPN or route can change between the cached offer and the actual download.
+        const preferredSource = await resolveDownloadSource(fetcher, downloadSignal);
+        const { tag, binary } = info.selectedRelease;
+        const source = await selectDownloadSource(preferredSource, { tag, ...binary }, fetcher, downloadSignal);
+        downloadSignal.throwIfAborted();
+        const candidate = { ...info.selectedRelease, source };
         let verified: Stats | undefined;
         let attemptedDelta = false;
         const currentVersion = app.getVersion();
@@ -369,44 +418,41 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
             const baseSlot = this.completedSlot(baseName, delta.base.sha512) ??
               await this.ownership.slot(baseName, delta.base.sha512);
             const baseline = localArchivePath(this.directory, baseName, baseSlot);
-            verified = await downloadDifferential(info.selectedRelease, update, delta,
+            verified = await downloadDifferential(candidate, update, delta,
               baseline, partial, downloadSignal, fetcher, progress, () => {
                 attemptedDelta = true;
                 reportMethod?.('delta');
               }, created);
           } catch (error) {
             downloadSignal.throwIfAborted();
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST' &&
-                (error as NodeJS.ErrnoException).syscall === 'open') throw error;
+            const code = (error as NodeJS.ErrnoException).code;
+            // An unreadable baseline can use the full ZIP. A local write/permission
+            // failure cannot be repaired by downloading an even larger file.
+            if (code && code !== 'ENOENT' && !(error instanceof TransferError)) throw error;
             await this.removePartial(info);
+            if (progressStep !== undefined) progress(0);
           }
         }
         if (!verified) {
           reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
-          const candidate = info.selectedRelease;
-          const download = (release: typeof candidate) => downloadArchive(
-            releaseAssetUrl(release, update.url),
-            partial,
-            update,
-            downloadSignal,
-            fetcher,
-            progress,
-            created,
-          );
+          const transfer = new DownloadTransfer(candidate, fetcher, downloadSignal);
           try {
-            verified = await download(candidate);
+            verified = await downloadArchive(transfer, partial, update, downloadSignal, progress, created);
           } catch (error) {
             downloadSignal.throwIfAborted();
-            if (!(error instanceof ArchiveTransferError || error instanceof CorruptArchive)) throw error;
+            // A server ignoring Range cannot be appended. A digest failure invalidates
+            // every byte, including any prefix received from the other source.
+            const retry = error instanceof CorruptArchive ? transfer.checksumRetry :
+              error instanceof TransferError && error.restartFull ? transfer.source : undefined;
+            if (!retry) throw error;
             await this.removePartial(info);
             downloadSignal.throwIfAborted();
             progressStep = undefined;
             progress(0);
-            // Change only the source of the already authenticated ZIP.
-            verified = await download({
-              ...candidate,
-              source: alternateReleaseChannel(candidate.source ?? 'github'),
-            });
+            verified = await downloadArchive(
+              new DownloadTransfer({ ...candidate, source: retry }, fetcher, downloadSignal),
+              partial, update, downloadSignal, progress, created, false,
+            );
           }
         }
         downloadSignal.throwIfAborted();
@@ -447,11 +493,11 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     if (!this.disposed) this.emit('error', new Error(message));
   }
   readonly reportsInstallHandoff = true;
-  quitAndInstall(_silent?: boolean, _forceRunAfter?: boolean, handedOff?: () => void) {
+  quitAndInstall(_silent?: boolean, _forceRunAfter?: boolean, handedOff?: () => void, beforeHandoff?: () => void) {
     if (this.disposed || this.installing || !this.archive || !this.update)
       throw Error('No verified downloaded update');
     this.installing = true;
-    const installation = this.install(handedOff).catch((error) => {
+    const installation = this.install(handedOff, beforeHandoff).catch((error) => {
       this.failInstall('Mac update installation failed');
       throw error;
     });
@@ -460,32 +506,43 @@ export class MacUpdateDriver extends EventEmitter implements UpdateDriver {
     this.installation = installation.catch(() => {});
     return installation;
   }
-  private async install(handedOff?: () => void) {
-    const update = this.authenticated(this.selected!);
+  private async verifyInstallArchive(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const info = this.selected!;
+    const file = this.archive!;
+    const update = this.authenticated(info);
     await this.directories();
-    let verified: Stats;
     try {
-      verified = await verifyDownload(this.archive!, update, this.lifetime.signal);
-      if (!await this.registered(this.selected!, verified, this.archive!))
+      const verified = await verifyDownload(file, update, signal);
+      if (!await this.registered(info, verified, file))
         throw new UnsafeArchive('Mac update ownership changed before installation');
+      signal.throwIfAborted();
+      return { file, update, verified };
     } catch (error) {
+      signal.throwIfAborted();
       if (absent(error) || unsafeArchive(error) || error instanceof CorruptArchive) {
         this.archive = undefined;
         this.emit('download-invalidated');
       }
       throw error;
     }
-    this.lifetime.signal.throwIfAborted();
-    const feed = await installFeed(this.archive!, update, verified);
+  }
+  private async install(handedOff?: () => void, beforeHandoff?: () => void) {
+    // The file may have changed while the user was confirming and saving.
+    const { file, update, verified } = await this.verifyInstallArchive(this.lifetime.signal);
+    const feed = await installFeed(file, update, verified);
     this.feed = feed;
     this.lifetime.signal.throwIfAborted();
+    beforeHandoff?.();
     let quitRequested = false;
     this.native.begin(feed.url, (event) => {
       if (this.feed !== feed || this.disposed || quitRequested) return;
       if (event.type === 'ready' && !this.committed) {
         try {
+          beforeHandoff?.();
           this.native.commit();
         } catch {
+          this.native.cancel();
           this.failInstall('Mac update commit failed');
           return;
         }

@@ -18,7 +18,7 @@ interface IndexState {
   connect(): () => void;
   index(doc: LocalDocument, force?: boolean, selection?: string): Promise<void>;
   indexSelection(documents: LocalDocument[], force?: boolean): Promise<void>;
-  restoreBatch(): { add(doc: LocalDocument): void; flush(discard?: boolean): void };
+  restoreBatch(): { add(doc: LocalDocument): void; flush(discard?: boolean): string | undefined };
   reconcile(baseId?: string, errorEpoch?: number): Promise<void>;
 }
 const message = (e: unknown) => (e instanceof Error ? e.message : '知识库操作失败。');
@@ -283,6 +283,7 @@ export const useKnowledgeIndex = create<IndexState>((set, get) => {
         selection = undefined;
         count = 0;
         pump();
+        return discard ? baseId : undefined;
       };
       return {
         add(doc) {

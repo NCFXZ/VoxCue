@@ -29,7 +29,7 @@ export function copilotRuntimeConnection(options: {
         : null;
   if (!target) throw Error('当前平台无法启动固定 Copilot 运行时。');
   const manifest = requirePackage.resolve(`@microsoft/copilot-sdk-${target}/package.json`);
-  if (requirePackage(manifest).version !== '2.0.15')
+  if (requirePackage(manifest).version !== '2.0.16')
     throw Error('固定 Copilot 运行时不可用，请重新安装软件。');
   const binary = path.join(
     path.dirname(manifest),

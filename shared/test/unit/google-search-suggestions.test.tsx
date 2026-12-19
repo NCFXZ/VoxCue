@@ -70,7 +70,7 @@ it('places Google suggestions directly below response progress before source lin
       message={{ id: 'gemini-preview', role: 'assistant', provider: 'gemini', status: 'completed', durationMs: 5000,
         content: 'Grounded answer text', sources: [{ title: 'Verified source', url: 'https://example.org/' }],
         googleSearchSuggestions: '<div>Original Google suggestions</div>' }}
-      copied={null} onCopied={() => {}} onRetry={async () => {}}
+      copied={null} onCopy={() => {}} onRetry={async () => {}}
     />,
   );
   const progress = html.indexOf('class="response-progress');

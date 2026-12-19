@@ -93,6 +93,7 @@ export function AccountDeletionPanel() {
               </Button>
               <Button
                 variant="destructive"
+                motionKey={busy}
                 disabled={busy || !acknowledged || !deletePassword}
                 onClick={() => void deleteAccount()}
               >

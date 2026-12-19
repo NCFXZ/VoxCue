@@ -100,12 +100,18 @@ try {
   const remaining = page.locator('.conversation-row');
   await remaining.locator('.conversation').click();
   await page.locator('.chat-message.user').getByText('第二条对话', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '面试记录', exact: true }).click();
+  await page.locator('.history-page').waitFor();
   await remaining.hover();
   await remaining.getByRole('button', { name: '删除对话：第二条对话', exact: true }).click();
   await page.screenshot({});
   await remaining.getByRole('button', { name: '确认删除：对话：第二条对话', exact: true }).click();
   await remaining.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.conversation-row').count(), 0);
+  assert.equal(await page.locator('.history-page').isVisible(), true,
+    'Deleting a background chat must not interrupt the active page');
+  await page.getByRole('button', { name: '新对话', exact: true }).click();
+  await composerInput.waitFor();
 
   const chat = page.locator('.chat-scroll');
   const select = async (title) => {

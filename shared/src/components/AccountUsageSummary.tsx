@@ -21,7 +21,12 @@ export function InterviewApiBillingRow({
   return (
     <div>
       <dt>{name}</dt>
-      <dd aria-live={apiProviders[provider].balance ? 'polite' : undefined}>{label}</dd>
+      <dd
+        className={balances?.length ? 'interview-api-balance' : undefined}
+        aria-live={apiProviders[provider].balance ? 'polite' : undefined}
+      >
+        {label}
+      </dd>
     </div>
   );
 }

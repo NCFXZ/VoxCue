@@ -59,7 +59,10 @@ export function Modal({
   const backdropPointer = useRef<number | null>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    const previousFocus = document.activeElement as HTMLElement | null;
+    const activeBeforeOpen = document.activeElement as HTMLElement | null;
+    // A dropdown item disappears when it opens a dialog. Restore its trigger.
+    const triggerId = activeBeforeOpen?.closest('[role="menu"]')?.getAttribute('aria-labelledby');
+    const previousFocus = (triggerId && document.getElementById(triggerId)) || activeBeforeOpen;
     cancelViewSwitch();
     clearModalExit();
     dialog.showModal();
@@ -175,6 +178,10 @@ export function Modal({
       data-fixed-header={fixedHeader ? '' : undefined}
       data-overlay-header={overlayHeader ? '' : undefined}
       onKeyDown={onKeyDown}
+      // Keep scrolling inside the dialog. Dropdowns still need document-level
+      // pointerdown events to dismiss when the user clicks elsewhere.
+      onWheel={event => event.stopPropagation()}
+      onTouchMove={event => event.stopPropagation()}
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();

@@ -46,6 +46,10 @@ export class HistorySyncGroups {
   owners(key: string, side: 'local' | 'cloud') {
     return this[side].get(key);
   }
+  images(root: string, head: string | null | undefined) {
+    const entry = this.heads.get(root);
+    return entry?.head === head ? entry?.images ?? [] : [];
+  }
   title(root: string, head: string | null | undefined) {
     const entry = this.heads.get(root);
     return entry && entry.head === head ? entry.title : undefined;

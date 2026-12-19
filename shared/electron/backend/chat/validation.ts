@@ -3,6 +3,7 @@ import {
   CHAT_INSTRUCTIONS_LIMIT,
   CHAT_TURN_LIMIT,
   CHAT_FILE_LIMIT,
+  CHAT_FILE_NAME_LIMIT,
   CHAT_FILE_BYTES_LIMIT,
   CHAT_FILES_BYTES_LIMIT,
   reasoningEfforts,
@@ -93,7 +94,7 @@ export function validateRequest(value: unknown): ChatRequest {
       if (
         typeof file?.name !== 'string' ||
         !file.name ||
-        file.name.length > 300 ||
+        file.name.length > CHAT_FILE_NAME_LIMIT ||
         !(file.bytes instanceof Uint8Array) ||
         !file.bytes.byteLength ||
         file.bytes.byteLength > CHAT_FILE_BYTES_LIMIT

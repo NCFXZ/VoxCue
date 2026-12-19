@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { t, uiLocale } from '../i18n';
 import { openChatLink } from '../services/chat';
 import { releaseNotesUrl } from '../services/updates';
-import { selectUpdateReminder, useUpdates } from '../stores/updates';
+import { selectUpdateReminder, updateInstallFeedback, useUpdates } from '../stores/updates';
 import { InterviewReveal } from './InterviewReveal';
 import { ActionTransition } from './ActionTransition';
 import { DownloadButton } from './DownloadButton';
@@ -22,8 +22,9 @@ export function UpdateNotice() {
   const [linkError, setLinkError] = useState<string | null>(null);
   const url = releaseNotesUrl(uiLocale());
   const error = noticeError || linkError;
-  const pendingVersion = phase && state?.availableVersion;
-  const installing = phase === 'installing';
+  const checking = phase === 'checking';
+  const retry = phase === 'check' || checking;
+  const install = updateInstallFeedback(state);
   const downloaded = phase === 'downloaded';
   const pendingError = state?.error || updateError;
   const details = downloaded
@@ -31,14 +32,17 @@ export function UpdateNotice() {
       ? '面试进行中，请结束面试后重启并更新。'
       : '重启 VoxCue 后即可完成安装。'
     : null;
-  const summary = installing
-    ? t('正在保存聊天并准备更新…')
-    : t(phase === 'available' ? '发现新版本 {0}' :
-      phase === 'downloading' ? '正在下载 VoxCue {0}' : 'VoxCue {0} 已下载', [pendingVersion]);
+  const summary = retry
+    ? t(checking ? '正在检查更新…' : '更新提醒')
+    : install
+      ? t(install.summary)
+      : t(phase === 'available' ? '发现新版本 {0}' :
+        phase === 'downloading' ? '正在下载 VoxCue {0}' : 'VoxCue {0} 已下载', [state?.availableVersion]);
+  const action = retry ? (checking ? '检查中…' : '检查更新') : install?.label ?? (downloaded ? '重启并更新' : '下载更新');
   return (
     <InterviewReveal className="component-notice-reveal" resizeChild
-      resizeKey={pendingVersion ? `${phase}:${pendingVersion}:${details}:${pendingError}` : error || version || ''}>
-      {pendingVersion && state ? (
+      resizeKey={phase ? `${summary}:${details}:${pendingError}` : error || version || ''}>
+      {phase && state ? (
         <aside className="components-notice update-reminder" aria-label={t('更新提醒')}>
           <div className="settings-notice-body">
             <div>
@@ -47,15 +51,17 @@ export function UpdateNotice() {
               {pendingError && <p role="alert">{t(pendingError)}</p>}
             </div>
             <div className="update-reminder-actions">
-              <ActionTransition>
+              <ActionTransition phase={phase === 'downloading' && state.progress === null ? 'starting' : install?.label ?? phase}>
                 {phase === 'downloading' ? (
                   <DownloadButton label="更新" progress={state.progress} onCancel={() => void run('cancel')} />
                 ) : (
-                  <Button variant="outline" disabled={installing || (downloaded && state.interviewActive)}
-                    onClick={() => void run(downloaded ? 'install' : 'download')}>
-                    {installing ? <span className="update-spinner" aria-hidden="true"><Loader size={16} /></span>
-                      : downloaded ? <Update size={16} /> : <Download size={16} />}
-                    {t(installing ? '准备更新…' : downloaded ? '重启并更新' : '下载更新')}
+                  <Button variant="outline" disabled={checking || state.phase === 'installing' || (downloaded && state.interviewActive)}
+                    onClick={() => void run(retry ? 'check' : downloaded ? 'install' : 'download')}>
+                    <span className="action-caption">
+                      {install || checking ? <span className="update-spinner" aria-hidden="true"><Loader size={16} /></span>
+                        : downloaded || retry ? <Update size={16} /> : <Download size={16} />}
+                      {t(action)}
+                    </span>
                   </Button>
                 )}
               </ActionTransition>

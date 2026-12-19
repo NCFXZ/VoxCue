@@ -121,6 +121,12 @@ interface SpeechPort {
   call(call: SpeechServiceCall, signal?: AbortSignal): Promise<SpeechStatus>;
   stop(): void;
 }
+/** Only an unconfirmed input change tears down the running pipeline. */
+export class InputConfirmationError extends Error {
+  constructor(readonly model: string) {
+    super('音频输入切换未能确认，请重新开始。');
+  }
+}
 const idle = (): SpeechStatus => ({
   state: 'idle',
   model: speechModelLabels.paraformer,
@@ -212,9 +218,11 @@ export class SpeechCoordinator {
           status.inputState?.microphoneMuted !== state.microphoneMuted ||
           !!status.inputState?.systemAudioMuted !== !!state.systemAudioMuted
         ) {
+          // Forced shutdown cannot flush the tail of a live capture.
+          if (this.captured) this.interviewLoss.transcriptTailIncomplete = true;
           this.port.stop();
           this.running = false;
-          throw Error('音频输入切换未能确认，请重新开始。');
+          throw new InputConfirmationError(status.model);
         }
         configuration.inputMode = state.inputMode;
         configuration.options = { ...configuration.options, sources: inputSources(state) };

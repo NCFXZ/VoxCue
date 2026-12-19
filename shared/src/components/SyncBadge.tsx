@@ -21,6 +21,7 @@ import { InterviewReveal } from './InterviewReveal';
 import { animateDropdownEnter, animateDropdownExit } from './ui/dropdown-motion';
 import { syncKindForKey, type SyncStatus } from '../services/cloudSync';
 
+const icons = { CloudDone, CloudSync, CloudError, CloudOffline };
 const labels: Record<SyncStatus, string> = {
   unsynced: '未同步',
   checking: '待核对同步状态',
@@ -37,15 +38,19 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
   const categoryOff = useCloudSync((s) => s.ready && !s.preferences.enabled[syncKindForKey(itemKey)]);
   const localMode = useCloudAccount((s) => s.state.localMode);
   const owner = useCloudAccount((s) => s.state.user?.id);
-  const openConflictSettings = useContext(ConflictSettingsContext);
+  const openSettings = useContext(ConflictSettingsContext);
   const [acting, setActing] = useState(false);
+  const [actionError, setActionError] = useState<string>();
   const [conflictFailed, setConflictFailed] = useState(false);
   const status = mark?.status || 'unsynced';
+  const needsSync = categoryOff && (status === 'paused' || status === 'error' || status === 'conflict');
+  const canResolve = status === 'conflict' && !categoryOff;
   const ownConflict = (mark?.itemStatus ?? status) === 'conflict';
   const groupVersion = mark?.groupVersion;
   const version = groupVersion ?? (itemKey.startsWith('file:') && ownConflict ? mark?.conflictVersion : undefined);
-  const error = mark?.resolving ? undefined
-    : status === 'conflict' && conflictFailed ? '未能提交所选版本，请核对后重试。' : mark?.error;
+  const error = mark?.resolving || (status === 'conflict' && categoryOff) ? undefined
+    : status === 'conflict' && conflictFailed ? '未能提交所选版本，请核对后重试。'
+    : (!needsSync && (status === 'paused' || status === 'syncing') && actionError) || mark?.error;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null),
     popup = useRef<HTMLDivElement | null>(null);
@@ -103,6 +108,23 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
     const keydown = (e: KeyboardEvent) => {
       if (e.key === 'Tab') {
         cancelAnimationFrame(focusFrame);
+        // The portal is at the end of the document or dialog. Connect its tab
+        // order to the trigger, leaving ordinary Tab alone for read-only badges.
+        const actions = popup.current?.querySelectorAll<HTMLButtonElement>('button:enabled:not([inert] *)');
+        if (actions?.length) {
+          if (!e.shiftKey && document.activeElement === trigger.current) {
+            e.preventDefault();
+            actions[0].focus({ preventScroll: true });
+            return;
+          }
+          const boundary = e.shiftKey ? actions[0] : actions[actions.length - 1];
+          if (document.activeElement === boundary) {
+            if (e.shiftKey) e.preventDefault();
+            trigger.current?.focus({ preventScroll: true });
+            setOpen(false);
+            return;
+          }
+        }
         focusFrame = requestAnimationFrame(() => {
           if (
             !trigger.current?.contains(document.activeElement) &&
@@ -132,7 +154,8 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
       });
     window.addEventListener('resize', update);
     window.addEventListener('scroll', update, true);
-    window.addEventListener('pointerdown', outside);
+    // Modal portals stop bubbling to their owning pane. Observe outside presses before that boundary.
+    window.addEventListener('pointerdown', outside, true);
     window.addEventListener('keydown', keydown, true);
     return () => {
       cancelAnimationFrame(focusFrame);
@@ -140,14 +163,16 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
       changes.disconnect();
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
-      window.removeEventListener('pointerdown', outside);
+      window.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('keydown', keydown, true);
     };
   }, [open]);
-  const perform = async (work: () => Promise<void>) => {
+  const perform = async (work: () => Promise<void | string>) => {
     setActing(true);
+    setActionError(undefined);
     try {
-      await work();
+      const message = await work();
+      if (message) setActionError(message);
     } finally {
       setActing(false);
     }
@@ -159,21 +184,24 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
       trigger.current?.focus();
     } else setConflictFailed(true);
   };
-  const badgeStatus = categoryOff && (status === 'unsynced' || status === 'checking' || status === 'synced')
+  const badgeStatus = needsSync || (categoryOff && (status === 'unsynced' || status === 'checking' || status === 'synced'))
     ? 'off' : status;
-  const Icon =
+  const badgeLabel = badgeStatus === 'off' ? '同步已关闭' : labels[badgeStatus];
+  const icon =
     badgeStatus === 'synced'
-      ? CloudDone
+      ? 'CloudDone'
       : badgeStatus === 'checking' || badgeStatus === 'syncing' || badgeStatus === 'deleting' || badgeStatus === 'pausing'
-        ? CloudSync
+        ? 'CloudSync'
         : badgeStatus === 'error' || badgeStatus === 'conflict'
-          ? CloudError
-          : CloudOffline;
+          ? 'CloudError'
+          : 'CloudOffline';
+  const Icon = icons[icon];
   if (localMode) return null;
   return (
-    <span className={`sync-indicator sync-${status}`} onClick={(e) => e.stopPropagation()}>
+    <span className={`sync-indicator sync-${badgeStatus}`} onClick={(e) => e.stopPropagation()}>
       <Button
         type="button"
+        motionKey={icon}
         variant={actionLabel ? 'outline' : 'ghost'}
         size={actionLabel ? 'default' : 'icon'}
         className={actionLabel ? undefined : 'action-icon-button sync-indicator-button'}
@@ -181,10 +209,11 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
         ref={trigger}
         aria-controls={open ? id : undefined}
         aria-busy={mark?.resolving || undefined}
-        aria-label={t('{0}：{1}', [t(label), t(actionLabel || labels[status])])}
+        aria-label={t('{0}：{1}', [t(label), t(actionLabel || badgeLabel)])}
         aria-expanded={open}
         onClick={() => {
           setConflictFailed(false);
+          setActionError(undefined);
           setOpen((value) => !value);
         }}
       >
@@ -203,24 +232,25 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
               aria-label={t('{0}同步状态', [t(label)])}
             >
               <div className="dropdown-scroll sync-popover-body">
-                <strong>{t(badgeStatus === 'off' ? '同步已关闭' : labels[status])}</strong>
+                <strong>{t(badgeLabel)}</strong>
                 <InterviewReveal resizeKey={error}>
                   {error && <span className="sync-error-detail" role="status">{t(error)}</span>}
                 </InterviewReveal>
-                {status === 'conflict' && groupVersion && <span>{t(itemKey.startsWith('base:') ? '所选版本会替换整个知识库。'
+                {canResolve && groupVersion && <span>{t(itemKey.startsWith('base:') ? '所选版本会替换整个知识库。'
                   : itemKey.startsWith('record:') ? '面试截图随记录一起处理。' : '简历原件随个人信息一起处理。')}</span>}
-                {status === 'conflict' && ownConflict && itemKey.startsWith('file:') &&
+                {canResolve && ownConflict && itemKey.startsWith('file:') &&
                   <span>{t('此处只处理这个文件。可前往设置选择整个知识库的版本。')}</span>}
-                {status === 'unsynced' && (
+                {(status === 'unsynced' || needsSync) && (
                   <span>{t('在「设置 → VoxCue 账号」中开启对应同步。')}</span>
                 )}
-                <div className="sync-popover-actions" data-conflict={status === 'conflict' || undefined}>
+                <div className="sync-popover-actions" data-conflict={canResolve || undefined}>
                   {(mark?.cloudPresent || status === 'synced') &&
                     status !== 'conflict' &&
                     status !== 'syncing' &&
                     status !== 'deleting' &&
                     status !== 'pausing' && (
                       <ConfirmDeleteButton
+                        revision={mark?.removalVersion}
                         target={t('{0}的云端副本', [t(label)])}
                         label={t('从云端删除')}
                         iconOnly={false}
@@ -230,7 +260,8 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                             ? t('同时删除库内云端文件；本地数据不会被删除')
                             : t('本地数据保留，该项将暂停自动上传')
                         }
-                        onConfirm={() => useCloudSync.getState().remove(itemKey)}
+                        failureReported={() => !!useCloudSync.getState().marks[itemKey]?.error}
+                        onConfirm={() => mark?.removalVersion ? useCloudSync.getState().remove(itemKey, mark.removalVersion) : false}
                       />
                     )}
                   {status === 'syncing' && !mark?.resolving && (
@@ -243,7 +274,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       {t('取消同步')}
                     </Button>
                   )}
-                  {status === 'paused' && (
+                  {status === 'paused' && !needsSync && (
                     <Button
                       variant="ghost"
                       disabled={acting}
@@ -253,7 +284,7 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       {t('自动同步')}
                     </Button>
                   )}
-                  {status === 'conflict' && version && owner && (
+                  {canResolve && version && owner && (
                     <>
                       <Button
                         variant="outline"
@@ -273,16 +304,16 @@ export function SyncBadge({ itemKey, label = '此数据', actionLabel }: { itemK
                       </Button>
                     </>
                   )}
-                  {status === 'conflict' && openConflictSettings && (
+                  {(status === 'conflict' || needsSync) && openSettings && (
                     <Button variant="ghost" className="sync-conflict-settings" onClick={() => {
                       setOpen(false);
-                      openConflictSettings();
+                      openSettings(needsSync ? syncKindForKey(itemKey) : undefined);
                     }}>
                       {t('前往设置')}
                       <ArrowUpRight size={16} />
                     </Button>
                   )}
-                  {status === 'error' && (
+                  {status === 'error' && !needsSync && (
                     <Button
                       variant="ghost"
                       disabled={acting}

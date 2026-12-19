@@ -374,7 +374,7 @@ export async function buildQwen({
       encoding: 'utf8',
       timeout: 10000,
     });
-    if (occupied.error || occupied.stdout.trim())
+    if (occupied.error || occupied.status === null || occupied.stdout.trim())
       throw Error('Close Qwen before rebuilding its runtime');
     // fs.cp replaces existing files and makes File Provider resurrect numbered
     // copies. Write managed file contents through their existing identities.

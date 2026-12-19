@@ -1,6 +1,7 @@
 import { t } from '../../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, type ButtonProps } from './button';
+import { ContentReveal } from './content-reveal';
 import { Trash, Loader, LinkOff } from '../icons';
 
 interface Props extends Omit<ButtonProps, 'onClick' | 'children' | 'variant' | 'size'> {
@@ -16,6 +17,11 @@ interface Props extends Omit<ButtonProps, 'onClick' | 'children' | 'variant' | '
   active?: boolean;
   revision?: unknown;
   warning?: string;
+  /** A false result may already have a specific message. Check the latest store
+   * after confirmation for actions where only some failures are reported. */
+  failureReported?: boolean | (() => boolean);
+  /** An action row can reserve its own space for the error. */
+  inlineError?: boolean;
   onConfirm(): void | boolean | Promise<void | boolean>;
 }
 
@@ -33,6 +39,8 @@ function ConfirmActionButton({
   active = true,
   revision,
   warning = '删除后无法恢复',
+  failureReported = false,
+  inlineError = false,
   onConfirm,
   disabled,
   className = '',
@@ -48,7 +56,14 @@ function ConfirmActionButton({
   const inFlight = useRef(false);
   const armedRevision = useRef<unknown>(undefined);
   const Control = inline ? 'button' : Button;
+  const Container = inlineError ? 'div' : 'span';
+  const failure = error && (
+    <span role="alert" className={inlineError ? 'confirm-delete-message' : 'confirm-delete-error'}>
+      {t('{0}失败，请重试。', [t(action)])}
+    </span>
+  );
   useLayoutEffect(() => {
+    if (fixedWidth) return;
     // Measure intrinsic content, never the animated button or native artwork.
     // Inline text shares one icon; regular buttons also reserve their end caps.
     const measure = () => {
@@ -67,7 +82,7 @@ function ConfirmActionButton({
     if (confirmContent.current) observer.observe(confirmContent.current);
     measure();
     return () => observer.disconnect();
-  }, [label, iconOnly, compact, inline, iconSize]);
+  }, [label, iconOnly, compact, inline, iconSize, fixedWidth]);
   useEffect(() => {
     if (inFlight.current) return;
     setArmed(false);
@@ -89,21 +104,17 @@ function ConfirmActionButton({
     };
   }, [armed, busy]);
   return (
-    <span
+    <Container
       className={`confirm-delete-control ${armed ? 'is-confirming' : ''}`}
-      style={fixedWidth ? { minWidth: Math.max(widths.idle, widths.confirm) } : undefined}
     >
       <Control
         {...props}
+        data-fixed-width={fixedWidth || undefined}
         type={props.type || 'button'}
         className={`confirm-delete ${className} ${compact ? 'is-compact' : ''} ${inline ? 'is-inline' : ''} ${armed ? 'is-confirming' : ''}`}
-        style={{
+        style={fixedWidth ? props.style : {
           ...props.style,
-          width: fixedWidth
-            ? '100%'
-            : armed
-              ? widths.confirm
-              : `var(--confirm-idle-width, ${widths.idle}px)`,
+          width: armed ? widths.confirm : `var(--confirm-idle-width, ${widths.idle}px)`,
         }}
         variant={inline ? undefined : armed ? 'destructive' : 'dangerGhost'}
         size={inline ? undefined : iconOnly && !armed ? 'icon' : 'default'}
@@ -121,6 +132,7 @@ function ConfirmActionButton({
           if (!inFlight.current) setArmed(false);
         }}
         onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.repeat) event.preventDefault();
           if (event.key === 'Escape' && armed && !inFlight.current) {
             event.preventDefault();
             event.stopPropagation();
@@ -145,7 +157,8 @@ function ConfirmActionButton({
           setBusy(true);
           try {
             const result = await onConfirm();
-            setError(result === false);
+            setError(result === false &&
+              !(typeof failureReported === 'function' ? failureReported() : failureReported));
           } catch {
             setError(true);
           } finally {
@@ -174,16 +187,14 @@ function ConfirmActionButton({
           </span>
           <span ref={confirmContent} className="confirm-delete-confirm" aria-hidden="true">
             {busy ? <Loader size={iconSize} /> : <Icon size={iconSize} />}
-            <span>{t(busy ? `${action}中…` : `确认${action}`)}</span>
+            <span data-width-label={fixedWidth ? t(busy ? `确认${action}` : `${action}中…`) : undefined}>
+              {t(busy ? `${action}中…` : `确认${action}`)}
+            </span>
           </span>
         </>}
       </Control>
-      {error && (
-        <span role="alert" className="confirm-delete-error">
-          {t('{0}失败，请重试。', [t(action)])}
-        </span>
-      )}
-    </span>
+      {inlineError ? <ContentReveal>{failure}</ContentReveal> : failure}
+    </Container>
   );
 }
 

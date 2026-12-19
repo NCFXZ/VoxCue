@@ -1,6 +1,7 @@
 import { InterviewReveal } from './InterviewReveal';
 import { t } from '../i18n';
-import { cloneElement, createContext, memo, useContext, useState, useEffect, useMemo, type ReactNode, type ReactElement } from 'react';
+import { cloneElement, createContext, memo, useContext, useState, useMemo, type ReactNode, type ReactElement } from 'react';
+import { copyIcon, copyState, useCopyFeedback } from './useCopyFeedback';
 import { useGeneralSettings } from '../stores/generalSettings';
 import { useStreamingMarkdown } from '../lib/useStreamingMarkdown';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
@@ -18,7 +19,6 @@ import type { ChatSource } from '../../electron/contracts/chat';
 import { SourceLink } from './SourceLink';
 import { openChatLink } from '../services/chat';
 import { Button } from './ui/button';
-import { Copy, Check } from './icons';
 
 const emptySources: readonly ChatSource[] = [];
 
@@ -68,38 +68,29 @@ function streamingCaret() {
 }
 
 function CodeBlock({ children, node }: { children?: ReactNode } & ExtraProps) {
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState(false);
+  const { copy, result } = useCopyFeedback();
   const code = children as ReactElement<{ children?: ReactNode; className?: string }>;
   const source = typeof code?.props?.children === 'string' ? code.props.children : '';
   const text = source.replace(/\n$/, '');
   const showCaret = node?.properties['data-streaming-caret'] === true;
   const end = showCaret ? source.trimEnd().length : 0;
   const language = code?.props?.className?.match(/language-([\w+-]+)/)?.[1] ?? 'text';
-  useEffect(() => {
-    setCopied(false);
-    setError(false);
-  }, [text]);
+  const copied = copyState(result, text);
+  const Icon = copyIcon(copied);
+  const label = t(copied === false ? '复制失败' : copied ? '已复制' : '复制代码');
   return (
     <div className="markdown-code-block">
       <header>
         <span>{language}</span>
         <Button
+          motionKey={copied ?? 'idle'}
           type="button"
           variant="ghost"
-          aria-label={t('复制代码')}
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(text);
-              setCopied(true);
-              setError(false);
-            } catch {
-              setError(true);
-            }
-          }}
+          aria-label={label}
+          onClick={() => void copy({ id: 'code', content: text })}
         >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-          {error ? t('复制失败') : copied ? t('已复制') : t('复制代码')}
+          <Icon size={14} />
+          {label}
         </Button>
       </header>
       <pre>{showCaret ? cloneElement(code, undefined, source.slice(0, end),

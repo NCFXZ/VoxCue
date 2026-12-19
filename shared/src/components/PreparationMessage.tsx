@@ -15,12 +15,12 @@ import { ChatMessageActions } from './ChatMessageActions';
 import { isServerId } from '../../electron/contracts/selfHostedServers';
 
 export const PreparationMessage = memo(function PreparationMessage({
-  message, timestamp, copied, onCopied, retryDisabled, onRetry, onServerSettings,
+  message, timestamp, copied, onCopy, retryDisabled, onRetry, onServerSettings,
 }: {
   message: ChatMessage;
   timestamp?: number;
-  copied: string | null;
-  onCopied(id: string | null): void;
+  copied: boolean | null;
+  onCopy(message: ChatMessage): void;
   retryDisabled?: boolean;
   onRetry(id: string): Promise<void>;
   onServerSettings?(serverId: string): void;
@@ -45,7 +45,7 @@ export const PreparationMessage = memo(function PreparationMessage({
             message={message}
             timestamp={timestamp}
             copied={copied}
-            onCopied={onCopied}
+            onCopy={onCopy}
           />
         </>
       ) : (
@@ -107,7 +107,7 @@ export const PreparationMessage = memo(function PreparationMessage({
             message={message}
             timestamp={timestamp}
             copied={copied}
-            onCopied={onCopied}
+            onCopy={onCopy}
           >
             {retryDisabled !== undefined && (
               <Button

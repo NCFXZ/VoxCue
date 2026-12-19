@@ -7,6 +7,7 @@ import { useChatConnection } from '../stores/chatConnection';
 import type { AccountService } from '../../electron/contracts/auth';
 import { useCloudAccount } from '../stores/cloudAccount';
 import { Button } from './ui/button';
+import { ActionTransition } from './ActionTransition';
 import { SegmentedControl } from './ui/segmented-control';
 import { switchView } from './ui/switchView';
 import { UsagePanel } from './UsagePanel';
@@ -52,6 +53,7 @@ type ConnectionView = (typeof methods)[number]['value'];
 
 export function AIServicePanel({ targetServerId }: { targetServerId?: string } = {}) {
   const auth = useAuth();
+  const [readingAccounts, setReadingAccounts] = useState(!auth.accountsLoaded);
   const localMode = useCloudAccount((s) => s.state.localMode);
   const connected = auth.session?.mode !== 'demo' && auth.session?.mode;
   const [expanded, setExpanded] = useState<AccountService | null>(() =>
@@ -59,12 +61,14 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
   );
   const expandedSaved = !!expanded && (expanded === connected || auth.accounts.includes(expanded));
   const [choice, setChoice] = useState<ConnectionView>();
+  const [serverTarget, setServerTarget] = useState(targetServerId);
   const label = useId();
   const content = useRef<HTMLDivElement>(null);
   const requested = useRef<ConnectionView | undefined>(undefined);
   const initial = targetServerId ? 'server' : isApiProvider(connected) ? 'api' : connected === 'self-hosted' ? 'server' : 'account';
   const method = choice ?? initial;
   useEffect(() => {
+    setServerTarget(targetServerId);
     if (targetServerId) {
       setChoice('server');
       requested.current = 'server';
@@ -77,13 +81,16 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
     else void state.refreshSavedUsage(expanded);
     return () => { if (expanded !== connected) state.clearSavedUsage(expanded); };
   }, [method, auth.waiting, expanded, expandedSaved, connected, auth.session?.user.id]);
-  useEffect(() => { void auth.loadAccounts(); }, [auth.loadAccounts]);
+  useEffect(() => {
+    void auth.loadAccounts().then(() => setReadingAccounts(false));
+  }, [auth.loadAccounts]);
   useEffect(() => {
     if (auth.resolved || auth.startupChecked) setChoice((previous) => previous ?? initial);
   }, [auth.resolved, auth.startupChecked, initial]);
   const selectMethod = (next: ConnectionView) => {
     const previous = requested.current ?? method;
     if (previous === next) return;
+    if (previous === 'server') setServerTarget(undefined);
     requested.current = next;
     const order = (view: ConnectionView) => methods.findIndex((item) => item.value === view);
     switchView(
@@ -130,16 +137,18 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
         {method === 'api' ? (
           <ApiConnectionPanel />
         ) : method === 'server' ? (
-          <SelfHostedServerPanel kind="model" use={serverUse} targetServerId={targetServerId} />
+          <SelfHostedServerPanel kind="model" use={serverUse} targetServerId={serverTarget} />
         ) : accountServices.map(([service, icon]) => {
           const name = providerInfo(service).name;
+          const signingIn = auth.signingIn === service;
           const active = connected === service;
           const saved = active || auth.accounts.includes(service);
           const open = saved && expanded === service;
           const user = active ? auth.session?.user : auth.accountUsers[service];
           const identity = user?.email || user?.name;
           return (
-            <div className="account-service" role="group" aria-label={name} key={service}>
+            <div className="account-service" role="group" aria-label={name} key={service}
+              data-actions-pending={(readingAccounts && !saved && !signingIn) || undefined}>
               <div className="settings-entry ai-service-row" data-settings-target={service}>
                 <button type="button" className="ai-service-label api-service-disclosure"
                   disabled={!saved} aria-expanded={open} aria-controls={'account-settings-' + service}
@@ -154,19 +163,22 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
                   </span>
                 </button>
                 <div className="ai-service-actions">
-                  {auth.signingIn === service ? (
-                    <>
-                      <span className="settings-hint" role="status">
-                        {t('等待浏览器授权…')}
-                      </span>
-                      <Button variant="ghost" onClick={() => void auth.cancel()}>
-                        <X size={16} />
-                        {t('取消授权')}
+                  {signingIn && (
+                    <span className="settings-hint" role="status">
+                      {t('等待浏览器授权…')}
+                    </span>
+                  )}
+                  <ActionTransition phase={signingIn ? 'authorizing' : active ? 'active' : saved ? 'saved' : 'login'}>
+                    {signingIn ? (
+                      <Button key="cancel" variant="ghost" onClick={() => void auth.cancel()}>
+                        <span className="action-caption">
+                          <X size={16} />
+                          {t('取消授权')}
+                        </span>
                       </Button>
-                    </>
-                  ) : (
-                    <>
+                    ) : (
                       <Button
+                        key="service"
                         variant="outline"
                         disabled={auth.waiting || auth.loading}
                         onClick={() => void (async () => {
@@ -179,19 +191,21 @@ export function AIServicePanel({ targetServerId }: { targetServerId?: string } =
                           }
                         })()}
                       >
-                        {active ? <Square size={16} /> : saved ? <Play size={16} /> : <LogIn size={16} />}
-                        {t(active ? '禁用' : saved ? '启用' : '登录')}
+                        <span className="action-caption">
+                          {active ? <Square size={16} /> : saved ? <Play size={16} /> : <LogIn size={16} />}
+                          {t(active ? '禁用' : saved ? '启用' : '登录')}
+                        </span>
                       </Button>
-                      {saved && (
-                        <Button variant="outline" disabled={auth.waiting || auth.loading}
-                          onClick={() => void auth.signOut(service).then(done => {
-                            if (done) setExpanded(selected => selected === service ? null : selected);
-                          })}>
-                          <LogOut size={16} />
-                          {t('退出登录')}
-                        </Button>
-                      )}
-                    </>
+                    )}
+                  </ActionTransition>
+                  {!signingIn && saved && (
+                    <Button variant="outline" disabled={auth.waiting || auth.loading}
+                      onClick={() => void auth.signOut(service).then(done => {
+                        if (done) setExpanded(selected => selected === service ? null : selected);
+                      })}>
+                      <LogOut size={16} />
+                      {t('退出登录')}
+                    </Button>
                   )}
                 </div>
               </div>

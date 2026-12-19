@@ -211,7 +211,10 @@ try {
           await assertCodeRow();
           await page.getByLabel('邮箱', { exact: true }).fill('invalid');
           assert.equal(await button('获取验证码').isDisabled(), true);
-          await page.getByLabel('邮箱', { exact: true }).fill('synthetic@example.test');
+          // Each size and theme requests its own code. Returning to the same
+          // reset form must preserve the cooldown for the previous address.
+          const email = `synthetic-${passed}@example.test`;
+          await page.getByLabel('邮箱', { exact: true }).fill(email);
           await click('获取验证码');
           const cooldown = page.getByRole('button', { name: /秒后重发/ });
           await cooldown.waitFor();
@@ -221,9 +224,14 @@ try {
           assert.ok(seconds > 0 && seconds <= 60);
           assert.deepEqual(await app.evaluate(() => globalThis.accountCalls.at(-1)), {
             action: 'code',
-            email: 'synthetic@example.test',
+            email,
             purpose: 'reset',
           });
+          await click('返回登录');
+          await click('找回密码');
+          await page.getByRole('heading', { name: '重置密码', exact: true }).waitFor();
+          assert.equal(await page.getByLabel('邮箱', { exact: true }).inputValue(), email);
+          assert.equal(await cooldown.isDisabled(), true);
           await click('返回登录');
           await page.getByRole('heading', { name: '登录 VoxCue', exact: true }).waitFor();
           await click('注册');
@@ -234,7 +242,7 @@ try {
           await page.getByRole('button', { name: /秒后重发/ }).waitFor();
           assert.deepEqual(await app.evaluate(() => globalThis.accountCalls.at(-1)), {
             action: 'code',
-            email: 'synthetic@example.test',
+            email,
             purpose: 'register',
           });
           await click('返回登录');

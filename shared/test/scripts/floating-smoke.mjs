@@ -197,6 +197,20 @@ try {
   await confirmCapture.press('Escape');
   await floating.getByRole('button', { name: '关闭截图保护', exact: true }).waitFor();
   assert.equal(await protectedState(), true, 'Cancelling must keep capture protection on');
+  const holdEnter = async (button, armed) => {
+    await button.focus();
+    await floating.keyboard.down('Enter');
+    try {
+      await armed.waitFor();
+      await floating.keyboard.down('Enter');
+    } finally {
+      await floating.keyboard.up('Enter');
+    }
+    await armed.waitFor();
+  };
+  await holdEnter(floating.locator('.floating-capture'), confirmCapture);
+  assert.equal(await protectedState(), true, 'Held Enter must not reveal a protected interview');
+  await confirmCapture.press('Escape');
   await floating.getByRole('button', { name: '关闭截图保护' }).click();
   await confirmCapture.waitFor();
   await floating.locator('.floating-brand').focus();
@@ -209,13 +223,33 @@ try {
   await settled();
   assert.equal(await warning.count(), 0);
   assert.ok(Math.abs((await floating.locator('.floating-viewport').boundingBox()).height - 72) <= 1);
-  await floating.getByRole('button', { name: '关闭截图保护' }).click();
-  await confirmCapture.waitFor();
-  assert.ok(await confirmCapture.evaluate(button => {
-    const bounds = button.getBoundingClientRect();
-    return bounds.left >= 0 && bounds.right <= innerWidth;
-  }), 'The expanded confirmation must fit the collapsed canvas');
-  await confirmCapture.press('Escape');
+  for (const language of ['en', 'zh-CN']) {
+    await floating.evaluate(value => {
+      localStorage.setItem('voxcue-language-v1', value);
+      dispatchEvent(new StorageEvent('storage', { key: 'voxcue-language-v1' }));
+    }, language);
+    await floating.getByRole('button', {
+      name: language === 'en' ? 'Turn off capture protection' : '关闭截图保护', exact: true,
+    }).waitFor();
+    for (const selector of ['.floating-capture', '.floating-end']) {
+      const button = floating.locator(selector);
+      await holdEnter(button, floating.locator(selector + '.is-confirming'));
+      assert.ok(Math.min(...await confirmationInsets(button)) >= 4);
+      assert.ok(await button.evaluate(button => {
+        const toolbar = button.closest('.floating-toolbar');
+        const bounds = toolbar.getBoundingClientRect();
+        const drag = toolbar.querySelector('.floating-drag-handle').getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= innerWidth && drag.right <= bounds.right &&
+          toolbar.scrollWidth <= toolbar.clientWidth + 1;
+      }), 'Confirmation and drag handle must fit inside the collapsed toolbar');
+      await button.press('Escape');
+      await floating.locator(selector + ':not(.is-confirming)').waitFor();
+    }
+  }
+  await floating.locator('.floating-end').click();
+  await floating.locator('.floating-end.is-confirming').waitFor();
+  await floating.keyboard.press('Tab');
+  await floating.locator('.floating-end:not(.is-confirming)').waitFor();
   await floating.getByRole('button', { name: '展开面试窗口', exact: true }).click();
   await floating.getByRole('button', { name: '收起面试窗口', exact: true }).waitFor();
   await floating.getByRole('button', { name: '关闭截图保护' }).click();

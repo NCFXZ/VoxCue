@@ -45,6 +45,83 @@ it.each([
   ]);
 });
 
+it('shows only the restart action for a downloaded update, even when an interview blocks installation', () => {
+  view.state.phase = 'downloaded';
+  view.state.interviewActive = true;
+  const html = renderToStaticMarkup(<UpdatesPanel />);
+  const buttons = html.match(/<button\b[^>]*>.*?<\/button>/g) ?? [];
+  expect(buttons.some(button => button.includes('检查更新'))).toBe(false);
+  expect(buttons.find(button => button.includes('重启并更新'))).toContain('disabled');
+});
+
+it.each([
+  ['zh-CN', '正在检查…', '正在检查更新…', '准备更新…', '正在准备更新'],
+  ['en', 'Checking…', 'Checking for updates…', 'Preparing update…', 'Preparing update'],
+] as const)('keeps the restart controls stable until the install check becomes visible in %s',
+  (language, checking, summary, preparing, preparingIcon) => {
+    useGeneralSettings.setState({ language });
+    const render = () => [<UpdatesPanel />, <UpdateNotice />, <SidebarUpdate />].map(element =>
+      renderToStaticMarkup(element));
+    view.state.phase = 'downloaded';
+    const ready = render();
+    view.state = { ...view.state, phase: 'installing', installCheck: 'pending' };
+    const pending = render();
+    for (const [i, html] of pending.entries()) {
+      expect(html).toMatch(/<button[^>]*disabled=""/);
+      expect(html.replaceAll(' disabled=""', '')).toBe(ready[i]);
+    }
+    view.state.installCheck = 'visible';
+    const visible = render();
+    for (const html of visible) {
+      expect(html).toMatch(/<button[^>]*disabled=""/);
+      expect(html).toContain('update-spinner');
+      expect(html).toContain(checking);
+      expect(html).not.toContain(preparing);
+    }
+    for (const html of visible.slice(0, 2)) expect(html).toContain(summary);
+    view.state.installCheck = undefined;
+    const installing = render();
+    expect(installing[2]).toContain(`aria-label="${preparingIcon}"`);
+    for (const html of installing.slice(0, 2)) {
+      expect(html).toContain(preparing);
+      expect(html).not.toContain(checking);
+    }
+  });
+
+it.each([
+  ['zh-CN', false, '检查更新', '检查中…', '安装前检查更新失败，请重新检查更新。'],
+  ['en', true, 'Check for updates', 'Checking…', 'The pre-installation check failed. Check for updates again.'],
+] as const)('offers only a fresh check in all three entries after a failed install check in %s',
+  (language, autoDownload, check, checking, error) => {
+    useGeneralSettings.setState({ language });
+    const render = () => [<UpdatesPanel />, <UpdateNotice />, <SidebarUpdate />].map(element =>
+      renderToStaticMarkup(element));
+    view.state = {
+      ...view.state, autoDownload, phase: 'error', retryInstallCheck: true,
+      availableVersion: null, error: '安装前检查更新失败，请重新检查更新。',
+    };
+    for (const [i, html] of render().entries()) {
+      expect(html).toContain(i === 2 ? `aria-label="${check}"` : `>${check}</span>`);
+      expect(html).not.toMatch(/disabled=""|update-spinner|VoxCue null|VoxCue undefined/);
+      if (i !== 2) {
+        expect(html.match(/role="alert"/g)).toHaveLength(1);
+        expect(html).toContain(error);
+      }
+    }
+    // A previous candidate must not leak back into the action on a later failure.
+    view.state.availableVersion = '1.5.4';
+    for (const phase of ['checking', 'error'] as const) {
+      view.state.phase = phase;
+      view.state.error = phase === 'error' ? '检查更新失败，请检查网络连接或稍后重试。' : null;
+      for (const html of render()) {
+        expect(html).not.toMatch(/1\.5\.4|重启|Restart|>下载更新<|>Download update</);
+        expect(html).toContain(phase === 'checking' ? checking : check);
+        expect(html.includes('disabled=""')).toBe(phase === 'checking');
+        expect(html.includes('update-spinner')).toBe(phase === 'checking');
+      }
+    }
+  });
+
 it('keeps the existing update progress and actions during a source retry', () => {
   const render = () => renderToStaticMarkup(<><SidebarUpdate /><UpdatesPanel /></>);
   view.state.phase = 'downloading';

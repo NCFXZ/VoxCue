@@ -106,6 +106,15 @@ it('refuses to acknowledge a move into a library awaiting deletion, even when th
   expect(JSON.parse(storage.get(profileStorageKey)!).name).toBe(info.name);
 });
 
+it('does not overwrite a corrupt target profile even when it becomes unreadable after preview', async () => {
+  const payload: ImportPayload = { type: 'profile', profile: info };
+  const { writes } = await prepare([payload], ['profile:name']);
+  storage.set(profileStorageKey, '');
+  await expect(writes.commit()).rejects.toThrow('本地资料读取失败');
+  await expect(buildImportPlan([payload], guard)).rejects.toThrow('本地资料读取失败');
+  expect(storage.get(profileStorageKey)).toBe('');
+});
+
 it('previews only supplied profile fields and merges only the checked ones into the latest profile', async () => {
   const current = { ...info, name: 'Target', jobDescription: 'Source job', background: 'Retained' };
   storage.set(profileStorageKey, JSON.stringify(current));

@@ -57,18 +57,59 @@ async function settle(button) {
       await Promise.all(active.map((animation) => animation.finished.catch(() => {})));
       await new Promise(requestAnimationFrame);
     }
-    throw Error('Download completed before progress interaction could be inspected');
+    throw Error('Control was removed before its transition settled');
   });
 }
 
 const clockPages = new WeakSet();
+
+// Sample the actual overlap, including transitions between equally wide actions.
+export async function assertActionCrossfade(action, trigger) {
+  await settle(action);
+  const sample = await action.evaluateHandle(root => {
+    const frames = [];
+    const start = performance.now();
+    const done = new Promise(resolve => {
+      const read = () => {
+        const outgoing = root.querySelector('.action-exit > *');
+        const incoming = root.querySelector('button .action-caption, button .confirm-delete-idle');
+        if (outgoing && incoming) {
+          frames.push({
+            old: Number(getComputedStyle(outgoing).opacity),
+            next: Number(getComputedStyle(incoming).opacity),
+            inert: !!outgoing.closest('[inert][aria-hidden="true"]'),
+            controls: Number(root.matches('button')) + root.querySelectorAll('button').length,
+            rings: root.querySelectorAll('[role="progressbar"]').length,
+          });
+        }
+        if ((frames.length && !outgoing) || !root.isConnected || performance.now() - start > 2000)
+          resolve(frames);
+        else requestAnimationFrame(read);
+      };
+      read();
+    });
+    return { done };
+  });
+  try {
+    await trigger();
+    const frames = await sample.evaluate(value => value.done);
+    assert.ok(frames.some(f => f.old > 0 && f.old < 1 && f.next > 0 && f.next < 1),
+      'The outgoing caption must fade while the new one appears: ' + JSON.stringify(frames));
+    assert.ok(frames.every(f => f.inert && f.controls === 1 && f.rings <= 1));
+    await settle(action);
+    assert.equal(await action.locator('.action-exit > *').count(), 0);
+  } finally {
+    await sample.dispose();
+  }
+}
+
 export async function installInteractionClock(page) {
   if (!clockPages.has(page)) {
     await page.clock.install();
     clockPages.add(page);
   }
 }
-export async function assertInitialDownloadProgress(button, start, { delayMs = 1000, app } = {}) {
+export async function assertInitialDownloadProgress(button, start, { delayMs = 500, app } = {}) {
   const page = button.page();
   await page.bringToFront();
   await installInteractionClock(page);

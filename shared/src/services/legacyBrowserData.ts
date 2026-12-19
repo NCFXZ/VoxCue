@@ -240,7 +240,7 @@ async function mergeSetting(key: string | undefined, raw: string) {
   const old = localStorage.getItem(key);
   if (key === profileStorageKey) {
     const incoming = readStoredProfile(raw);
-    if (!old) {
+    if (old == null) {
       localStorage.setItem(key, raw);
       return;
     }

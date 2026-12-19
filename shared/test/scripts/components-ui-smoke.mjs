@@ -2,7 +2,7 @@ import { connectUiAccount } from './install-ui-account.mjs';
 import { offlineElectronEntry } from './offline-electron-entry.mjs';
 import { testRoot, electron } from './test-workspace.mjs';
 import { installUiAccount, closeUiApp, focusUiWindow } from './install-ui-account.mjs';
-import { assertInitialDownloadProgress, assertDownloadButton } from './assert-download-button.mjs';
+import { assertActionCrossfade, assertInitialDownloadProgress, assertDownloadButton } from './assert-download-button.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -54,6 +54,11 @@ service.ComponentService=class extends service.ComponentService {
   this.publish('cancelled');return Promise.resolve(this.state());
  }
  remove(id){
+  if(this.removeFailure==='ipc')throw Error('Synthetic component removal rejection');
+  if(this.removeFailure==='busy'){
+   this.publish('error','组件正在使用，请结束面试、音频测试或资料处理后再删除。');
+   return Promise.resolve(this.state());
+  }
   this.removedId=id;
   const item=this.value.items.find(item=>item.id===id);
   item.phase='pending';item.received=0;this.publish('needed');
@@ -350,6 +355,24 @@ try {
       );
       assert.equal(samples.at(-1).inert, !open);
       assert.equal(samples.at(-1).hidden, String(!open));
+      if (width === 960 && open) {
+        const main = await app.browserWindow(page);
+        const bounds = await main.evaluate(win => win.getBounds());
+        try {
+          await main.evaluate(win => win.setContentSize(960, 680));
+          await page.waitForFunction(() => innerHeight <= 690);
+          await page.locator(homeNotice).waitFor();
+          await page.locator(knowledgeNotice).waitFor();
+          const guide = page.locator('.preparation-guide');
+          assert.ok(await guide.evaluate(node =>
+            node.getBoundingClientRect().top >= document.querySelector('.chat-settings-notices').getBoundingClientRect().bottom
+          ), 'Guide must clear the entire stack of notices on a narrow screen');
+          for (const action of await guide.getByRole('button').all()) await action.click({ trial: true });
+          await guide.getByRole('link').click({ trial: true });
+        } finally {
+          await main.evaluate((win, original) => win.setBounds(original), bounds);
+        }
+      }
       if (width === 1400 && open) await captureRequested(page, 'notice-with-personal-card');
       if (width === 1400 && open && process.argv.includes('--preview'))
         console.log(
@@ -512,8 +535,13 @@ try {
     });
     await page.getByRole('button', { name: '新对话', exact: true }).click();
   }
-  await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-  await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+  const openSettings = async () => {
+    await page.getByRole('button', { name: '用户菜单', exact: true }).click();
+    // Popper positions the item before the menu's growing clip exposes it.
+    await page.locator('.user-menu[data-state="open"]:not([data-menu-height-motion])').waitFor();
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+  };
+  await openSettings();
   await page
     .getByRole('navigation', { name: '设置分类' })
     .getByRole('button', { name: '通用', exact: true })
@@ -644,10 +672,36 @@ try {
       assert.equal(await other.getByText(/尚未下载/).isVisible(), true);
       assert.equal(await settings.getByText('准备中…', { exact: true }).count(), 0);
       await captureRequested(page, 'component-' + index + '-progress');
+      if (index === 0) {
+        // Changing digit counts must not push the total size or move the action.
+        const totalPosition = () => row.locator('.component-copy [role="status"]').evaluate(status => {
+          const text = [...status.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.data.includes('/'));
+          if (!text) throw Error('Missing size separator');
+          const slash = text.textContent.indexOf('/');
+          const range = document.createRange();
+          range.setStart(text, slash);
+          range.setEnd(text, slash + 1);
+          return range.getBoundingClientRect().left;
+        });
+        const left = await totalPosition();
+        for (const percent of [9, 10, 99, 100]) {
+          await app.evaluate((_, percent) => {
+            const service = globalThis.uiComponents;
+            clearInterval(service.progressTimer);
+            const item = service.value.items.find(item => item.phase === 'downloading');
+            item.received = Math.ceil(item.bytes * percent / 100);
+            service.publish('downloading');
+          }, percent);
+          await progress.getByText(percent + '%', { exact: true }).waitFor();
+          assert.ok(Math.abs(await totalPosition() - left) < 0.5, 'Total shifted at ' + percent + '%');
+          assert.equal(await progress.evaluate(button => button.style.getPropertyValue('--download-idle-width')),
+            idleWidth + 'px', 'Button resized at ' + percent + '%');
+        }
+      }
       await progress.hover();
       await progress.locator('.download-button-cancel').waitFor({ state: 'visible' });
       await captureRequested(page, 'component-' + index + '-cancel');
-      await progress.click();
+      await assertActionCrossfade(row.locator('.action-transition'), () => progress.click());
       await row.getByRole('button', { name: '下载', exact: true }).waitFor();
       await assertInitialDownloadProgress(
         progress,
@@ -699,14 +753,14 @@ try {
     await captureRequested(rows.first().locator('.download-button'), 'component-verifying', {
       animations: 'allow',
     });
-    await app.evaluate(() => {
+    await assertActionCrossfade(rows.first().locator('.action-transition'), () => app.evaluate(() => {
       const service = globalThis.uiComponents;
       for (const item of service.value.items) {
         item.phase = 'ready';
         item.received = item.bytes;
       }
       service.publish('ready');
-    });
+    }));
     await rows.locator('.component-ready-actions').first().waitFor();
     assert.equal(await rows.getByText('已就绪', { exact: true }).count(), 0);
     await captureRequested(page, 'components-ready');
@@ -743,6 +797,39 @@ try {
         JSON.stringify(geometry),
       );
     }
+    const card = settings.locator('.components-panel');
+    const rag = card.locator('[data-component-id="rag"]');
+    const retry = card.getByRole('button', { name: '重新检查', exact: true });
+    const initialHeight = (await card.boundingBox()).height;
+    for (const [failure, detail] of [
+      ['ipc', '本地组件操作失败，请重试。'],
+      ['busy', '组件正在使用，请结束面试、音频测试或资料处理后再删除。'],
+    ]) {
+      await app.evaluate((_, mode) => { globalThis.uiComponents.removeFailure = mode; }, failure);
+      const remove = rag.getByRole('button', { name: '删除：知识库检索', exact: true });
+      await remove.click();
+      await rag.getByRole('button', { name: '确认删除：知识库检索', exact: true }).click();
+      await card.getByText(detail, { exact: true }).waitFor();
+      await remove.waitFor();
+      const gap = await card.evaluate(async (panel) => {
+        await Promise.allSettled(panel.getAnimations({ subtree: true })
+          .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+          .map((animation) => animation.finished));
+        const last = panel.querySelector('.component-failure').lastElementChild;
+        return panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).borderBottomWidth)
+          - last.getBoundingClientRect().bottom;
+      });
+      assert.ok(Math.abs(gap - 18) <= 1, 'Missing component error bottom spacing: ' + gap);
+      assert.deepEqual(await card.getByRole('alert').allTextContents(), [detail]);
+      assert.equal(await remove.isEnabled(), true);
+      assert.equal(await app.evaluate(() => globalThis.uiComponents.removedId), undefined);
+      assert.equal(await retry.count(), failure === 'ipc' ? 1 : 0);
+      if (failure === 'ipc') await retry.click();
+      else await app.evaluate(() => globalThis.uiComponents.publish('ready'));
+      await card.locator('.component-failure').waitFor({ state: 'detached' });
+      assert.ok(Math.abs((await card.boundingBox()).height - initialHeight) <= 1);
+    }
+    await app.evaluate(() => { delete globalThis.uiComponents.removeFailure; });
     if (process.argv.includes('--preview-components'))
       console.log(
         'VOXCUE_COMPONENTS_PREVIEW:' +
@@ -783,8 +870,7 @@ try {
     service.publish('needed');
   });
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
-  await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-  await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+  await openSettings();
   await page
     .getByRole('navigation', { name: '设置分类' })
     .getByRole('button', { name: '通用', exact: true })
@@ -970,8 +1056,7 @@ try {
         qwen.received = qwen.bytes;
         service.publish('ready');
       }, reason);
-      await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-      await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+      await openSettings();
       await page
         .getByRole('navigation', { name: '设置分类' })
         .getByRole('button', { name: '通用', exact: true })
@@ -1063,8 +1148,7 @@ try {
         const value = JSON.parse(localStorage.getItem('copilot-interview-settings-v1'));
         return value.speechModel === 'paraformer' && value.inferenceDevice === 'cpu';
       });
-      await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-      await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+      await openSettings();
       await page
         .getByRole('navigation', { name: '设置分类' })
         .getByRole('button', { name: '通用', exact: true })
@@ -1109,8 +1193,7 @@ try {
       qwen.received = qwen.bytes;
       service.publish('ready');
     });
-    await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+    await openSettings();
     await page
       .getByRole('navigation', { name: '设置分类' })
       .getByRole('button', { name: '通用', exact: true })
@@ -1151,8 +1234,7 @@ try {
     await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
     await page.reload();
     await page.getByRole('textbox', { name: '聊天消息', exact: true }).waitFor();
-    await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+    await openSettings();
     await page
       .getByRole('navigation', { name: '设置分类' })
       .getByRole('button', { name: '通用', exact: true })
@@ -1172,8 +1254,7 @@ try {
       }
       service.publish('ready');
     });
-    await page.getByRole('button', { name: '用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+    await openSettings();
     await page
       .getByRole('navigation', { name: '设置分类' })
       .getByRole('button', { name: '通用', exact: true })

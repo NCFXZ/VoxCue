@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { defaultInterviewConfiguration } from '../services/speech';
 import type { InterviewConfiguration, SpeechOptions } from '../../electron/contracts/speech';
+import { localSpeechOptions } from '../../electron/contracts/speechSettings';
 import { reasoningEfforts } from '../../electron/contracts/chat';
 import { isServerId } from '../../electron/contracts/selfHostedServers';
 import { normalizeSpeechApiModel, isSpeechApiProvider, isSpeechApiRegion, resolveSpeechApiRegion, type SpeechApiRegion } from '../../electron/contracts/speechApi';
@@ -13,6 +14,7 @@ import { signalTelemetry } from '../services/telemetry';
 
 const settingsKey = 'copilot-interview-settings-v1';
 const inputModeKey = 'copilot-interview-input-mode-v1';
+const storageError = '面试设置保存失败，请检查本地存储空间。';
 function recordSpeechSelection(previous: SpeechOptions, next: SpeechOptions) {
   const target = (options: SpeechOptions) => options.speechModel === 'server' ? 'speech_server' :
     options.speechModel === 'api' && options.speechProvider ? speechConfigurationTarget(options.speechProvider) : undefined;
@@ -107,7 +109,8 @@ export const useInterviewSettings = create<{
   aliyunRegion: SpeechApiRegion;
   setAliyunRegion(region: SpeechApiRegion): void;
   error: string | null;
-  update(configuration: InterviewConfiguration, aliyunRegion?: SpeechApiRegion): void;
+  update(configuration: InterviewConfiguration, aliyunRegion?: SpeechApiRegion): boolean;
+  removeSpeechSource(components: ComponentState | null, remove: () => Promise<void>): Promise<boolean>;
   reconcileSpeechModel(state: ComponentState): void;
 }>((set, get) => ({
   inputMode: readInputMode(),
@@ -117,7 +120,7 @@ export const useInterviewSettings = create<{
       localStorage.setItem(inputModeKey, inputMode);
       set({ inputMode, error: null });
     } catch {
-      set({ error: '面试设置保存失败，请检查本地存储空间。' });
+      set({ error: storageError });
     }
   },
   configuration: readSettings(),
@@ -139,9 +142,38 @@ export const useInterviewSettings = create<{
         rememberServiceModel('interview', service, { modelId: configuration.modelId, effort: configuration.effort });
       set({ configuration, aliyunRegion, error: null });
       recordSpeechSelection(previous.options, configuration.options);
+      return true;
     } catch {
-      set({ error: '面试设置保存失败，请检查本地存储空间。' });
+      set({ error: storageError });
+      return false;
     }
+  },
+  async removeSpeechSource(components, remove) {
+    const { configuration, aliyunRegion } = get();
+    const local = { ...configuration, options: localSpeechOptions(configuration.options, components) };
+    // Persist the fallback before destroying the credential. Keep the displayed
+    // choice until IPC succeeds and never roll back a newer user selection.
+    try {
+      saveSettings(local, aliyunRegion);
+    } catch {
+      set({ error: storageError });
+      return false;
+    }
+    set({ error: null });
+    try {
+      await remove();
+    } catch (error) {
+      if (get().configuration === configuration) {
+        try { saveSettings(configuration, get().aliyunRegion); }
+        catch { set({ error: storageError }); }
+      }
+      throw error;
+    }
+    if (get().configuration === configuration && get().aliyunRegion === aliyunRegion) {
+      set({ configuration: local });
+      recordSpeechSelection(configuration.options, local.options);
+    }
+    return true;
   },
   reconcileSpeechModel(state) {
     const configuration = get().configuration;

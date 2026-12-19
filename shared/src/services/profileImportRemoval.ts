@@ -32,7 +32,7 @@ export async function planSourceRemoval(
   )
     throw invalid();
   const selected = new Set(keys);
-  const profile = source.profile ? readStoredProfile(source.profile) : undefined;
+  const profile = source.profile == null ? undefined : readStoredProfile(source.profile);
   const entries = new Map(source.entries.map((entry) => [entry.key, entry]));
   const resumeDoc = source.snapshot.documents.find((doc) => doc.baseId === resume);
   const items: Row[] = [];

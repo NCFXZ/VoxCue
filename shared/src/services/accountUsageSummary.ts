@@ -103,15 +103,17 @@ export function quotaPercentage(value: number) {
   return Math.floor(value).toLocaleString(uiLocale());
 }
 
+export function quotaQuantity(amount: string, unit: AccountQuota['unit']) {
+  if (unit === 'unknown') return t('暂不可用');
+  if (unit === 'percent') return amount + '%';
+  return t(unit === 'ai_credits' ? '{0} AI Credits' : unit === 'tokens' ? '{0} token' : '{0} 次', [amount]);
+}
+
 function remaining(quota: AccountQuota) {
   if (quota.unlimited) return t('不限量');
   if (quota.state === 'unavailable' || quota.state === 'unknown') return t('用量暂不可用');
   if (quota.remainingPercent !== null) return t('剩余 {0}%', [quotaPercentage(quota.remainingPercent)]);
   if (quota.remaining === null || quota.unit === 'unknown') return t('用量暂不可用');
-  const unit =
-    quota.unit === 'ai_credits' ? 'AI Credits' : quota.unit === 'tokens' ? 'token' : t('次');
-  return t('剩余 {0} {1}', [
-    quota.remaining.toLocaleString(uiLocale(), { maximumFractionDigits: 2 }),
-    unit,
-  ]);
+  const amount = quota.remaining.toLocaleString(uiLocale(), { maximumFractionDigits: 2 });
+  return t('剩余 {0}', [quotaQuantity(amount, quota.unit)]);
 }

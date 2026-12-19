@@ -92,9 +92,13 @@ it('groups the saved key, usage and links beneath the service header with a sepa
   );
   expect(html).toContain('<div class="api-service" role="group" aria-label="DeepSeek">');
   expect(html).toContain('aria-controls="api-settings-deepseek"');
-  expect(html).toMatch(/<span class="api-key-mask"[^>]*>•••• ••••<\/span><button[^>]*>[\s\S]*?更换密钥<\/button>/);
+  const replace = html.match(/<span class="api-key-mask"[^>]*>•••• ••••<\/span>(<button\b[^>]*>[\s\S]*?<\/button>)/)?.[1];
+  expect(replace).toContain('class="action-caption"');
+  expect(replace?.replace(/<[^>]*>/g, '')).toBe('更换密钥');
   expect(html).toMatch(/id="api-settings-deepseek"[\s\S]*?账户余额[\s\S]*?更换密钥[\s\S]*?获取密钥[\s\S]*?官方账单/);
-  expect(html).toMatch(/class="api-usage account-quota"[^>]*><header><strong>API 用量<\/strong><button[^>]+aria-label="刷新用量"[^>]*>[\s\S]*?刷新中…<\/button><\/header><dl class="api-usage-values">/);
+  const refresh = html.match(/class="api-usage account-quota"[^>]*><header><strong>API 用量<\/strong>(<button\b[^>]+aria-label="刷新用量"[^>]*>[\s\S]*?<\/button>)<\/header><dl class="api-usage-values">/)?.[1];
+  expect(refresh).toContain('class="action-caption"');
+  expect(refresh?.replace(/<[^>]*>/g, '')).toBe('刷新中…');
   expect(html).toContain('<dt>账户余额</dt><dd>读取中…</dd>');
   expect(html).not.toContain('<dt>本机请求</dt>');
   expect(html).not.toContain('role="progressbar"');

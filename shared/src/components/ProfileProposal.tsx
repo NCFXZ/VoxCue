@@ -247,6 +247,7 @@ export function ProfileProposal({ message }: { message: ChatMessage }) {
                   </span>
                 </div>
                 <Button
+                  motionKey={expanded}
                   variant="ghost"
                   className="proposal-view"
                   data-reveal-on-hover
@@ -256,7 +257,7 @@ export function ProfileProposal({ message }: { message: ChatMessage }) {
                   onClick={() => setSkillsExpanded(!expanded)}
                 >
                   {expanded ? t('收起') : t('展开')}
-                  <span className={expanded ? 'is-expanded' : ''}>
+                  <span className={expanded ? 'proposal-chevron is-expanded' : 'proposal-chevron'}>
                     <ChevronDown size={14} />
                   </span>
                 </Button>
@@ -337,6 +338,7 @@ export function ProfileProposal({ message }: { message: ChatMessage }) {
               </div>
               {(resolved || (field !== 'name' && field !== 'language')) && (
                 <Button
+                  motionKey={resolved}
                   variant="ghost"
                   className="proposal-view"
                   data-reveal-on-hover

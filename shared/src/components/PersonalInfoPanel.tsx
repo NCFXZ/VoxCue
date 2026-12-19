@@ -38,8 +38,21 @@ const basicInfo = (info: PersonalInfo) => ({
   name: info.name,
   language: info.language || '简体中文',
 });
+// Wait for the disclosure and the error row to finish opening before checking the scroll edge.
+function revealKnowledgeError(section: HTMLDetailsElement | null) {
+  if (!section?.open) return;
+  const alert = section.querySelector<HTMLElement>('[data-open="true"] [role="alert"]');
+  if (!alert) return;
+  const transitions = section.getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition);
+  void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+    if (section.open && alert.isConnected && !alert.closest('[inert]'))
+      alert.scrollIntoView({ block: 'nearest' });
+  });
+}
+
 export function PersonalInfoPanel({
   open,
+  pageVisible,
   onDirtyChange,
   onErrorChange,
   onComponentSettings,
@@ -47,11 +60,14 @@ export function PersonalInfoPanel({
 }: {
   onComponentSettings?: OpenComponentSettings;
   open: boolean;
+  pageVisible: boolean;
   onDirtyChange?(dirty: boolean): void;
   onErrorChange?(error: string | null): void;
   resizeHandle?: ReactNode;
 }) {
   const state = usePreparation();
+  // Leaving the page suspends the drawer without closing it or replaying its entrance.
+  const active = open && pageVisible;
   const panelRef = useRef<HTMLElement>(null);
   const [basic, setBasic] = useState(() => basicInfo(state.info));
   const base = useRef(basicInfo(state.info));
@@ -102,6 +118,15 @@ export function PersonalInfoPanel({
   };
   const ragReady = useComponentReady('rag');
   const [error, setError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteInfo = (changes: Partial<PersonalInfo>) => {
+    const saved = state.updateInfo(changes);
+    // The initiating control reports this failure inside the drawer.
+    setDeleteError(saved ? null : usePreparation.getState().error);
+    return saved;
+  };
+  const selectionRevision = useRef(0);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [bases, setBases] = useState<KnowledgeBase[]>([]);
   const [basesError, setBasesError] = useState<string | null>(null);
   const [loadedBases, setLoadedBases] = useState(false);
@@ -116,35 +141,53 @@ export function PersonalInfoPanel({
     onDirtyChange?.(dirty || !!editor);
   }, [dirty, editor, onDirtyChange]);
   useEffect(() => {
-    onErrorChange?.(error);
-  }, [error, onErrorChange]);
+    const reported = [error, deleteError, selectionError].includes(state.error);
+    onErrorChange?.(reported ? state.error : null);
+  }, [error, deleteError, selectionError, state.error, onErrorChange]);
   useEffect(() => {
-    if (!open) return;
-    let active = true;
-    const load = () =>
+    if (!active) {
+      setLoadedBases(false);
+      return;
+    }
+    let revision = 0;
+    const load = () => {
+      const request = ++revision;
       void localKnowledge
         .listBases()
         .then((value) => {
-          if (active) {
+          if (request === revision) {
             setBases(value.filter((item) => item.id !== 'personal-resume'));
             setLoadedBases(true);
             setBasesError(null);
           }
         })
         .catch(() => {
-          if (active) setBasesError('无法读取知识库列表，请重试。');
+          if (request === revision) {
+            setLoadedBases(false);
+            setBasesError('无法读取知识库列表，请重试。');
+          }
         });
+    };
+    const onSync = (event: Event) => {
+      if ((event as CustomEvent).detail === 'base') load();
+    };
     load();
     window.addEventListener('focus', load);
+    window.addEventListener('voxcue-sync-applied', onSync);
     return () => {
-      active = false;
+      revision++;
       window.removeEventListener('focus', load);
+      window.removeEventListener('voxcue-sync-applied', onSync);
     };
-  }, [open]);
-  const selectedMissing =
-    loadedBases &&
-    !!state.selectedKnowledgeBaseId &&
-    !bases.some((item) => item.id === state.selectedKnowledgeBaseId);
+  }, [active]);
+  const selectedKnown = !!state.selectedKnowledgeBaseId &&
+    bases.some((item) => item.id === state.selectedKnowledgeBaseId);
+  const selectedMissing = loadedBases && !!state.selectedKnowledgeBaseId && !selectedKnown;
+  const knowledgeSection = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (active && (selectionError || basesError || selectedMissing))
+      revealKnowledgeError(knowledgeSection.current);
+  }, [active, selectionError, basesError, selectedMissing]);
   const languages = [
     ...interviewLanguages,
     ...(!interviewLanguages.includes(basic.language) ? [basic.language] : []),
@@ -153,11 +196,11 @@ export function PersonalInfoPanel({
     state.info.background,
     state.info.jobDescription,
     state.info.customInstructions?.length,
-    state.selectedKnowledgeBaseId && !selectedMissing,
+    selectedKnown,
     state.info.skills?.length,
   ].filter(Boolean).length;
   const renderEditor = () =>
-    open && editor ? (
+    active && editor ? (
       <Modal
         title={t('编辑{0}', [t(profileLabels[editor.field])])}
         className="profile-edit-dialog"
@@ -250,8 +293,8 @@ export function PersonalInfoPanel({
         ref={panelRef}
         className="personal-panel personal-info-v2"
         data-open={open}
-        inert={!open}
-        aria-hidden={!open}
+        inert={!active}
+        aria-hidden={!active}
         aria-label={t('个人信息')}
       >
         {resizeHandle}
@@ -278,7 +321,7 @@ export function PersonalInfoPanel({
               },
               {
                 label: t('面试知识库'),
-                ready: !!state.selectedKnowledgeBaseId && !selectedMissing,
+                ready: selectedKnown,
               },
               { label: t('技能'), ready: !!state.info.skills?.length },
             ].map((item) => (
@@ -374,12 +417,13 @@ export function PersonalInfoPanel({
                   <Edit size={14} />
                 </Button>
                 <ConfirmDeleteButton
+                  inlineError
                   iconSize={14}
                   target={t(profileLabels[field])}
-                  active={open && !editor}
+                  active={active && !editor}
                   revision={state.info[field]}
                   disabled={!state.info[field]}
-                  onConfirm={() => state.updateInfo({ [field]: '' })}
+                  onConfirm={() => deleteInfo({ [field]: '' })}
                 />
               </div>
               {field === 'background' && state.resume && (
@@ -390,7 +434,12 @@ export function PersonalInfoPanel({
               )}
             </details>
           ))}
-          <details className="profile-section profile-disclosure" aria-label={t('面试知识库')}>
+          <details
+            ref={knowledgeSection}
+            className="profile-section profile-disclosure"
+            aria-label={t('面试知识库')}
+            onToggle={event => revealKnowledgeError(event.currentTarget)}
+          >
             <summary className="profile-section-heading">
               <h3>{t('面试知识库')}</h3>
               <span className="disclosure-chevron">
@@ -400,18 +449,23 @@ export function PersonalInfoPanel({
             <div className="profile-knowledge-controls">
               <ChoiceMenu
                 label={t('面试知识库')}
-                disabled={!ragReady && !state.selectedKnowledgeBaseId}
+                disabled={(!loadedBases || !ragReady) && !state.selectedKnowledgeBaseId}
                 value={state.selectedKnowledgeBaseId ?? ''}
+                displayLabel={state.selectedKnowledgeBaseId && !loadedBases && !selectedKnown
+                  ? t(basesError ? '暂不可用' : '正在读取…') : undefined}
                 options={[
                   { value: '', label: t('不使用知识库') },
                   ...(selectedMissing
                     ? [{ value: state.selectedKnowledgeBaseId!, label: t('所选知识库已不可用'), disabled: true }]
                     : []),
-                  ...bases.map((item) => ({ value: item.id, label: item.name, disabled: !ragReady })),
+                  ...bases.map((item) => ({ value: item.id, label: item.name, disabled: !loadedBases || !ragReady })),
                 ]}
                 onChange={(id) => {
+                  const revision = ++selectionRevision.current;
+                  setSelectionError(null);
                   void state.selectKnowledgeBase(id || null).then((saved) => {
-                    if (!saved) setError(usePreparation.getState().error);
+                    if (!saved && revision === selectionRevision.current)
+                      setSelectionError(usePreparation.getState().error);
                   });
                 }}
               />
@@ -428,10 +482,10 @@ export function PersonalInfoPanel({
                   </div>
                 ) : null}
               </InterviewReveal>
-              <InterviewReveal resizeKey={basesError || (selectedMissing ? 'missing' : '')}>
-                {(basesError || selectedMissing) ? (
+              <InterviewReveal resizeKey={selectionError || basesError || (selectedMissing ? 'missing' : '')}>
+                {(selectionError || basesError || selectedMissing) ? (
                   <p role="alert" className="danger-text">
-                    {t(basesError || '所选知识库已删除，请重新选择或选择不使用。')}
+                    {t(selectionError || basesError || '所选知识库已删除，请重新选择或选择不使用。')}
                   </p>
                 ) : null}
               </InterviewReveal>
@@ -466,13 +520,14 @@ export function PersonalInfoPanel({
                       <Edit size={14} />
                     </Button>
                     <ConfirmDeleteButton
+                      inlineError
                       iconSize={14}
                       target={t('技能：') + item.title}
-                      active={open && !editor}
+                      active={active && !editor}
                       revision={JSON.stringify(item)}
                       aria-label={t('删除技能：') + item.title}
                       onConfirm={() =>
-                        state.updateInfo({
+                        deleteInfo({
                           skills: (usePreparation.getState().info.skills ?? []).filter(
                             (entry) => entry.id !== item.id,
                           ),
@@ -489,13 +544,9 @@ export function PersonalInfoPanel({
         <InterviewReveal className="personal-save-notice">
           {(dirty || conflict || (error && !editor)) ? (
             <footer className="personal-save-bar">
-              <span role="status">
-                {conflict
-                  ? t('基本信息已有更新')
-                  : dirty
-                    ? t('基本信息有未保存修改')
-                    : t('AI 更新需在提案中确认')}
-              </span>
+              {(dirty || conflict) && (
+                <span role="status">{t(conflict ? '基本信息已有更新' : '基本信息有未保存修改')}</span>
+              )}
               <InterviewReveal resizeKey={error ?? ''}>
                 {error ? (
                   <p role="alert" className="danger-text">
@@ -506,6 +557,7 @@ export function PersonalInfoPanel({
               <div className="personal-save-actions">
                 {(dirty || conflict) && (
                   <Button
+                    motionKey={conflict}
                     variant="ghost"
                     onClick={() => {
                       const next = basicInfo(state.info);

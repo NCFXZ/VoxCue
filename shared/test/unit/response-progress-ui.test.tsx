@@ -49,7 +49,7 @@ it('shows explicit proposal generation beside a streamed answer while no fields 
     profilePreview: {},
   };
   const markup = (message: ChatMessage) => renderToStaticMarkup(
-    <PreparationMessage message={message} copied={null} onCopied={vi.fn()} onRetry={vi.fn()} />,
+    <PreparationMessage message={message} copied={null} onCopy={vi.fn()} onRetry={vi.fn()} />,
   );
 
   const generating = markup({ ...reply, profileGeneration: { fields: ['skills'], skillIndexes: [] } });

@@ -8,6 +8,7 @@ import type {
 
 interface ComponentsStore {
   state: ComponentState | null;
+  requestedDownload?: ComponentId;
   checkedState: ComponentState | null;
   error: string | null;
   connect(): () => void;
@@ -50,7 +51,10 @@ export const useComponents = create<ComponentsStore>((set, get) => {
       };
     },
     async run(call) {
-      set({ error: null });
+      if (call.op === 'download') {
+        if (get().requestedDownload || get().state?.downloadId) return false;
+        set({ requestedDownload: call.id, error: null });
+      } else set({ error: null });
       try {
         if (!window.desktop?.components) return false;
         const state = await window.desktop.components(call);
@@ -59,6 +63,8 @@ export const useComponents = create<ComponentsStore>((set, get) => {
       } catch {
         set({ error: '本地组件操作失败，请重试。' });
         return false;
+      } finally {
+        if (call.op === 'download') set({ requestedDownload: undefined });
       }
     },
   };

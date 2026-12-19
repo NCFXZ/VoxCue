@@ -139,6 +139,25 @@ it('keeps the existing desktop wheel behavior after adding touch support', () =>
   expect(node.scrollTop).toBe(600);
 });
 
+it.each(['wheel', 'touch', 'ArrowUp', 'PageUp', 'Shift+Space'])(
+  'keeps following after %s on a pane that does not scroll yet', input => {
+    const { scroll, node, settle } = setup();
+    node.scrollHeight = node.clientHeight;
+    scroll.syncLayout();
+    settle();
+    const { onWheel, onTouchStart, onTouchMove, onKeyDown } = scroll.scrollProps;
+    if (input === 'wheel') onWheel({ deltaY: -10 } as WheelEvent);
+    else if (input === 'touch') {
+      onTouchStart(touch(100));
+      onTouchMove(touch(120));
+    } else onKeyDown((input === 'Shift+Space' ? { key: ' ', shiftKey: true } : { key: input }) as KeyboardEvent);
+    node.scrollHeight += 320;
+    scroll.syncLayout();
+    settle();
+    expect(node.scrollTop).toBe(320);
+  },
+);
+
 it('provides an explicit pause for device scroll commands without synthesizing user events', () => {
   const { scroll, node, settle } = setup();
   scroll.pauseFollowing();

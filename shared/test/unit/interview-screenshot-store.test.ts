@@ -139,6 +139,114 @@ it('有待发截图时，空转写及纯语气词仍不触发自动回答', asyn
   expect(answer).not.toHaveBeenCalled();
   expect(useInterview.getState().screenshots).toHaveLength(1);
 });
+function waitForCapture() {
+  let finish!: (result: unknown) => void;
+  screenshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  useInterview.getState().setAutoAnswer(true);
+  const capture = useInterview.getState().captureScreenshot();
+  return async (ok = true) => {
+    finish(ok
+      ? { ok, screenshot: { id: 'delayed', preview: 'data:image/jpeg;base64,fixture' } }
+      : { ok, error: { message: '未能获取截图，请重试。' } });
+    await capture;
+    await vi.advanceTimersByTimeAsync(0);
+  };
+}
+function speechProgress() {
+  emit({ type: 'audio-progress', source: 'system', pending: false, processedThroughMs: Date.now() });
+}
+function readyQuestion(id: string, text: string) {
+  const now = Date.now();
+  emit({
+    type: 'segment',
+    segment: {
+      id, source: 'system', text, final: true, startMs: now - 5000,
+      endMs: now - 3000, silenceStartMs: now - 3000, reason: 'silence',
+    },
+  });
+  speechProgress();
+}
+it('自动提问等待在途截图，合并后续转写，保留手动草稿且不会把截图发到下一题', async () => {
+  await useInterview.getState().captureScreenshot();
+  const finish = waitForCapture();
+  readyQuestion('first', '看这张图');
+  useInterview.getState().setInputDraft('我的草稿');
+  expect(useInterview.getState().submitInput()).toBe(false);
+  readyQuestion('second', '解释代码');
+  speechProgress();
+  expect(useInterview.getState().answers).toHaveLength(0);
+  await finish();
+  speechProgress();
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer.mock.calls[0][0]).toMatchObject({
+    question: '看这张图 解释代码', screenshotIds: ['shot-1', 'delayed'],
+  });
+  expect(useInterview.getState().answers[0].sourceTranscriptIds).toEqual(['first', 'second']);
+  expect(useInterview.getState().inputDraft).toBe('我的草稿');
+  readyQuestion('third', '下一题');
+  expect(answer).toHaveBeenCalledTimes(2);
+  expect(answer.mock.calls[1][0].screenshotIds).toBeUndefined();
+});
+it('截图失败仍发送已到期的自动问题并保留失败提示', async () => {
+  const finish = waitForCapture();
+  readyQuestion('first', '解释代码');
+  expect(answer).not.toHaveBeenCalled();
+  await finish(false);
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer.mock.calls[0][0].screenshotIds).toBeUndefined();
+  expect(useInterview.getState().error).toBe('未能获取截图，请重试。');
+});
+it('在截图期间重新开口会撤销原截止点，等新的转写结束再一起发送', async () => {
+  const finish = waitForCapture();
+  readyQuestion('first', '看图');
+  emit({ type: 'speech-start', source: 'system' });
+  await finish();
+  speechProgress();
+  expect(answer).not.toHaveBeenCalled();
+  readyQuestion('second', '分析复杂度');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer.mock.calls[0][0]).toMatchObject({ question: '看图 分析复杂度', screenshotIds: ['delayed'] });
+});
+it.each([true, false])('截图和模型切换都完成后再提问一次（截图先返回 %s）', async captureFirst => {
+  const finish = waitForCapture();
+  let confirm!: () => void;
+  window.desktop!.updateInterviewModel = () => new Promise(resolve => {
+    confirm = () => resolve({ ok: true, modelId: 'next', effort: 'auto' });
+  });
+  const change = useInterview.getState().updateModel('next', 'auto');
+  readyQuestion('first', '看图');
+  if (captureFirst) await finish();
+  else { confirm(); await change; }
+  expect(useInterview.getState().answers).toHaveLength(0);
+  if (captureFirst) { confirm(); await change; }
+  else await finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer.mock.calls[0][0]).toMatchObject({ question: '看图', modelId: 'next', screenshotIds: ['delayed'] });
+});
+it.each(['toggle', 'mode', 'end', 'reset'])('截图迟到不能恢复已取消的自动提问（%s）', async action => {
+  const finish = waitForCapture();
+  readyQuestion('first', '看图');
+  const state = useInterview.getState();
+  if (action === 'toggle') {
+    state.setAutoAnswer(false);
+    state.setAutoAnswer(true);
+  } else if (action === 'mode') {
+    window.desktop!.setInterviewInput = async inputState => ({ state: 'running', model: 'test', inputState });
+    expect(await state.setInputMode('transcription')).toBe(true);
+  } else if (action === 'end') await state.end();
+  else state.reset();
+  await finish();
+  speechProgress();
+  expect(answer).not.toHaveBeenCalled();
+  if (action === 'end' || action === 'reset') expect(useInterview.getState().screenshots).toHaveLength(0);
+  if (action === 'toggle') {
+    expect(useInterview.getState().submitInput()).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answer.mock.calls[0][0]).toMatchObject({ question: '看图', screenshotIds: ['delayed'] });
+  }
+});
 it.each([
   { automatic: true, hasOther: false }, { automatic: true, hasOther: true },
   { automatic: false, hasOther: false }, { automatic: false, hasOther: true },

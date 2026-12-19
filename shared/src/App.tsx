@@ -20,22 +20,19 @@ import { LoginPage } from './components/LoginPage';
 import { useChatConnection } from './stores/chatConnection';
 import { watchInterviewModel } from './stores/interviewSettings';
 import { useHistory } from './stores/history';
-import { SettingsDialog, type Theme, type SettingsCategory, type SettingsDestination } from './components/SettingsDialog';
+import { SettingsDialog, type SettingsCategory, type SettingsDestination } from './components/SettingsDialog';
+import { useGeneralSettings } from './stores/generalSettings';
 import { signalTelemetry, recordFeature } from './services/telemetry';
 import { switchView } from './components/ui/switchView';
 import { observeLocalImportRevision, refreshLocalImportRevision } from './services/localImportRevision';
 import { ConflictSettingsContext, type SettingsTarget } from './components/ui/useSettingsTarget';
 import type { OpenComponentSettings } from './services/componentSettingsTargets';
-function initialTheme(): Theme {
-  const value = localStorage.getItem('copilot-theme');
-  return value === 'light' || value === 'dark' ? value : 'system';
-}
 export function App() {
   const isLoginWindow = location.hash === '#login';
   useEffect(() => {
     if (!isLoginWindow) return useUpdates.getState().connect();
   }, [isLoginWindow]);
-  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const theme = useGeneralSettings((state) => state.theme);
   const [collapsed, setCollapsed] = useState(false);
   const [settings, setSettings] = useState<{ category: SettingsCategory; targets: SettingsDestination } | null>(null);
   const openSettings = (category: SettingsCategory, ...targets: SettingsTarget[]) => {
@@ -228,7 +225,6 @@ export function App() {
         theme === 'dark' || (theme === 'system' && media.matches),
       );
     apply();
-    localStorage.setItem('copilot-theme', theme);
     if (window.desktop?.presentation?.nativeTheme) {
       void window.desktop
         .setNativeTheme(theme)
@@ -255,7 +251,7 @@ export function App() {
         ) : isLoginWindow || !signedIn ? (
           <LoginPage />
         ) : (
-          <ConflictSettingsContext.Provider value={() => openSettings('account', 'sync-conflicts')}>
+          <ConflictSettingsContext.Provider value={kind => openSettings('account', kind ? `sync-${kind}` : 'sync-conflicts')}>
             <Sidebar
               userName={account.state.user?.email.split('@')[0] || t('本地用户')}
               accountLabel={
@@ -274,23 +270,23 @@ export function App() {
               onNew={() => navigate('preparation', () => usePreparation.getState().reset(true))}
               onSettings={() => openSettings('account')}
               onLogout={async () => {
-                usePreparation.getState().stopAll();
-                if (!(await usePreparation.getState().flushChats(true))) return;
                 try {
+                  usePreparation.getState().stopAll();
+                  if (!(await usePreparation.getState().flushChats(true)))
+                    return usePreparation.getState().chatStorageError || '聊天尚未保存，窗口已保留，请重试。';
                   const account = useCloudAccount.getState();
                   if (!account.state.user && !account.state.localMode && auth.session?.mode === 'demo') {
-                    await auth.signOut();
-                    return;
+                    return await auth.signOut() ? null : '退出账号失败，窗口和本地资料已保留，请重试。';
                   }
                   const result = account.state.localMode
                     ? await account.setLocalMode(false)
                     : await account.call({ action: 'logout' });
-                  if (result.ok) {
-                    setSettings(null);
-                    setPage('preparation');
-                  } else setSessionStateError(result.error);
+                  if (!result.ok) return result.error;
+                  setSettings(null);
+                  setPage('preparation');
+                  return null;
                 } catch {
-                  setSessionStateError('退出账号失败，窗口和本地资料已保留，请重试。');
+                  return '退出账号失败，窗口和本地资料已保留，请重试。';
                 }
               }}
             />
@@ -332,7 +328,7 @@ export function App() {
           initialCategory={settings.category}
           initialTargets={settings.targets}
           theme={theme}
-          onThemeChange={setTheme}
+          onThemeChange={useGeneralSettings.getState().setTheme}
           onClose={() => {
             setSettings(null);
           }}

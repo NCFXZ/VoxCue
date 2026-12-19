@@ -23,6 +23,16 @@ function fixture() {
   );
   return { values, send };
 }
+it('keeps a damaged profile from clearing the import marker', async () => {
+  const { values, send } = fixture();
+  values.set(profileStorageKey, '');
+  await expect(refreshLocalImportRevision()).rejects.toThrow('本地资料读取失败');
+  expect(send).not.toHaveBeenCalled();
+  values.delete(profileStorageKey);
+  await refreshLocalImportRevision();
+  expect(send).toHaveBeenCalledWith(null);
+});
+
 it('reports only a revision, reuses it for unchanged content, and clears when all importable items are removed', async () => {
   const { values, send } = fixture();
   const revision = async () => {

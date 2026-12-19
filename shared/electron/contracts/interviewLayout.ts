@@ -58,25 +58,21 @@ export function fitInterviewBounds(
     originalCenter > area.x && originalCenter < area.x + area.width
       ? originalCenter
       : area.x + area.width / 2;
-  // Grow around the toolbar, stopping at the nearest display edge. A larger
-  // request must never push the toolbar sideways or upwards to make room.
+  // Preserve the anchor for ordinary resizing. After dragging a folded toolbar
+  // to an edge, move only far enough to fit the minimum usable panels.
   const availableWidth = 2 * Math.min(center - area.x, area.x + area.width - center);
-  const minimumHeight = collapsed ? interviewLayout.collapsedWithNoticesHeight : fixed.height;
-  const top = Math.max(area.y, Math.min(anchor.y, area.y + area.height - minimumHeight));
-  const maximum = Math.max(
-    0,
-    Math.min(
-      (availableWidth - fixed.width) / interviewPanelWidth(transcriptVisible),
-      (area.y + area.height - top - fixed.height) / interviewLayout.panelHeight,
-    ),
+  const availableHeight = area.y + area.height - Math.max(area.y, anchor.y);
+  const fit = (width: number, height: number) => Math.min(
+    (width - fixed.width) / interviewPanelWidth(transcriptVisible),
+    (height - fixed.height) / interviewLayout.panelHeight,
   );
-  const scale = Math.max(
-    Math.min(interviewLayout.minimumScale, maximum),
-    Math.min(desiredScale, maximum),
-  );
+  const minimum = Math.max(0, Math.min(interviewLayout.minimumScale, fit(area.width, area.height)));
+  const scale = Math.max(minimum, Math.min(desiredScale, fit(availableWidth, availableHeight)));
   const canvas = interviewCanvas(transcriptVisible, collapsed, scale);
-  const width = Math.min(Math.floor(availableWidth), Math.round(canvas.width)),
+  const width = Math.min(area.width, Math.round(canvas.width)),
     height = Math.min(area.height, Math.round(canvas.height));
+  const requiredHeight = collapsed ? interviewLayout.collapsedWithNoticesHeight : height;
+  const top = Math.max(area.y, Math.min(anchor.y, area.y + area.height - requiredHeight));
   // Symmetric integer deltas avoid accumulating a pixel on hide/show cycles.
   const left =
     originalCenter === center

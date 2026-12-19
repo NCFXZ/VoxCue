@@ -18,6 +18,10 @@ export interface UpdateState {
     | 'downloaded'
     | 'installing'
     | 'error';
+  /** Only while installing. Keep the downloaded caption during the initial 200 ms. */
+  installCheck?: 'pending' | 'visible';
+  /** The old install action is unavailable until a new check and local validation finish. */
+  retryInstallCheck?: boolean;
   availableVersion: string | null;
   progress: number | null;
   lastCheckedAt: number | null;

@@ -37,7 +37,7 @@ export async function buildMacIcons() {
   const run = (command, args) => {
     const result = spawnSync(command, args, { stdio: 'inherit' });
     if (result.error) throw result.error;
-    if (result.status) throw Error(`${command} failed (${result.status}).`);
+    if (result.status !== 0) throw Error(`${command} failed (${result.signal ?? result.status}).`);
   };
   run('/usr/bin/xcrun', [
     'clang++',

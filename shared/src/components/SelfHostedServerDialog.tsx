@@ -91,7 +91,7 @@ export function SelfHostedServerDialog({ kind, server, onFinish, focusProfileCha
             <X size={16} />
             {t('取消')}
           </Button>
-          <Button disabled={prompt.phase !== 'editing'}
+          <Button motionKey={prompt.phase === 'saving'} disabled={prompt.phase !== 'editing'}
             onClick={() => prompt.submit('无法验证服务器。')}>
             <SubmitIcon size={16} />
             {t(prompt.phase === 'saving' ? '正在验证…' : '验证并保存')}

@@ -1,3 +1,4 @@
+import { selectDownloadSource } from '../transfer';
 import { createReadStream, existsSync, lstatSync, type BigIntStats } from 'node:fs';
 import { lstat, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,12 +8,14 @@ import { EventEmitter } from 'node:events';
 import { storeUpdateMessage } from '../../contracts/updates';
 import type { UpdateDriver } from './service';
 import type { UpdateCheckSource, UpdateDownloadMethod } from '../../contracts/telemetryOperations';
-import { alternateReleaseChannel, type DownloadSource } from '../downloads';
-import { compareVersions, releaseTarget } from './releases';
+import { alternateReleaseChannel, resolveDownloadSource, type DownloadSource } from '../downloads';
+import { compareVersions, releaseAssetUrl, releaseTarget } from './releases';
+import { writeWindowsInstaller } from './windowsTransfer';
 import type { AppUpdater } from 'electron-updater';
+import type { DownloadOptions } from 'builder-util-runtime';
 import type { DownloadExecutorTask, DownloadExecutorResult } from 'electron-updater/out/AppUpdater';
 import type { DownloadedUpdateHelper } from 'electron-updater/out/DownloadedUpdateHelper';
-import { fetchPlatformUpdate, platformReleaseProvider, type ReleaseFetch } from './provider';
+import { fetchInstallUpdate, fetchPlatformUpdate, platformReleaseProvider, type PlatformRelease, type ReleaseFetch } from './provider';
 import {
   UpdateCache,
   platformUpdateInfo,
@@ -40,7 +43,7 @@ interface StockCacheAccess {
   }>;
   verifySignature(file: string): Promise<string | null>;
   httpExecutor: {
-    download: (...args: any[]) => Promise<any>;
+    download(url: URL, destination: string, options: DownloadOptions): Promise<string>;
     downloadToBuffer: (...args: any[]) => Promise<any>;
   };
 }
@@ -97,13 +100,14 @@ export function configurePlatformUpdates(
   const redirectNativeError = (...args: unknown[]) => {
     if (!downloading && cacheEvents.listenerCount('error')) cacheEvents.emit('error', ...args);
   };
+  const authenticate = ({ candidate, metadata }: PlatformRelease) => validate(mapInfo(candidate, metadata), target);
+  const lookup = (signal: AbortSignal) => fetchPlatformUpdate(target, signal, fetcher, authenticate);
   updater.setFeedURL({
     provider: 'custom',
     updateProvider: platformReleaseProvider(target, lifetime.signal, fetcher, async () => {
       const remote = async () => {
         checkSource = 'network';
-        const info = await fetchPlatformUpdate(target, lifetime.signal, fetcher, ({ candidate, metadata }) =>
-          validate(mapInfo(candidate, metadata), target));
+        const info = await lookup(lifetime.signal);
         checkedAt = Date.now();
         return info;
       };
@@ -286,9 +290,9 @@ export function configurePlatformUpdates(
     signal: AbortSignal,
     offline: VerifiedInstaller | false,
     reportMethod?: (method: UpdateDownloadMethod) => void,
-    onTransferFailure?: () => void,
+    retryWith?: (source: DownloadSource) => void,
   ) {
-    const run = () => stockDownload(signal, Boolean(offline), reportMethod, onTransferFailure);
+    const run = () => stockDownload(info, signal, Boolean(offline), reportMethod, retryWith);
     if (target !== 'windows-x64' || !cache) return run();
     const helper = await native.getOrCreateDownloadHelper();
     const pending = await pendingDirectory();
@@ -424,15 +428,17 @@ export function configurePlatformUpdates(
     await cache!.clearJournal(published);
   }
   async function stockDownload(
+    info: PlatformUpdateInfo,
     signal: AbortSignal,
     offline = false,
     reportMethod?: (method: UpdateDownloadMethod) => void,
-    onTransferFailure?: () => void,
+    retryWith?: (source: DownloadSource) => void,
   ) {
     signal.throwIfAborted();
-    const { CancellationToken, CURRENT_APP_INSTALLER_FILE_NAME } = createRequire(require.resolve('electron-updater/package.json'))(
+    const runtime = createRequire(require.resolve('electron-updater/package.json'))(
       'builder-util-runtime',
     ) as typeof import('builder-util-runtime');
+    const { CancellationToken, CURRENT_APP_INSTALLER_FILE_NAME } = runtime;
     const cancellation = new CancellationToken();
     const abort = () => cancellation.cancel();
     signal.addEventListener('abort', abort, { once: true });
@@ -449,6 +455,8 @@ export function configurePlatformUpdates(
       };
     } else if (executor && differential) {
       native.differentialDownloadInstaller = async function (...args) {
+        // A rejected resume or digest needs one clean full transfer.
+        if (cache && options.validate && !retryWith) return true;
         const helper = await native.getOrCreateDownloadHelper();
         const baseline = path.join(helper.cacheDir, CURRENT_APP_INSTALLER_FILE_NAME);
         try {
@@ -470,15 +478,36 @@ export function configurePlatformUpdates(
       };
     }
     if (executor && windowsTransfer) {
-      executor.download = async function (...args) {
+      executor.download = async function (url, destination, downloadOptions) {
         reportMethod?.(attemptedDelta ? 'full_fallback' : 'full');
+        // Adapt only the signed, journaled full installer. NSIS still handles
+        // its differential path, signature checks, atomic rename and install.
+        if (cache && options.validate && transferSource) {
+          const candidate = { ...info.selectedRelease, source: transferSource };
+          const partial = cache.partialIdentity();
+          if (!partial?.slot || url.href !== releaseAssetUrl(candidate, info.path).href ||
+              downloadOptions.sha512 !== info.sha512 ||
+              destination !== path.join(await pendingDirectory(), 'temp-' + stockName(info.path, partial.slot)) ||
+              partialIdentity(await lstat(destination, { bigint: true })) !== partial.identity)
+            throw Error('Unexpected Windows installer transfer');
+          const file = await open(destination, 'r+');
+          try {
+            const stat = await file.stat({ bigint: true });
+            if (stat.nlink !== 1n || partialIdentity(stat) !== partial.identity)
+              throw Error('Windows installer partial changed');
+            await writeWindowsInstaller(file, candidate, fetcher, signal, downloadOptions, runtime, retryWith);
+            return destination;
+          } finally {
+            await file.close();
+          }
+        }
         try {
-          return await download!.apply(this, args);
+          return await download!.call(this, url, destination, downloadOptions);
         } catch (error) {
           const failure = error as NodeJS.ErrnoException | null;
           if (!signal.aborted && !failure?.path &&
               !['EACCES', 'EBUSY', 'EDQUOT', 'EIO', 'ENOSPC', 'EPERM', 'EROFS'].includes(failure?.code ?? ''))
-            onTransferFailure?.();
+            retryWith?.(alternateReleaseChannel(transferSource ?? 'github'));
           throw error;
         }
       };
@@ -534,6 +563,17 @@ export function configurePlatformUpdates(
           (target === 'windows-x64' && event === 'error')) cacheEvents.removeListener(event, listener);
       else updater.removeListener(event, listener);
     },
+    async refreshDownloadedUpdate(signal) {
+      if (!cache || !selected) return;
+      const active = AbortSignal.any([lifetime.signal, signal]);
+      return cache.refreshDownloaded(selected, active, lookup);
+    },
+    async recheckInstall(signal) {
+      if (!cache || !selected) throw Error('Missing downloaded update metadata');
+      const active = AbortSignal.any([lifetime.signal, signal]);
+      return cache.recheckInstall(selected, active, () =>
+        fetchInstallUpdate(target, active, fetcher, authenticate));
+    },
     checkForUpdates(force = false) {
       if (checking) return checking;
       checkSource = 'unknown';
@@ -577,13 +617,24 @@ export function configurePlatformUpdates(
         combined.throwIfAborted();
         const info = selected ?? cache?.info();
         if (cache && !info) throw Error('Check updates before downloading');
-        let retry = false;
+        // Check and download are separate user actions. Refresh egress once
+        // for this transfer, without replacing the verified release or digest.
+        const cached = guardedWindows && info ? await complete(info, combined, true) : false;
+        let preferred: DownloadSource | undefined;
+        if (target === 'windows-x64' && info && !cached) {
+          const source = await resolveDownloadSource(fetcher, combined);
+          const { tag, binary } = info.selectedRelease;
+          preferred = await selectDownloadSource(source, { tag, ...binary }, fetcher, combined);
+        }
+        combined.throwIfAborted();
+        let retry: DownloadSource | undefined;
         const attempt = async (source?: DownloadSource) => {
-          let failedTransfer = false;
+          let failedTransfer: DownloadSource | undefined;
           if (cache) await cache.beginDownload(info!);
           transferSource = source;
           try {
-            const result = await guardedDownload(info!, combined, false, reportMethod, () => { failedTransfer = true; });
+            const result = await guardedDownload(info!, combined, cached, reportMethod,
+              retry ? undefined : next => { failedTransfer = next; });
             if (cache) await cache.clearJournal(true);
             return result;
           } catch (error) {
@@ -601,14 +652,14 @@ export function configurePlatformUpdates(
         try {
           let result: unknown;
           try {
-            result = await attempt();
+            result = await attempt(preferred);
           } catch (error) {
             if (!retry || target !== 'windows-x64' || !info) throw error;
             combined.throwIfAborted();
             updater.emit('download-progress', {
               percent: 0, total: info.selectedRelease.binary.size, transferred: 0, delta: 0, bytesPerSecond: 0,
             });
-            result = await attempt(alternateReleaseChannel(info.selectedRelease.source ?? 'github'));
+            result = await attempt(retry);
           }
           combined.throwIfAborted();
           if (guardedWindows) cacheEvents.emit('update-downloaded', info);
@@ -646,7 +697,7 @@ export function configurePlatformUpdates(
     lastCheckedAt: () => (cache ? cache.lastCheckedAt() : checkedAt),
     lastCheckSource: () => checkSource,
     reportsInstallHandoff: !!options.installEvents,
-    quitAndInstall(silent, forceRun, handedOff) {
+    quitAndInstall(silent, forceRun, handedOff, beforeHandoff) {
       installation ??= (async () => {
         lifetime.signal.throwIfAborted();
         try {
@@ -660,6 +711,8 @@ export function configurePlatformUpdates(
           throw error;
         }
         lifetime.signal.throwIfAborted();
+        // NSIS can start the installer synchronously, before its quit event.
+        beforeHandoff?.();
         const events = options.installEvents;
         if (!events) return updater.quitAndInstall(silent, forceRun);
         let accepted = false;

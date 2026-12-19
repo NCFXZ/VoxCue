@@ -50,6 +50,7 @@ export function validRemoteSnapshot(value: unknown): value is RemoteInterviewSna
         text(row.time, 128) &&
         typeof row.final === 'boolean' &&
         (row.source === undefined || ['microphone', 'system'].includes(row.source as string)) &&
+        (row.inputMode === undefined || ['remote', 'transcription'].includes(row.inputMode as string)) &&
         (row.textTruncated === undefined || typeof row.textTruncated === 'boolean'),
     ) &&
     value.answers.every(
@@ -57,6 +58,7 @@ export function validRemoteSnapshot(value: unknown): value is RemoteInterviewSna
         record(row) &&
         text(row.id, 128) &&
         text(row.question, 6000) &&
+        (row.screenshot === undefined || row.screenshot === 'only') &&
         text(row.content, 128000) &&
         (row.error === undefined || text(row.error, 2000)) &&
         (row.status === undefined ||

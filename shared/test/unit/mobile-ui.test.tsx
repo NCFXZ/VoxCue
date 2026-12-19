@@ -48,6 +48,29 @@ it('requires an explicit connection action and displays the desktop approval cod
   expect(approval).not.toContain('<textarea');
 });
 
+it('keeps earlier mic roles and translates screenshot placeholders without changing typed text', () => {
+  vi.stubGlobal('navigator', { language: 'en' });
+  const mic = { source: 'microphone' as const, text: 'Mic', time: '12:00', final: true };
+  const html = setup({ status: 'ready', connected: true, snapshot: snapshot({
+    inputMode: 'remote',
+    transcripts: [
+      { ...mic, id: 'onsite', inputMode: 'transcription' },
+      { ...mic, id: 'remote', inputMode: 'remote' },
+      { ...mic, id: 'legacy' },
+    ],
+    answers: [
+      { id: 'photo', question: '截图中的题目', screenshot: 'only', content: 'Answer' },
+      { id: 'typed', question: '截图中的题目', content: 'Answer' },
+    ],
+  }) }).html();
+  expect(html.match(/<strong>(Microphone|Me)<\/strong>/g)).toEqual([
+    '<strong>Microphone</strong>', '<strong>Me</strong>', '<strong>Me</strong>',
+  ]);
+  expect(html.match(/mobile-transcript-row is-me/g)).toHaveLength(2);
+  expect(html).toContain('<h2>The question in the screenshot</h2>');
+  expect(html).toContain('<h2>截图中的题目</h2>');
+});
+
 it('keeps offline text and drafts readable while disabling every remote control', () => {
   const html = setup({ status: 'disconnected', snapshot: snapshot(), draft: 'Offline draft', canResume: true }).html();
   expect(html).toContain('Synthetic transcript');
@@ -196,8 +219,11 @@ it('renders question and microphone transcript bubbles on their own side', () =>
 });
 
 it('scrolls the actual answer pane after pausing following and falls back to a visible transcript pane', () => {
-  const answer = { node: { clientHeight: 300, scrollBy: vi.fn() } as unknown as HTMLElement, pause: vi.fn() };
-  const transcript = { node: { clientHeight: 200, scrollBy: vi.fn() } as unknown as HTMLElement, pause: vi.fn() };
+  const answer = { node: { clientHeight: 300, scrollHeight: 600, scrollTop: 300, scrollBy: vi.fn() } as unknown as HTMLElement, pause: vi.fn() };
+  const transcript = { node: { clientHeight: 200, scrollHeight: 450, scrollTop: 0, scrollBy: vi.fn() } as unknown as HTMLElement, pause: vi.fn() };
+  scrollMobileReading('down', answer, transcript);
+  expect(answer.pause).not.toHaveBeenCalled();
+  expect(transcript.pause).not.toHaveBeenCalled();
   scrollMobileReading('up', answer, transcript);
   expect(answer.pause).toHaveBeenCalledOnce();
   expect(answer.node.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -210, behavior: 'auto' });
@@ -205,6 +231,11 @@ it('scrolls the actual answer pane after pausing following and falls back to a v
   scrollMobileReading('down', { ...answer, node: null }, transcript);
   expect(transcript.pause).toHaveBeenCalledOnce();
   expect(transcript.node.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 140, behavior: 'auto' });
+  const fits = { ...answer, node: { clientHeight: 300, scrollHeight: 300 } as HTMLElement };
+  scrollMobileReading('up', fits, transcript);
+  expect(transcript.pause).toHaveBeenCalledOnce();
+  scrollMobileReading('down', fits, transcript);
+  expect(transcript.pause).toHaveBeenCalledTimes(2);
 });
 
 it('requires explicit editing before sending a shortened computer draft', () => {

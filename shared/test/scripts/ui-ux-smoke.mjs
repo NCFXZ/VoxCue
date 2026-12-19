@@ -146,6 +146,17 @@ try {
     0,
   );
   const panel = page.getByRole('complementary', { name: '个人信息', exact: true });
+  async function checkTabFeedback(previous, target) {
+    await page.mouse.move(1, 1);
+    await previous.focus();
+    await target.evaluate(async node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+    const idle = await target.evaluate(node => getComputedStyle(node).backgroundColor);
+    await page.keyboard.press('Tab');
+    assert.ok(await target.evaluate(node => node.matches(':focus-visible')));
+    await target.evaluate(async node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+    assert.notEqual(await target.evaluate(node => getComputedStyle(node).backgroundColor), idle);
+  }
+  await checkTabFeedback(page.locator('.sidebar-toggle-button'), page.getByRole('button', { name: '新对话', exact: true }));
   const settings = async () => {
     await page.getByRole('button', { name: '用户菜单', exact: true }).click();
     await page.getByRole('menuitem', { name: '设置', exact: true }).click();
@@ -155,6 +166,8 @@ try {
       .click();
   };
   await settings();
+  const categories = page.locator('.settings-sidebar nav button');
+  await checkTabFeedback(categories.first(), categories.nth(1));
   await page.getByRole('button', { name: '外观主题', exact: true }).click();
   await page.getByRole('menuitemradio', { name: '浅色', exact: true }).click();
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
@@ -533,7 +546,7 @@ try {
     await base
       .locator('.document-actions button')
       .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label'))),
-    ['notes.md：未同步', '删除文档 notes.md'],
+    ['notes.md：同步已关闭', '删除文档 notes.md'],
   );
   await base.getByRole('button', { name: '关闭对话框', exact: true }).click();
   checks.push(
@@ -616,6 +629,15 @@ try {
   await floating.getByRole('button', { name: '复制面试回答', exact: true }).last().click();
   await floating.locator('.sr-only[role="status"]').filter({ hasText: '已复制回答' }).waitFor({ state: 'attached' });
   assert.equal(await floating.locator('.floating-answer-copy-feedback').count(), 0);
+  await floating.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw Error('Synthetic clipboard failure'); };
+  });
+  const copyAnswer = floating.getByRole('button', { name: '复制面试回答', exact: true }).last();
+  await copyAnswer.click();
+  const feedback = floating.locator('.sr-only[role="status"]').filter({ hasText: '复制失败' });
+  await feedback.waitFor({ state: 'attached' });
+  assert.equal(await floating.locator('.floating-answer-copy-feedback').count(), 0);
+  await feedback.waitFor({ state: 'detached', timeout: 1400 });
   assert(
     (await floating
       .locator('.floating-answer-meta')

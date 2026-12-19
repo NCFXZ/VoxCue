@@ -10,10 +10,19 @@ vi.mock('node:fs', async (original) => {
   return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
 });
 import { macDeltaPayload, signedMacUpdate, macUpdatePayload } from '../../electron/updates/manifest';
-import { downloadArchive, verifyDownload } from '../../electron/updates/download';
+import { DownloadTransfer } from '../../../shared/electron/backend/transfer';
+import { downloadArchive as writeArchive, verifyDownload } from '../../electron/updates/download';
 import { installFeed } from '../../electron/updates/install-feed';
 import { platformUpdateInfo, validatePlatformUpdate } from '../../../shared/electron/backend/updates/cache';
 import { macDeltaName, releaseCandidates, type ReleaseCandidate } from '../../../shared/electron/backend/updates/releases';
+// Exercise a single attempt here. Mirror policy is covered by the driver tests.
+function downloadArchive(
+  candidate: ReleaseCandidate, file: string, update: { size: number; sha512: string },
+  signal: AbortSignal, fetcher: typeof fetch, progress: (percent: number) => void,
+) {
+  const transfer = new DownloadTransfer(candidate, fetcher, signal);
+  return writeArchive(transfer, file, update, signal, progress, undefined, false);
+}
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -129,7 +138,7 @@ it('streams a verified download, reports progress, keeps cache private and catch
     file = path.join(await temp(), 'update.zip');
   const progress = vi.fn();
   await downloadArchive(
-    new URL('https://github.com/fixture'),
+    f.candidate,
     file,
     f.update,
     new AbortController().signal,
@@ -159,7 +168,7 @@ it.each(['truncated', 'oversized', 'wrong-hash', 'length', 'http', 'cancelled'])
             : f.bytes;
     await expect(
       downloadArchive(
-        new URL('https://github.com/fixture'),
+        f.candidate,
         file,
         f.update,
         controller.signal,
@@ -222,7 +231,7 @@ it('cancels during final streamed checksum verification instead of publishing a 
   });
   await expect(
     downloadArchive(
-      new URL('https://github.com/fixture'),
+      { ...f.candidate, binary: { ...f.candidate.binary, size: update.size } },
       file,
       update,
       controller.signal,
@@ -239,7 +248,7 @@ it('cancels the response stream when exclusive archive creation fails and preser
   const cancel = vi.fn();
   await expect(
     downloadArchive(
-      new URL('https://github.com/fixture'),
+      f.candidate,
       file,
       f.update,
       new AbortController().signal,
@@ -259,7 +268,7 @@ it('allows authenticated progress beyond the old 30-minute total deadline', asyn
   const progress = vi.fn();
   const abort = new AbortController();
   const work = downloadArchive(
-    new URL('https://github.com/fixture'),
+    f.candidate,
     file,
     f.update,
     abort.signal,
@@ -304,7 +313,7 @@ it.each(['connection', 'body'] as const)(
     const progress = vi.fn();
     const abort = new AbortController();
     const result = downloadArchive(
-      new URL('https://github.com/fixture'),
+      f.candidate,
       file,
       f.update,
       abort.signal,

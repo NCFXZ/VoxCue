@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { InterviewReveal } from './InterviewReveal';
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { useComponents } from '../stores/components';
 import { Button } from './ui/button';
 import { DownloadButton } from './DownloadButton';
@@ -9,7 +9,6 @@ import { Download, Refresh, Loader } from './icons';
 import { ConfirmDeleteButton } from './ui/confirm-delete-button';
 import {
   componentPresentation as modelInfo,
-  type ComponentId,
   type ComponentState,
 } from '../../electron/contracts/components';
 
@@ -21,12 +20,12 @@ const skeletonGroups = [
 type ComponentGroup = (typeof skeletonGroups)[number][0];
 const allGroups: readonly ComponentGroup[] = ['speech', 'knowledge'];
 export function ComponentsPanel({ groups = allGroups }: { groups?: readonly ComponentGroup[] }) {
-  const { state, error, run } = useComponents();
+  const { state, error, run, requestedDownload } = useComponents();
   const settled = useRef(new Map<string, 'ready' | 'pending'>());
-  const [requestedDownload, setRequestedDownload] = useState<ComponentId>();
+  const downloadId = state?.downloadId ?? requestedDownload;
   if (!window.desktop?.components) return null;
   const loading = !state && !error;
-  const busy = !!requestedDownload || ['downloading', 'verifying', 'removing'].includes(state?.phase ?? '');
+  const busy = !!downloadId || ['downloading', 'verifying', 'removing'].includes(state?.phase ?? '');
   const items = state?.items ?? [];
   for (const item of items)
     if (item.phase === 'ready' || item.phase === 'pending')
@@ -36,7 +35,7 @@ export function ComponentsPanel({ groups = allGroups }: { groups?: readonly Comp
     : [];
   const knowledgeModels = groups.includes('knowledge') ? items.filter((item) => item.id === 'rag') : [];
   const renderItem = (item: ComponentState['items'][number], label = modelInfo[item.id].label) => {
-    const preparing = requestedDownload === item.id && (item.phase === 'pending' || item.phase === 'checking');
+    const preparing = downloadId === item.id && (item.phase === 'pending' || item.phase === 'checking');
     // Revalidation can visit every cache before one selected download starts.
     // Keep the last settled action while the status text reports the check.
     const action =
@@ -59,11 +58,16 @@ export function ComponentsPanel({ groups = allGroups }: { groups?: readonly Comp
                   : item.phase === 'removing'
                     ? t('正在删除本机模型…')
                     : item.phase === 'downloading'
-                      ? `${size(item.received)} / ${size(item.bytes)}`
+                      ? (
+                        <>
+                          <span data-number-width={size(item.bytes)}>{size(item.received)}</span>
+                          {' / '}{size(item.bytes)}
+                        </>
+                      )
                       : t('{0} · 尚未下载', [size(item.bytes)])}
           </span>
         </div>
-        <ActionTransition>
+        <ActionTransition phase={preparing ? 'preparing' : action}>
           {action === 'ready' ? (
             <span className="component-ready-actions">
               {(item.removable ?? state?.removable) && (
@@ -72,13 +76,19 @@ export function ComponentsPanel({ groups = allGroups }: { groups?: readonly Comp
                   disabled={blocked}
                   warning={t('仅删除本机模型，可重新下载；知识库、资料和记录保留')}
                   onConfirm={() => run({ op: 'remove', id: item.id })}
+                  failureReported={() => {
+                    const { state, error } = useComponents.getState();
+                    return !!(error || state?.error);
+                  }}
                 />
               )}
             </span>
           ) : item.phase === 'removing' ? (
             <Button variant="ghost" disabled>
-              <Loader size={16} />
-              {t('删除中…')}
+              <span className="action-caption">
+                <Loader size={16} />
+                {t('删除中…')}
+              </span>
             </Button>
           ) : preparing || item.phase === 'downloading' || item.phase === 'verifying' ? (
             <DownloadButton
@@ -86,23 +96,18 @@ export function ComponentsPanel({ groups = allGroups }: { groups?: readonly Comp
               cancelDelayMs={500}
               progress={item.phase === 'downloading' ? (item.received / item.bytes) * 100 : null}
               status={preparing ? t('检查中…') : item.phase === 'verifying' ? t('校验中') : undefined}
-              onCancel={() => void run({ op: 'cancel' })}
+              onCancel={() => void run({ op: 'cancel', id: downloadId === 'batch' ? 'batch' : item.id })}
             />
           ) : (
             <Button
               variant="outline"
               disabled={blocked}
-              onClick={async () => {
-                setRequestedDownload(item.id);
-                try {
-                  await run({ op: 'download', id: item.id });
-                } finally {
-                  setRequestedDownload(undefined);
-                }
-              }}
+              onClick={() => run({ op: 'download', id: item.id })}
             >
-              <Download size={16} />
-              {t('下载')}
+              <span className="action-caption">
+                <Download size={16} />
+                {t('下载')}
+              </span>
             </Button>
           )}
         </ActionTransition>
@@ -149,15 +154,15 @@ export function ComponentsPanel({ groups = allGroups }: { groups?: readonly Comp
       )}
       <InterviewReveal resizeKey={error ? `retry:${error}` : state?.error ?? ''}>
         {error || state?.error ? (
-          <>
+          <div className="component-failure">
             <p className="inline-error" role="alert">{t(error || state?.error)}</p>
-            {error && (
-              <Button variant="ghost" onClick={() => void run({ op: 'status' })}>
+            {(error || state?.retryCheck) && (
+              <Button variant="ghost" disabled={busy} onClick={() => void run({ op: 'status' })}>
                 <Refresh size={16} />
                 {t('重新检查')}
               </Button>
             )}
-          </>
+          </div>
         ) : null}
       </InterviewReveal>
     </section>

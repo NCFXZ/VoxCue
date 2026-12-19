@@ -78,6 +78,25 @@ async function connect(saved: ReturnType<typeof storage>, currentVersion: string
   };
 }
 
+it('recovers an initial status failure without adding another update subscription', async () => {
+  const state: UpdateState = {
+    revision: 1, currentVersion: '1.3.2', autoDownload: true, phase: 'idle', availableVersion: null,
+    progress: null, lastCheckedAt: null, message: null, error: null, interviewActive: false,
+  };
+  const updates = vi.fn(async (_call: UpdateCall) => state).mockRejectedValueOnce(Error('synthetic IPC failure'));
+  const onUpdateEvent = vi.fn(() => vi.fn());
+  vi.stubGlobal('localStorage', storage());
+  vi.stubGlobal('window', { desktop: { updates, onUpdateEvent } });
+  const { useUpdates } = await import('../../src/stores/updates');
+  const disconnect = useUpdates.getState().connect();
+  await vi.waitFor(() => expect(useUpdates.getState().error).toBe('无法读取更新状态，请重试。'));
+  await useUpdates.getState().run('status');
+  expect(useUpdates.getState()).toMatchObject({ state, error: null });
+  expect(updates.mock.calls).toEqual([[{ op: 'status' }], [{ op: 'status' }]]);
+  expect(onUpdateEvent).toHaveBeenCalledOnce();
+  disconnect();
+});
+
 it('download and install phases do not announce an update until the newer version actually starts', async () => {
   const saved = storage();
   const before = await connect(saved, '1.3.2');
@@ -124,6 +143,31 @@ it('dismisses an offer for the session and still shows the install reminder when
   expect(reminder()).toBeNull();
   send({ ...available, revision: 3, phase: 'downloaded', progress: 100 });
   expect(reminder()).toBe('downloaded');
+  disconnect();
+});
+
+it('keeps a dismissal local to one failed install check and ignores late responses', async () => {
+  const { useUpdates, updates, reminder, send, disconnect } = await connect(storage(), '1.5.5');
+  const ready = { phase: 'downloaded', availableVersion: '1.5.6', progress: 100 } as const;
+  const failed = { phase: 'error', retryInstallCheck: true } as const;
+  send({ ...ready, revision: 1 });
+  send({ ...failed, revision: 2 });
+  expect(reminder()).toBe('check');
+  useUpdates.getState().dismissReminder();
+  send({ revision: 3, retryInstallCheck: true, phase: 'checking' });
+  expect(reminder()).toBeNull();
+  send({ ...failed, revision: 4 });
+  expect(reminder()).toBeNull();
+  send({ ...ready, revision: 5 });
+  expect(reminder()).toBe('downloaded');
+  send({ ...failed, revision: 6 });
+  send({ ...ready, revision: 5 });
+  expect(reminder()).toBe('check');
+  await useUpdates.getState().run('check');
+  expect(updates).toHaveBeenLastCalledWith({ op: 'check' });
+  expect(reminder()).toBe('check');
+  send({ revision: 7, phase: 'checking' });
+  expect(reminder()).toBeNull();
   disconnect();
 });
 

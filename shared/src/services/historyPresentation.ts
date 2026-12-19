@@ -1,6 +1,7 @@
 import type { Answer, Transcript } from './contracts';
 import type { InterviewRecord } from './history';
 import { t, uiLocale } from '../i18n';
+import { interviewQuestionLabel } from '../../electron/contracts/uiLanguage';
 const normalized = (value: string) =>
   value
     .normalize('NFKC')
@@ -112,12 +113,14 @@ export function exportRecord(record: InterviewRecord): string {
   lines.push(t('AI 回答'), '');
   for (const answer of visibleAnswers(record)) {
     lines.push(
-      t('问题：{0}', [answer.question]),
+      t('问题：{0}', [interviewQuestionLabel(answer, uiLocale())]),
       answer.content || t('这条回答没有保存内容。'),
       '',
     );
     if (answer.images?.length)
-      lines.push(t('已保存截图：{0}张（原图在应用面试记录中查看）', [answer.images.length]), '');
+      lines.push(answer.images.length === 1
+        ? t('已保存截图：1张（原图在应用面试记录中查看）')
+        : t('已保存截图：{0}张（原图在应用面试记录中查看）', [answer.images.length]), '');
     if (answer.reasoningSummary) lines.push(t('公开推理摘要：'), answer.reasoningSummary, '');
   }
   return lines.join('\r\n');

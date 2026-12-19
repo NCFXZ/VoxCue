@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { defaultInterviewConfiguration } from '../../src/services/speech';
 import { resolveInterviewInput } from '../../src/services/interviewInput';
 import { InterviewInputModeControl } from '../../src/components/InterviewInputModeControl';
+import { FloatingTranscripts } from '../../src/components/FloatingTranscripts';
 import { SpeechControls } from '../../src/components/SpeechControls';
 import { useGeneralSettings } from '../../src/stores/generalSettings';
 const availability = vi.hoisted(() => ({ microphone: true }));
@@ -28,6 +29,22 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllGlobals());
+it('keeps the original speaker and alignment of each microphone segment after switching modes', () => {
+  const mic = { source: 'microphone' as const, text: 'Synthetic', time: '12:00', final: true };
+  for (const inputMode of ['remote', 'transcription'] as const) {
+    const html = renderToStaticMarkup(<FloatingTranscripts inputMode={inputMode} running transcripts={[
+      { ...mic, id: 'onsite', inputMode: 'transcription' },
+      { ...mic, id: 'remote', inputMode: 'remote' },
+      { ...mic, id: 'legacy' },
+    ]} />);
+    expect([...html.matchAll(/transcript-item (interview\w+)"><div class="transcript-meta"><strong>([^<]+)/g)]
+      .map(match => match.slice(1))).toEqual([
+      ['interviewer', '麦克风'], ['interviewee', '面试者'],
+      inputMode === 'remote' ? ['interviewee', '面试者'] : ['interviewer', '麦克风'],
+    ]);
+  }
+});
+
 it('does not recommend the unavailable microphone-off option when transcription has no microphone', () => {
   availability.microphone = false;
   const html = renderToStaticMarkup(

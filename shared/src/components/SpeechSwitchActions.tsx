@@ -14,7 +14,7 @@ export function SpeechSwitchActions({ phase, id }: { phase: Phase; id?: number }
   const loading = phase === 'loading' || id === undefined;
   return (
     <>
-      <Button variant="outline" disabled={loading} aria-busy={loading}
+      <Button variant="outline" motionKey={loading} disabled={loading} aria-busy={loading}
         onClick={() => void control(id, 'now')}>
         {loading ? <Loader size={16} /> : <Play size={16} />}
         <span className="switch-action-label" data-size-label={t('立即切换')}>

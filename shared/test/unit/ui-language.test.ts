@@ -201,6 +201,20 @@ describe('interface language', () => {
     expect(translateUI('{0} 个回答', 'zh-CN', [2])).toBe('2 个回答');
   });
 
+  it('inflects English counts in templates and service messages without changing substituted data', () => {
+    expect(translateUI('二维码将在 {0} 秒后过期', 'en', [1])).toBe('QR code expires in 1 second');
+    expect(translateUI('二维码将在 {0} 秒后过期', 'en', ['000'])).toBe('QR code expires in 000 seconds');
+    expect(translateUI('请在1秒后重试。', 'en')).toBe('Try again in 1 second.');
+    expect(translateUI('已用 1 字节，总容量 10 字节', 'en')).toBe('1 byte used out of 10 bytes');
+    expect(translateUI('已用 {0} 字节，总容量 {1} 字节', 'en', [0, 1])).toBe('0 bytes used out of 1 byte');
+    expect(translateUI('已保存 {0} 项', 'en', [1])).toBe('1 item saved');
+    expect(translateUI('已自动重试 {0} 次，仍未完成。', 'en', [1])).toBe('Still incomplete after 1 automatic retry.');
+    expect(translateUI('本次 {0} 条技能{1}', 'en', [1, ', 1 applied'])).toBe('1 skill in this proposal, 1 applied');
+    expect(translateUI('已自动重试 {0} 次，仍未完成。', 'zh-CN', [1])).toBe('已自动重试 1 次，仍未完成。');
+    expect(translateUI('问题：{0}', 'en', ['1 items {0} seconds'])).toBe('Question: 1 items {0} seconds');
+    expect(translateUI('自定义 {0} items', 'en', [1])).toBe('自定义 1 items');
+  });
+
   it('translates proposal field errors without translating the model-provided field name', () => {
     expect(translateUI('资料更新包含未知字段：targetRole。', 'en'))
       .toBe('The profile update contains an unknown field: targetRole.');

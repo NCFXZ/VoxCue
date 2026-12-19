@@ -97,7 +97,7 @@ export async function copyCredentialHelper(source, output) {
 }
 function execute(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 60000 });
-  if (result.error || result.status) throw result.error ?? Error(result.stderr);
+  if (result.error || result.status !== 0) throw result.error ?? Error(result.signal ?? result.stderr);
   return result;
 }
 export function verifyHardenedCredentials(binary, signing, identifier) {

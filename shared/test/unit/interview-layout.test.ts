@@ -23,6 +23,22 @@ it('胶囊贴近屏幕底边时给两行半提示留出空间，不受转写面�
     expect(nearEdge.x).toBe(folded.x);
   }
 });
+it('从屏幕底角的胶囊展开时，仅移动到足以放下面板的位置', () => {
+  for (const visible of [true, false]) {
+    const folded = interviewCanvas(visible, true);
+    const minimum = interviewCanvas(visible, false, 0.75);
+    for (const left of [true, false]) {
+      const origin = { x: left ? area.x : -folded.width, y: area.height - 172, ...folded };
+      const opened = fitInterviewBounds(origin, area, 1, visible);
+      expect(opened).toEqual({
+        x: left ? area.x : -minimum.width, y: area.height - minimum.height, ...minimum,
+      });
+      expect(fitInterviewBounds(opened, area, 1, visible)).toEqual(opened);
+      const refolded = fitInterviewBounds(opened, area, 1, visible, true);
+      expect(fitInterviewBounds(refolded, area, 1, visible)).toEqual(opened);
+    }
+  }
+});
 it('调整面板与隐藏转写保留固定控件空间，恢复工具栏中心和顶部位置', () => {
   for (const scale of [0.75, 0.9, 1, 1.3]) {
     const both = fitInterviewBounds(original, area, scale);

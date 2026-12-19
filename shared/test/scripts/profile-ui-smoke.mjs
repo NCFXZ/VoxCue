@@ -350,6 +350,8 @@ try {
   checks.push(
     'welcome shortcuts send full requests; resume upload preserves draft/attachments and waits for send and consent',
   );
+  await info.click();
+  await panel.waitFor();
   await page.getByRole('button', { name: '知识库', exact: true }).click();
   for (const name of ['选定资料', '其他资料']) {
     await page
@@ -364,15 +366,37 @@ try {
       .click();
   }
   await page.getByRole('button', { name: '新对话', exact: true }).click();
-  if (!(await panel.isVisible())) await info.click();
+  await panel.waitFor();
   assert.equal(await panel.locator('.profile-disclosure[open]').count(), 0);
   await expand('面试知识库');
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'copilot-interview-knowledge-base-v1') {
+        Storage.prototype.setItem = set;
+        throw Error('Synthetic storage failure');
+      }
+      return set.call(this, key, value);
+    };
+  });
+  await panel.getByRole('button', { name: '面试知识库', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: '选定资料', exact: true }).click();
+  const choiceFailure = panel.locator('.profile-knowledge-controls [role="alert"]');
+  await choiceFailure.waitFor();
+  await page.waitForFunction(() => {
+    const alert = document.querySelector('.profile-knowledge-controls [role="alert"]');
+    const box = alert.getBoundingClientRect();
+    return box.height > 0 && alert.contains(document.elementFromPoint(box.left + 5, box.bottom - 2));
+  }, undefined, { timeout: 2500 });
+  assert.equal(await page.getByText('知识库选择保存失败，请刷新后重新选择。', { exact: true }).count(), 1);
+  assert.equal(await panel.locator('.personal-save-bar').count(), 0);
   await panel.getByRole('button', { name: '面试知识库', exact: true }).click();
   await page.getByRole('menuitemradio', { name: '选定资料', exact: true }).click();
   await page.waitForFunction(
     () =>
       JSON.parse(localStorage.getItem('copilot-interview-knowledge-base-v1') || 'null') !== null,
   );
+  await choiceFailure.waitFor({ state: 'detached' });
   const chosen = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('copilot-interview-knowledge-base-v1')),
   );

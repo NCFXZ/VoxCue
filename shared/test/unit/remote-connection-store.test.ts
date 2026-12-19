@@ -24,8 +24,10 @@ beforeEach(() => {
     state: null,
     pairing: null,
     loading: false,
+    approvingId: undefined,
     error: null,
     dialogOpen: false,
+    dialogRevision: undefined,
     interrupted: false,
   });
   vi.stubGlobal('window', {
@@ -39,6 +41,102 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([-1, 60_000])('closing a displayed QR retires its invitation exactly once (expiry offset %i)', async offset => {
+  const store = useRemoteConnection.getState;
+  call.mockResolvedValueOnce({
+    state: { ...state(10), pairingRevision: 2 },
+    pairing: { url: 'http://192.0.2.1/', expiresAt: Date.now() + offset },
+  }).mockResolvedValueOnce({ state: state(11, 'off') });
+  store().setDialogOpen(true);
+  await store().start();
+  store().setDialogOpen(false);
+  store().setDialogOpen(false);
+  await vi.waitFor(() => expect(store().state?.status).toBe('off'));
+  expect(call.mock.calls).toEqual([[{ op: 'start' }], [{ op: 'cancelPairing', revision: 2 }]]);
+  expect(store().pairing).toBeNull();
+});
+
+it.each(['start', 'refreshPairing'] as const)('cancels only the invitation from an in-flight %s on close', async action => {
+  const store = useRemoteConnection.getState;
+  const deferred = Promise.withResolvers<RemoteConnectionResult>();
+  call.mockReturnValueOnce(deferred.promise).mockResolvedValueOnce({ state: state(11, 'off') });
+  store().setDialogOpen(true);
+  const request = store()[action]();
+  store().setDialogOpen(false);
+  deferred.resolve({ state: { ...state(10), pairingRevision: 2 }, pairing: { url: 'http://192.0.2.1/', expiresAt: 9999 } });
+  await request;
+  expect(call).toHaveBeenLastCalledWith({ op: 'cancelPairing', revision: 2 });
+  expect(store()).toMatchObject({ dialogOpen: false, pairing: null, loading: false, state: { status: 'off' } });
+});
+
+it.each(['waiting', 'connected', 'reconnecting'] as const)('does not cancel a newer %s state from an old QR', status => {
+  useRemoteConnection.setState({ dialogOpen: true, dialogRevision: 2, state: { ...state(12, status), pairingRevision: 3 } });
+  useRemoteConnection.getState().setDialogOpen(false);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it('limits approval feedback to the selected device and releases it after failure', async () => {
+  const store = useRemoteConnection.getState;
+  call.mockRejectedValueOnce(Error('approval failed'));
+  const approval = store().approve('first');
+  expect(store().approvingId).toBe('first');
+  await approval;
+  expect(store().approvingId).toBeUndefined();
+  call.mockResolvedValueOnce({ state: state(1) });
+  const rejection = store().reject('second');
+  expect(store().loading).toBe(true);
+  expect(store().approvingId).toBeUndefined();
+  await rejection;
+  expect(store().loading).toBe(false);
+});
+
+it.each(['decline', 'timeout'])('discards a scanned URL on request and keeps it retired after %s', async action => {
+  const first = { url: 'http://192.0.2.1/#first', expiresAt: Date.now() + 120000 };
+  const next = { ...first, url: 'http://192.0.2.1/#next' };
+  call.mockResolvedValueOnce({ state: state(1) });
+  const store = useRemoteConnection.getState();
+  const unsubscribe = store.connectEvents();
+  try {
+    call.mockResolvedValueOnce({ state: state(2), pairing: first });
+    await store.start();
+    expect(useRemoteConnection.getState().pairing).toEqual(first);
+    receive({ ...state(3), pending: { id: 'one', name: 'Fixture', code: '012345' } });
+    expect(useRemoteConnection.getState().pairing).toBeNull();
+    if (action === 'decline') {
+      call.mockResolvedValueOnce({ state: state(4) });
+      await store.reject('one');
+    } else receive(state(4));
+    expect(useRemoteConnection.getState().pairing).toBeNull();
+    call.mockResolvedValueOnce({ state: state(5), pairing: next });
+    await store.refreshPairing();
+    expect(useRemoteConnection.getState().pairing).toEqual(next);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('discards the previous URL when refreshing fails or the service stops', async () => {
+  const pairing = { url: 'http://192.0.2.1/#one-use', expiresAt: Date.now() + 120000 };
+  const store = useRemoteConnection.getState();
+  call.mockResolvedValueOnce({ state: state(1) });
+  const unsubscribe = store.connectEvents();
+  try {
+    call.mockResolvedValueOnce({ state: state(2), pairing });
+    await store.start();
+    call.mockRejectedValueOnce(Error("Error invoking remote method 'remote:connection': Error: 刷新失败"));
+    await store.refreshPairing();
+    expect(useRemoteConnection.getState().pairing).toBeNull();
+    expect(useRemoteConnection.getState().error).toBe('刷新失败');
+    call.mockResolvedValueOnce({ state: state(3), pairing });
+    await store.refreshPairing();
+    expect(useRemoteConnection.getState().pairing).toEqual(pairing);
+    receive(state(4, 'error'));
+    expect(useRemoteConnection.getState().pairing).toBeNull();
+  } finally {
+    unsubscribe();
+  }
+});
 
 it('does not let a late status response replace a newer event or return a stale pairing QR', async () => {
   let resolve!: (result: RemoteConnectionResult) => void;

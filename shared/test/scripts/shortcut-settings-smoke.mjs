@@ -237,11 +237,13 @@ try {
       ['command-k', 'Command+K', '⌘K'],
       ['command-shift-h', 'Shift+Command+H', '⇧⌘H'],
     ]) {
-      await binding.click();
-      await main.waitForFunction(() =>
-        document.querySelector('.shortcut-binding[aria-pressed="true"]'),
-      );
-      await nativeShortcut(app, chord);
+      await nativeShortcut(app, chord, async () => {
+        await binding.click();
+        await main.locator('.shortcut-binding[aria-pressed="true"]').waitFor();
+        assert.ok(await main.evaluate(async () =>
+          (await window.desktop.shortcutSettings({ op: 'status' })).state.capturing && document.hasFocus(),
+        ), 'The focused test window must still be capturing before native input');
+      });
       await main.waitForFunction(
         () => !document.querySelector('.shortcut-binding[aria-pressed="true"]'),
       );
@@ -277,6 +279,13 @@ try {
     await main.waitForFunction(
       async () => !(await window.desktop.shortcutSettings({ op: 'status' })).state.capturing,
     );
+    await binding.click();
+    await main.locator('.shortcut-binding[aria-pressed="true"]').waitFor();
+    await (await app.browserWindow(main)).evaluate(window => window.emit('blur'));
+    await main.locator('.shortcut-binding[aria-pressed="true"]').waitFor({ state: 'detached' });
+    assert.equal(await main.evaluate(async () =>
+      (await window.desktop.shortcutSettings({ op: 'status' })).state.capturing), false);
+    assert.equal(await saved(), 'Control+Shift+M', 'Loss of focus cancels capture without rebinding');
     const { nativeShortcut } = await import('../../../macos/test/scripts/shortcut-input.mjs');
     await nativeShortcut(app, 'command-k');
     await app.evaluate(async () => {

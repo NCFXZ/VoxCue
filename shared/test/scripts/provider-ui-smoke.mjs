@@ -439,6 +439,14 @@ async function checkSpeechSaveError(page,openSettings){
     await error.waitFor();
     assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),before,'A failed speech selection write preserves the saved configuration exactly');
     assert.equal(await provider.getByRole('button',{name:'禁用',exact:true}).isVisible(),true,'The failed disable retains the currently selected API');
+    await provider.getByRole('button',{name:'移除密钥：OpenAI API',exact:true}).click();
+    await provider.getByRole('button',{name:'确认删除：OpenAI API',exact:true}).click();
+    await provider.getByRole('button',{name:'移除密钥：OpenAI API',exact:true}).waitFor();
+    assert.deepEqual(await app.evaluate(()=>globalThis.speechApiFixture.removals),[],
+      'Storage failure prevents removing a key that is still selected');
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),before);
+    assert.equal(await provider.getByRole('button',{name:'禁用',exact:true}).isEnabled(),true);
+    assert.equal(await settings.getByRole('alert').count(),1);
     const skin=await error.evaluate(node=>{
       const token=document.createElement('span');token.style.color='var(--danger)';node.append(token);
       const expected=getComputedStyle(token).color;token.remove();
@@ -456,6 +464,46 @@ async function checkSpeechSaveError(page,openSettings){
     checks.push('Speech selection write failure shows a red in-pane alert and preserves the selected API and saved bytes; recovery retries successfully and clears the alert');
     assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors}));
   }finally{await page.evaluate(()=>window.speechSaveErrorRestore?.()).catch(()=>{});}
+}
+// Observe from before the tab switch so even one frame of the wrong action fails.
+async function checkConfiguredActions(page, detailsId, openTab) {
+  const selector = `[aria-controls="${detailsId}"]`;
+  await page.evaluate(selector => {
+    const frames = [];
+    let frame;
+    const sample = () => {
+      const row = document.querySelector(selector)?.closest('.ai-service-row');
+      const actions = row?.querySelector('.ai-service-actions');
+      if (actions && getComputedStyle(actions).visibility === 'visible') {
+        const right = row.getBoundingClientRect().right;
+        const buttons = [...actions.querySelectorAll('button')];
+        frames.push({
+          label: buttons[1]?.getAttribute('aria-label'),
+          exiting: !!actions.querySelector('.action-exit:not(:empty)'),
+          positions: buttons.map(button => right - button.getBoundingClientRect().left),
+        });
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    window.finishActionCheck = () => { cancelAnimationFrame(frame); return frames; };
+    sample();
+  }, selector);
+  await openTab();
+  await page.locator(selector).locator('..').getByRole('button', { name: /^移除密钥：/ }).waitFor();
+  const frames = await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    const result = window.finishActionCheck();
+    delete window.finishActionCheck;
+    return result;
+  });
+  assert.ok(frames.length > 0);
+  for (const { label, exiting, positions } of frames) {
+    assert.match(label, /^移除密钥：/);
+    assert.equal(exiting, false, 'Reading saved keys must not replay an add/remove animation');
+    assert.equal(positions.length, 2);
+    assert.ok(positions.every((x, i) => Math.abs(x - frames.at(-1).positions[i]) < 0.5),
+      'The enable and remove actions stay aligned when opening ' + detailsId);
+  }
 }
 async function checkSpeechApis(page, openSettings) {
   await openSettings();
@@ -496,7 +544,8 @@ async function checkSpeechApis(page, openSettings) {
     assert.ok(labels.some(label=>label.includes('fun-asr-realtime') && label.includes(expected)));
     await page.keyboard.press('Escape');
   };
-  await speech();await expand('阿里云百炼');await usage(ali(),5,'00:01:05');
+  await checkConfiguredActions(page, 'speech-api-settings-volcengine', speech);
+  await expand('阿里云百炼');await usage(ali(),5,'00:01:05');
   await ali().getByRole('button',{name:'启用',exact:true}).click();
   await ali().getByRole('button',{name:'禁用',exact:true}).waitFor();
   await models('北京');
@@ -974,6 +1023,26 @@ async function checkServerDiscovery(page, openSettings) {
   await status.getByText('2', { exact: true }).waitFor();
   const afterRefresh = await requests();
   assert.deepEqual(afterRefresh, [discovery, discovery], 'Manual status refresh performs a fresh probe');
+  // This isolated run ends after the check. A rejected disable must never dispatch removal.
+  await app.evaluate(({ app, ipcMain }, profile) => {
+    if (app.isPackaged || app.getPath('userData') !== profile) throw Error('Isolated profile required');
+    globalThis.serverRemovalCalls = [];
+    ipcMain.removeHandler('auth:disable');
+    ipcMain.handle('auth:disable', () => {
+      globalThis.serverRemovalCalls.push('disable');
+      throw Error('账号操作正在进行，请稍候。');
+    });
+    ipcMain.removeHandler('servers:remove');
+    ipcMain.handle('servers:remove', () => { globalThis.serverRemovalCalls.push('remove'); });
+  }, directory);
+  const remove = row.getByRole('button', { name: '移除服务器：' + server.name, exact: true });
+  await remove.click();
+  await row.getByRole('button', { name: '确认删除：' + server.name, exact: true }).click();
+  await settings.getByText('账号操作正在进行，请稍候。', { exact: true }).waitFor();
+  await remove.waitFor();
+  assert.deepEqual(await app.evaluate(() => globalThis.serverRemovalCalls), ['disable']);
+  assert.deepEqual(await settings.getByRole('alert').allTextContents(), ['账号操作正在进行，请稍候。']);
+  assert.deepEqual(await session(), active);
   await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
   await page.getByRole('button', { name: '聊天模型', exact: true }).getByText('discovery-first', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
@@ -1001,6 +1070,7 @@ async function checkServerRemoval(page,openSettings,alreadyOpen=false){
   await app.evaluate(()=>{globalThis.serverUiFixture.removeFailure=true;});
   await confirm();
   await settings.getByText('无法访问本机自建服务器记录。',{exact:true}).waitFor();
+  assert.equal(await row.locator('.confirm-delete-error').count(),0,'The service error must have one owner');
   assert.deepEqual(await stored(),selection,'A rejected speech server removal preserves the saved recognizer selection');
   assert.deepEqual(await app.evaluate(()=>structuredClone(globalThis.serverUiFixture.metadata)),before,
     'A failed removal preserves the server, token metadata and other selected server');
@@ -1015,16 +1085,21 @@ async function checkServerRemoval(page,openSettings,alreadyOpen=false){
       await new Promise(resolve=>setTimeout(resolve,10));
     }
   });
-  assert.deepEqual(await stored(),selection,'The saved recognizer stays selected until the removal succeeds');
+  const fallback=await stored();
+  assert.ok(['paraformer','qwen'].includes(fallback.speechModel),'Persist a local fallback before deleting an active server');
+  assert.equal(fallback.speechServer,undefined);
+  assert.equal(await row.getByRole('button',{name:'禁用',exact:true}).isVisible(),true,
+    'The visible choice stays selected until the removal succeeds');
   await app.evaluate(()=>{globalThis.serverUiFixture.pendingRemove.release();delete globalThis.serverUiFixture.pendingRemove;});
   await row.waitFor({state:'detached'});
   const local=await stored();
+  assert.deepEqual(local,fallback,'Commit the staged choice without replacing other settings');
   assert.ok(['paraformer','qwen'].includes(local.speechModel),'Successful removal returns to an available local recognizer');
   for(const key of ['speechServer','speechProvider','speechApiModel','speechApiRegion'])assert.equal(local[key],undefined);
   assert.deepEqual(await app.evaluate(()=>structuredClone(globalThis.serverUiFixture.metadata)),
     {...before,servers:before.servers.filter(item=>item.id!==server.id)},
     'Successful speech server removal preserves the model server and its selection');
-  checks.push('Speech server removal failure and pending completion preserve the saved choice; successful removal alone returns to local recognition');
+  checks.push('Speech server removal stages a local fallback, restores the saved choice on failure and changes the visible choice only on success');
   assert.deepEqual(errors,[]);console.log(JSON.stringify({checks,errors}));
 }
 async function checkProfileWarnings(page,openSettings){
@@ -1136,6 +1211,11 @@ async function checkProfileWarnings(page,openSettings){
   assert.equal(page.url(),urlBefore,'The inline settings link routes internally without changing the page URL');
   await destination.getByRole('button',{name:'取消',exact:true}).click();await destination.waitFor({state:'detached'});
   const routedSettings=page.locator('.settings-dialog[open]');
+  await routedSettings.getByRole('radio',{name:'API 密钥',exact:true}).click();
+  await routedSettings.getByRole('radio',{name:'自建服务器',exact:true}).click();
+  await routedSettings.getByRole('group',{name:fixture.servers[1].name,exact:true}).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await destination.count(),0,'The original warning link may open the editor only once');
   await routedSettings.getByRole('button',{name:'关闭设置',exact:true}).click();await routedSettings.waitFor({state:'detached'});
   assert.equal(await page.getByRole('button',{name:'聊天模型',exact:true}).textContent(),modelBefore,
     'The settings link does not switch the active model service');
@@ -1741,7 +1821,7 @@ try {
   await apiMethod.press('Home');
   await settings.locator('[data-settings-target="chatgpt"]').waitFor();
   assert.equal(await apiSettings.count(), 0);
-  await apiMethod.click();
+  await checkConfiguredActions(page, 'api-settings-openai', () => apiMethod.click());
   const apiToggle = openAI.locator('[aria-controls="api-settings-openai"]');
   const openAIDetails = openAI.locator('#api-settings-openai');
   await openAI.getByRole('button', { name: '启用', exact: true }).click();
